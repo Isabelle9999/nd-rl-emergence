@@ -5,6 +5,7 @@ import platform
 import re
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import zipfile
 from collections.abc import Callable
@@ -16,6 +17,7 @@ SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
 PY = sys.executable
+BIN = Path(sysconfig.get_path("scripts"))
 ENV = dict(os.environ, PYTHONUTF8="1")
 
 Result = tuple[str, str]
@@ -97,6 +99,16 @@ def audit() -> Result:
     return run((PY, "-m", "pip_audit", "--progress-spinner", "off", *lock))
 
 
+def workflows() -> Result:
+    flows = sorted(str(p) for p in Path(".github/workflows").glob("*.yml"))
+    schema = (PY, "-m", "check_jsonschema", "--builtin-schema")
+    return run(
+        (*schema, "vendor.github-workflows", *flows),
+        (*schema, "vendor.dependabot", ".github/dependabot.yml"),
+        (str(BIN / "zizmor"), "--offline", "--persona", "pedantic", ".github"),
+    )
+
+
 def text(path: str) -> str:
     try:
         return Path(path).read_text(encoding="utf-8")
@@ -146,6 +158,7 @@ GATES: dict[str, Callable[[], Result]] = {
     "mutation": mutation,
     "build": build,
     "audit": audit,
+    "workflows": workflows,
     "policy": policy,
 }
 

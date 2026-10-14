@@ -34,14 +34,16 @@ there are no results yet.
 ## Build
 
 ```
-pip install -e ".[dev]"
+python -m pip install --require-hashes -r requirements-dev.txt
+python -m pip install --no-deps --no-build-isolation -e .
 python check.py
 ```
 
-`python check.py` runs lint, format, types, a warnings-as-errors build,
-tests with a coverage minimum, mutation testing on the logic core, and the
-repository policy; it is the merge criterion and CI runs it on Ubuntu and
-Windows.
+`python check.py` runs every gate (lint, types, tests with branch coverage,
+mutation testing on the logic core, a warnings-as-errors package build, a
+dependency audit, workflow security checks, and the repository policy) and
+is the merge criterion; CI runs each gate as its own job on Ubuntu, and the
+tests on Windows too.
 
 ## License
 

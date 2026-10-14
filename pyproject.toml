@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools==84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nd_sandbox"
+version = "0.0.1"
+description = "Can RL find proofs supervised training never could? A from-scratch transformer, an exact natural-deduction checker, and held-out proof structures."
+requires-python = "==3.11.*"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "ruff==0.17.0",
+  "pyright==1.1.414",
+  "pytest==9.1.1",
+  "pytest-cov==7.1.0",
+  "mutmut==3.8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["nd_sandbox*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+include = ["nd_sandbox", "tests", "check.py"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+reportMissingImports = "error"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+
+[tool.coverage.run]
+source = ["nd_sandbox"]
+
+[tool.mutmut]
+source_paths = ["nd_sandbox/logic"]
+pytest_add_cli_args_test_selection = ["tests/"]

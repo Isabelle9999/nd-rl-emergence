@@ -1,5 +1,6 @@
 """the one check command: every gate, one line each, verdict last"""
 
+import platform
 import re
 import subprocess
 import sys
@@ -33,6 +34,9 @@ def logic_sources() -> list[Path]:
 def mutation() -> bool:
     if not logic_sources():
         print("PASS mutation (no source under nd_sandbox/logic yet)")
+        return True
+    if platform.system() == "Windows":
+        print("SKIP mutation (mutmut runs on Linux only; the Ubuntu CI job enforces it)")
         return True
     rc, out = sh(sys.executable, "-m", "mutmut", "run")
     if rc != 0:

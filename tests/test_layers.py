@@ -5,7 +5,11 @@ from pathlib import Path
 
 import nd_sandbox
 
-OTHER = re.compile(r"^\s*(from|import)\s+nd_sandbox\.(data|model|rl|eval)\b", re.M)
+OTHER = re.compile(
+    r"^\s*(?:(?:from|import)\s+nd_sandbox\.(?:data|model|rl|eval)\b"
+    r"|from\s+nd_sandbox\s+import\s+[^\n]*\b(?:data|model|rl|eval)\b)",
+    re.M,
+)
 
 
 def test_version():

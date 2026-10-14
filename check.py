@@ -75,7 +75,7 @@ def policy() -> bool:
         ok = False
     rc, _ = sh("git", "rev-parse", "--verify", "-q", "origin/main")
     if rc == 0:
-        _, subjects = sh("git", "log", "--format=%s", "origin/main..HEAD")
+        _, subjects = sh("git", "log", "--no-merges", "--format=%s", "origin/main..HEAD")
         bad = [s for s in subjects.splitlines() if not SUBJECT.match(s)]
         if bad:
             print("FAIL policy: commit subjects not 'area: what changed': " + "; ".join(bad))

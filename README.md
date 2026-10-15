@@ -18,8 +18,9 @@ config, commit, seeds and data hashes.
 
 ## Status
 
-Scaffold. The checker, the oracle and the generator are the next pieces;
-there are no results yet.
+The logic core: formulas, truth tables, the rule predicates and the
+checker, with positive and negative proof corpora. The oracle and the
+generator are next; there are no results yet.
 
 ## Layout
 

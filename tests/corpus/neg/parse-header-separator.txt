@@ -1,0 +1,4 @@
+# parse 0: a premise followed by a dot instead of a semicolon
+GOAL p PREMS p . START
+1 p PREM .
+QED

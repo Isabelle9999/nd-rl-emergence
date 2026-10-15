@@ -1,0 +1,13 @@
+# biconditional introduction with three-line cases
+GOAL B A p q A q p PREMS START
+1 A p q ASSUME .
+2 p ANDE 1 .
+3 q ANDE 1 .
+4 A q p ANDI 3 2 .
+5 CLOSE .
+6 A q p ASSUME .
+7 q ANDE 6 .
+8 p ANDE 6 .
+9 A p q ANDI 8 7 .
+10 B A p q A q p IFFI 1 6 .
+QED

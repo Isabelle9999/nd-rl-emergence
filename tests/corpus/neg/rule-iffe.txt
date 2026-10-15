@@ -1,0 +1,6 @@
+# rule 3: IFFE cites a side the conclusion repeats
+GOAL q PREMS B p q ; q ; START
+1 B p q PREM .
+2 q PREM .
+3 q IFFE 1 2 .
+QED

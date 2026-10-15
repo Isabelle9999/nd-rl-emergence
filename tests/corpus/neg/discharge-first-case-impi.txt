@@ -1,0 +1,11 @@
+# discharge 8: ORE cites a first case ended by IMPI, not CLOSE
+GOAL r PREMS O p q ; r ; START
+1 O p q PREM .
+2 r PREM .
+3 p ASSUME .
+4 r REIT 2 .
+5 I p r IMPI 3 .
+6 q ASSUME .
+7 r REIT 2 .
+8 r ORE 1 3 6 .
+QED

@@ -1,0 +1,11 @@
+# disjunction elimination whose cases reiterate a premise
+GOAL q PREMS q ; O p r ; START
+1 q PREM .
+2 O p r PREM .
+3 p ASSUME .
+4 q REIT 1 .
+5 CLOSE .
+6 r ASSUME .
+7 q REIT 1 .
+8 q ORE 2 3 6 .
+QED

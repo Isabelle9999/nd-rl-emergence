@@ -1,0 +1,7 @@
+# negation introduction inside a conditional subproof
+GOAL I p N N p PREMS START
+1 p ASSUME .
+2 N p ASSUME .
+3 N N p NEGI 2 1 2 .
+4 I p N N p IMPI 1 .
+QED

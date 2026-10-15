@@ -1,0 +1,4 @@
+# parse 2: a token after QED
+GOAL p PREMS p ; START
+1 p PREM .
+QED p

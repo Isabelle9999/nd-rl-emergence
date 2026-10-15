@@ -1,0 +1,7 @@
+# discharge 4: CLOSE twice in a row
+GOAL I p p PREMS START
+1 p ASSUME .
+2 q ASSUME .
+3 CLOSE .
+4 CLOSE .
+QED

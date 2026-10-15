@@ -1,0 +1,9 @@
+# scope 6: NEGE cites line 3 inside the subproof closed at 4
+GOAL p PREMS N N p ; START
+1 N N p PREM .
+2 N p ASSUME .
+3 N p REIT 2 .
+4 I N p N p IMPI 2 .
+5 N p ASSUME .
+6 p NEGE 5 3 1 .
+QED

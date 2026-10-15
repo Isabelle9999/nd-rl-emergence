@@ -1,0 +1,9 @@
+# conditional introduction closing one subproof
+GOAL I p r PREMS I p q ; I q r ; START
+1 I p q PREM .
+2 I q r PREM .
+3 p ASSUME .
+4 q IMPE 1 3 .
+5 r IMPE 2 4 .
+6 I p r IMPI 3 .
+QED

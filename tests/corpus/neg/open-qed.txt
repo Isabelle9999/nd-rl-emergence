@@ -1,0 +1,6 @@
+# open 4: QED while the subproof opened at 2 is open
+GOAL p PREMS p ; START
+1 p PREM .
+2 q ASSUME .
+3 p REIT 1 .
+QED

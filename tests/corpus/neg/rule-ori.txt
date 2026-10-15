@@ -1,0 +1,5 @@
+# rule 2: ORI from a formula that is not a disjunct
+GOAL O q r PREMS p ; START
+1 p PREM .
+2 O q r ORI 1 .
+QED

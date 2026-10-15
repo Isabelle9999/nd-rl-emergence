@@ -1,0 +1,7 @@
+# negation elimination inside a conditional subproof
+GOAL I N N p p PREMS START
+1 N N p ASSUME .
+2 N p ASSUME .
+3 p NEGE 2 2 1 .
+4 I N N p p IMPI 1 .
+QED

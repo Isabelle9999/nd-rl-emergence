@@ -1,0 +1,7 @@
+# discharge 4: IMPI cites the outer subproof while the inner one is open
+GOAL I p I q p PREMS START
+1 p ASSUME .
+2 q ASSUME .
+3 p REIT 1 .
+4 I p p IMPI 1 .
+QED

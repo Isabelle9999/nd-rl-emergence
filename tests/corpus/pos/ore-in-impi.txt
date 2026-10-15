@@ -1,0 +1,11 @@
+# disjunction elimination inside a conditional subproof
+GOAL I O p q O q p PREMS START
+1 O p q ASSUME .
+2 p ASSUME .
+3 O q p ORI 2 .
+4 CLOSE .
+5 q ASSUME .
+6 O q p ORI 5 .
+7 O q p ORE 1 2 5 .
+8 I O p q O q p IMPI 1 .
+QED

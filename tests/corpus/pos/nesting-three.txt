@@ -1,0 +1,10 @@
+# three subproofs open at once
+GOAL I p I q I r p PREMS START
+1 p ASSUME .
+2 q ASSUME .
+3 r ASSUME .
+4 p REIT 1 .
+5 I r p IMPI 3 .
+6 I q I r p IMPI 2 .
+7 I p I q I r p IMPI 1 .
+QED

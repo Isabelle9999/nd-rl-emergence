@@ -1,0 +1,5 @@
+# conditional introduction from a one-line subproof
+GOAL I p p PREMS START
+1 p ASSUME .
+2 I p p IMPI 1 .
+QED

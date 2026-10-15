@@ -1,0 +1,6 @@
+# goal 4: the last line is not the goal
+GOAL A q p PREMS p ; q ; START
+1 p PREM .
+2 q PREM .
+3 A p q ANDI 1 2 .
+QED

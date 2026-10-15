@@ -1,0 +1,6 @@
+# parse 2: the second line is numbered 3
+GOAL A q p PREMS p ; q ; START
+1 p PREM .
+3 q PREM .
+4 A q p ANDI 3 1 .
+QED

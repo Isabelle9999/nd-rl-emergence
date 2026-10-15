@@ -1,0 +1,7 @@
+# rule 4: NEGI cites two lines that do not contradict
+GOAL N p PREMS q ; START
+1 q PREM .
+2 p ASSUME .
+3 q REIT 1 .
+4 N p NEGI 2 3 1 .
+QED

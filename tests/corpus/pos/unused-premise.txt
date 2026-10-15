@@ -1,0 +1,5 @@
+# a declared premise that no line cites
+GOAL p PREMS q ; p ; START
+1 q PREM .
+2 p PREM .
+QED

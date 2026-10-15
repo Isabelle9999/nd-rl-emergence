@@ -1,0 +1,6 @@
+# discharge 4: QED right after CLOSE
+GOAL p PREMS O p q ; START
+1 O p q PREM .
+2 p ASSUME .
+3 CLOSE .
+QED

@@ -1,0 +1,11 @@
+# discharge 8: the second case ended by CLOSE
+GOAL B p q PREMS I p q ; I q p ; START
+1 I p q PREM .
+2 I q p PREM .
+3 p ASSUME .
+4 q IMPE 1 3 .
+5 CLOSE .
+6 q ASSUME .
+7 p IMPE 2 6 .
+8 CLOSE .
+QED

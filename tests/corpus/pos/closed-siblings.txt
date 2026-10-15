@@ -1,0 +1,8 @@
+# two sibling subproofs closed by IMPI, then their conclusions combined
+GOAL A I p p I q q PREMS START
+1 p ASSUME .
+2 I p p IMPI 1 .
+3 q ASSUME .
+4 I q q IMPI 3 .
+5 A I p p I q q ANDI 2 4 .
+QED

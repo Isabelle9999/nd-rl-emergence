@@ -1,0 +1,13 @@
+# disjunction elimination whose first case contains a closed subproof
+GOAL O I r p q PREMS O p q ; START
+1 O p q PREM .
+2 p ASSUME .
+3 r ASSUME .
+4 p REIT 2 .
+5 I r p IMPI 3 .
+6 O I r p q ORI 5 .
+7 CLOSE .
+8 q ASSUME .
+9 O I r p q ORI 8 .
+10 O I r p q ORE 1 2 8 .
+QED

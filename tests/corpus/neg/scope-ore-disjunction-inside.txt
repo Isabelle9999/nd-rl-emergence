@@ -1,0 +1,9 @@
+# scope 6: the disjunction ORE cites lies inside the case it closes
+GOAL p PREMS p ; START
+1 p PREM .
+2 p ASSUME .
+3 CLOSE .
+4 p ASSUME .
+5 O p p ORI 4 .
+6 p ORE 5 2 4 .
+QED

@@ -1,0 +1,12 @@
+# discharge 9: a second case closed by IMPI instead of ORE
+GOAL I q r PREMS O p q ; I p r ; I q r ; START
+1 O p q PREM .
+2 I p r PREM .
+3 I q r PREM .
+4 p ASSUME .
+5 r IMPE 2 4 .
+6 CLOSE .
+7 q ASSUME .
+8 r IMPE 3 7 .
+9 I q r IMPI 7 .
+QED

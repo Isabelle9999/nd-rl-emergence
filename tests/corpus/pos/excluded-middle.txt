@@ -1,0 +1,9 @@
+# excluded middle: negation introduction inside negation elimination
+GOAL O p N p PREMS START
+1 N O p N p ASSUME .
+2 p ASSUME .
+3 O p N p ORI 2 .
+4 N p NEGI 2 3 1 .
+5 O p N p ORI 4 .
+6 O p N p NEGE 1 5 1 .
+QED

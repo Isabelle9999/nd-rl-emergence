@@ -1,0 +1,6 @@
+# parse 3: a line with a formula and no rule
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+2 q PREM .
+3 A p q .
+QED

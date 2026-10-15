@@ -1,0 +1,5 @@
+# parse 2: t is not one of the atoms
+GOAL O p q PREMS p ; START
+1 p PREM .
+2 O p t ORI 1 .
+QED

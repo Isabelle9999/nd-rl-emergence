@@ -1,0 +1,3 @@
+# parse 1: no lines between START and QED
+GOAL p PREMS p ; START
+QED

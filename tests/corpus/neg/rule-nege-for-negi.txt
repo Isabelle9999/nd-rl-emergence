@@ -1,0 +1,8 @@
+# rule 5: NEGE where NEGI applies
+GOAL N p PREMS I p q ; N q ; START
+1 I p q PREM .
+2 N q PREM .
+3 p ASSUME .
+4 q IMPE 1 3 .
+5 N p NEGE 3 4 2 .
+QED

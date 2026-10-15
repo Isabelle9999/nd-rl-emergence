@@ -1,0 +1,8 @@
+# scope 5: line 3 lies inside the subproof closed at 4
+GOAL q PREMS p ; START
+1 p PREM .
+2 q ASSUME .
+3 q REIT 2 .
+4 I q q IMPI 2 .
+5 q REIT 3 .
+QED

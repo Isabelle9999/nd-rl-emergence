@@ -1,0 +1,5 @@
+# parse 2: a reference written 01
+GOAL O p q PREMS p ; START
+1 p PREM .
+2 O p q ORI 01 .
+QED

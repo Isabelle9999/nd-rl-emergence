@@ -1,0 +1,7 @@
+# premise 3: a PREM line after the premise block
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+2 q PREM .
+3 p PREM .
+4 A p q ANDI 3 2 .
+QED

@@ -1,0 +1,10 @@
+# discharge 7: a line other than ASSUME follows CLOSE
+GOAL r PREMS O p q ; I p r ; I q r ; START
+1 O p q PREM .
+2 I p r PREM .
+3 I q r PREM .
+4 p ASSUME .
+5 r IMPE 2 4 .
+6 CLOSE .
+7 r IMPE 2 4 .
+QED

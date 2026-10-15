@@ -1,0 +1,11 @@
+# biconditional introduction whose cases each contain a closed subproof
+GOAL B I p p I q q PREMS START
+1 I p p ASSUME .
+2 q ASSUME .
+3 I q q IMPI 2 .
+4 CLOSE .
+5 I q q ASSUME .
+6 p ASSUME .
+7 I p p IMPI 6 .
+8 B I p p I q q IFFI 1 5 .
+QED

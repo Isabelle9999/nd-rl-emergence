@@ -99,9 +99,9 @@ python check.py                  # every gate; the merge criterion
 python check.py tests            # one or more gates by name while iterating
 ```
 
-`python check.py` is the one check command. Each gate prints one line,
-`PASS`, `FAIL` or `SKIP`, and the last line is the summary; the exit code is
-non-zero when any gate fails. The gates:
+`python check.py` is the one check command. Each gate prints a status line,
+`PASS`, `FAIL` or `SKIP`, then its output if it fails; the last line is the
+summary, and the exit code is non-zero when any gate fails. The gates:
 
 - `lint`: `ruff check` and `ruff format --check`.
 - `types`: `pyright`, strict on `nd_sandbox/logic`.
@@ -115,15 +115,16 @@ non-zero when any gate fails. The gates:
   a check that the wheel holds only the package.
 - `audit`: `pip-audit` on `requirements-dev.txt`.
 - `workflows`: the workflow and Dependabot files against their schemas, and
-  `zizmor` at its strictest persona.
+  `zizmor` at its strictest persona, `auditor`.
 - `policy`: nothing under `private/` tracked, no TODO or FIXME, no planning
   identifiers, clean whitespace, commit subjects `area: what changed`, and
   spelling.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
 every pull request, on every push to `main`, and nightly. A dependency
-change edits `pyproject.toml` and regenerates the lock with the command in
-the header of `requirements-dev.txt`, in the same commit.
+change edits `pyproject.toml` and regenerates the lock in the same commit,
+with the command in the header of `requirements-dev.txt` and the uv version
+that `required-version` in `pyproject.toml` pins.
 
 ## Architecture
 

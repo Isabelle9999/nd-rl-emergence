@@ -86,9 +86,10 @@ runs/              run.json and checkpoints; git-ignored
 private/           git-ignored; nothing in it is ever committed
 ```
 
-Dependency direction: `logic → data → model → rl → eval`. `nd_sandbox/logic`
-imports nothing else from `nd_sandbox` (a test enforces it); `eval` may
-import everything.
+Dependency direction: `logic → data → model → rl → eval`, with the frozen
+bounds below them all. `nd_sandbox/logic` imports only `bounds` from the rest
+of `nd_sandbox`, and a test rejects any import of `data`, `model`, `rl` or
+`eval` there; `eval` may import everything.
 
 ## Build / run / verify
 

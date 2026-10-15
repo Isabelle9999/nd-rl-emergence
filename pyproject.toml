@@ -62,6 +62,7 @@ skip_covered = true
 
 [tool.mutmut]
 source_paths = ["nd_sandbox/logic"]
+also_copy = ["nd_sandbox"]
 pytest_add_cli_args_test_selection = ["tests/"]
 
 [tool.codespell]

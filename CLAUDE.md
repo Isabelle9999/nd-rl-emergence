@@ -27,7 +27,8 @@ halts the run.
 The engineering rule is the least amount of files and the least amount of
 code that does the job completely. One toolchain: Python 3.11 (pinned in
 `.python-version`), dependencies pinned to exact versions in
-`pyproject.toml`, added in the commit that first uses them. Prefer a
+`pyproject.toml` and hash-locked with every transitive dependency in
+`requirements-dev.txt`, added in the commit that first uses them. Prefer a
 function to a framework, a file to a package, and deleting to adding. No
 notebooks in the repository.
 
@@ -68,8 +69,8 @@ if context is missing, say so.
 
 ```
 CLAUDE.md  README.md  LICENSE  THIRD_PARTY_NOTICES.md
-.gitignore  .gitattributes  .python-version  pyproject.toml  check.py
-.github/workflows/ci.yml
+.gitignore  .gitattributes  .python-version  pyproject.toml  requirements-dev.txt  check.py
+.github/workflows/ci.yml  .github/dependabot.yml
 nd_sandbox/
   bounds.py        frozen bounds: atoms, formula depth, training line and nesting limits, block size
   logic/           formulas, rules, verifier (check), truth tables, oracle (search), minimal-logic decider, generator, canonical keys
@@ -92,21 +93,37 @@ import everything.
 ## Build / run / verify
 
 ```powershell
-pip install -e ".[dev]"      # once per environment; pins come from pyproject.toml
-python check.py              # the merge criterion: lint, format, types, warnings-as-errors build, tests with coverage, mutation score, policy
-pytest -q tests              # tests alone while iterating
-ruff check . ; ruff format --check . ; pyright     # the first three gates alone
+python -m pip install --require-hashes -r requirements-dev.txt   # once per environment: every tool, hash-locked
+python -m pip install --no-deps --no-build-isolation -e .        # the package itself, editable
+python check.py                  # every gate; the merge criterion
+python check.py tests            # one or more gates by name while iterating
 ```
 
-`python check.py` is the one check command. It runs `ruff check`, `ruff
-format --check`, `pyright`, `compileall` and an import of the package with
-warnings as errors, `pytest` with warnings as errors and the coverage
-minimum, `mutmut` on `nd_sandbox/logic` with the minimum mutation score
-(skipped with a notice while `logic/` has no source files), and the
-repository policy (nothing under `private/` tracked, no TODO or FIXME,
-clean whitespace, commit subjects `area: what changed` on the branch). It
-prints one line per gate and exits non-zero on the first failing gate's
-summary. CI runs the same command on Ubuntu and Windows.
+`python check.py` is the one check command. Each gate prints one line,
+`PASS`, `FAIL` or `SKIP`, and the last line is the summary; the exit code is
+non-zero when any gate fails. The gates:
+
+- `lint`: `ruff check` and `ruff format --check`.
+- `types`: `pyright`, strict on `nd_sandbox/logic`.
+- `tests`: `pytest` in development mode with warnings as errors, strict
+  configuration, and the branch-coverage minimum set in `pyproject.toml`.
+- `mutation`: `mutmut` on `nd_sandbox/logic` with the minimum mutation
+  score; skipped while `logic/` has no source files, and on Windows, where
+  mutmut does not run (CI enforces it on Ubuntu).
+- `build`: `compileall` and an import with warnings as errors, then the
+  sdist and wheel built with warnings as errors, `twine check --strict`, and
+  a check that the wheel holds only the package.
+- `audit`: `pip-audit` on `requirements-dev.txt`.
+- `workflows`: the workflow and Dependabot files against their schemas, and
+  `zizmor` at its strictest persona.
+- `policy`: nothing under `private/` tracked, no TODO or FIXME, no planning
+  identifiers, clean whitespace, commit subjects `area: what changed`, and
+  spelling.
+
+CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
+every pull request, on every push to `main`, and nightly. A dependency
+change edits `pyproject.toml` and regenerates the lock with the command in
+the header of `requirements-dev.txt`, in the same commit.
 
 ## Architecture
 

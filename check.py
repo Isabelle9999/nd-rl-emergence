@@ -1,0 +1,187 @@
+"""the one check command: named gates, one line each, the summary last"""
+
+import os
+import platform
+import re
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+MUT_MIN = 80
+LOGIC = Path("nd_sandbox/logic")
+SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
+TODO = re.compile(r"\b(TODO|FIXME)\b")
+PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
+PY = sys.executable
+BIN = Path(sysconfig.get_path("scripts"))
+ENV = dict(os.environ, PYTHONUTF8="1")
+
+Result = tuple[str, str]
+
+
+def sh(*cmd: str, stdin: str | None = None, env: dict[str, str] = ENV) -> tuple[int, str]:
+    p = subprocess.run(
+        cmd,
+        input=stdin,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return p.returncode, p.stdout + p.stderr
+
+
+def run(*cmds: tuple[str, ...], env: dict[str, str] = ENV) -> Result:
+    for c in cmds:
+        rc, out = sh(*c, env=env)
+        if rc:
+            return "FAIL", f"$ {' '.join(c)}\n{out}"
+    return "PASS", ""
+
+
+def lint() -> Result:
+    return run((PY, "-m", "ruff", "check", "."), (PY, "-m", "ruff", "format", "--check", "."))
+
+
+def types() -> Result:
+    return run((PY, "-m", "pyright"))
+
+
+def tests() -> Result:
+    return run((PY, "-X", "dev", "-m", "pytest", "-q", "--cov=nd_sandbox", "tests"))
+
+
+def mutation() -> Result:
+    if not [p for p in LOGIC.rglob("*.py") if p.name != "__init__.py"]:
+        return "SKIP", "no source under nd_sandbox/logic yet"
+    if platform.system() == "Windows":
+        return "SKIP", "mutmut runs on Linux only; the Ubuntu CI job enforces it"
+    rc, out = sh(PY, "-m", "mutmut", "run")
+    if rc:
+        return "FAIL", out
+    _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
+    status = [line.rsplit(":", 1)[1].strip() for line in res.splitlines() if ":" in line]
+    caught = sum(s in ("killed", "timeout") for s in status)
+    missed = sum(s == "survived" for s in status)
+    other = len(status) - caught - missed
+    score = 100.0 * caught / (caught + missed) if caught + missed else 0.0
+    note = f"{score:.2f} ({caught} caught, {missed} survived, {other} other)"
+    return ("PASS", note) if score >= MUT_MIN else ("FAIL", f"{note}\n{res}")
+
+
+def build() -> Result:
+    with tempfile.TemporaryDirectory() as d:
+        status, out = run(
+            (PY, "-W", "error", "-m", "compileall", "-q", "nd_sandbox", "tests"),
+            (PY, "-W", "error", "-c", "import nd_sandbox"),
+            (PY, "-m", "build", "--no-isolation", "--outdir", d, "."),
+            env=dict(ENV, PYTHONWARNINGS="error"),
+        )
+        if status == "FAIL":
+            return status, out
+        status, out = run((PY, "-m", "twine", "check", "--strict", *map(str, Path(d).iterdir())))
+        if status == "FAIL":
+            return status, out
+        whl = next(Path(d).glob("*.whl"))
+        stray = [n for n in zipfile.ZipFile(whl).namelist() if not n.startswith("nd_sandbox")]
+        return (
+            ("FAIL", f"files outside the package in the wheel: {stray}") if stray else ("PASS", "")
+        )
+
+
+def audit() -> Result:
+    lock = ("--require-hashes", "--disable-pip", "-r", "requirements-dev.txt")
+    return run((PY, "-m", "pip_audit", "--progress-spinner", "off", *lock))
+
+
+def workflows() -> Result:
+    flows = sorted(str(p) for p in Path(".github/workflows").glob("*.yml"))
+    schema = (PY, "-m", "check_jsonschema", "--builtin-schema")
+    return run(
+        (*schema, "vendor.github-workflows", *flows),
+        (*schema, "vendor.dependabot", ".github/dependabot.yml"),
+        (str(BIN / "zizmor"), "--offline", "--persona", "pedantic", ".github"),
+    )
+
+
+def text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (UnicodeDecodeError, FileNotFoundError):
+        return ""
+
+
+def policy() -> Result:
+    bad = []
+    _, files = sh("git", "ls-files")
+    tracked = files.split()
+    if any(f.startswith("private/") for f in tracked):
+        bad.append("files under private/ are tracked")
+    for pattern, what, skip in (
+        (TODO, "TODO or FIXME", ("check.py", "CLAUDE.md")),
+        (PLAN_ID, "planning identifier", ("check.py",)),
+    ):
+        hits = [
+            f"{f}:{i}: {line.strip()}"
+            for f in tracked
+            if f not in skip
+            for i, line in enumerate(text(f).splitlines(), 1)
+            if pattern.search(line)
+        ]
+        if hits:
+            bad.append(f"{what} in tracked files:\n" + "\n".join(hits))
+    _, empty = sh("git", "hash-object", "-t", "tree", "--stdin", stdin="")
+    rc, out = sh("git", "diff", "--check", empty.strip())
+    if rc:
+        bad.append(f"whitespace errors:\n{out}")
+    rc, _ = sh("git", "rev-parse", "--verify", "-q", "origin/main")
+    if rc == 0:
+        _, subjects = sh("git", "log", "--no-merges", "--format=%s", "origin/main..HEAD")
+        wrong = [s for s in subjects.splitlines() if not SUBJECT.match(s) or PLAN_ID.search(s)]
+        if wrong:
+            bad.append("commit subjects not 'area: what changed': " + "; ".join(wrong))
+    rc, out = sh(PY, "-m", "codespell_lib", *tracked)
+    if rc:
+        bad.append(f"spelling:\n{out}")
+    return ("FAIL", "\n".join(bad)) if bad else ("PASS", "")
+
+
+GATES: dict[str, Callable[[], Result]] = {
+    "lint": lint,
+    "types": types,
+    "tests": tests,
+    "mutation": mutation,
+    "build": build,
+    "audit": audit,
+    "workflows": workflows,
+    "policy": policy,
+}
+
+
+def main(names: list[str]) -> int:
+    unknown = [n for n in names if n not in GATES]
+    if unknown:
+        print(f"unknown gate {unknown}; gates are {' '.join(GATES)}")
+        return 2
+    names = names or list(GATES)
+    failed = skipped = 0
+    for n in names:
+        status, detail = GATES[n]()
+        failed += status == "FAIL"
+        skipped += status == "SKIP"
+        note = f" ({detail})" if status != "FAIL" and detail else ""
+        print(f"{status} {n}{note}")
+        if status == "FAIL":
+            print(detail.rstrip())
+    verdict = "FAIL" if failed else "PASS"
+    print(f"CHECK {verdict} ({len(names) - failed}/{len(names)} gates, {skipped} skipped)")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

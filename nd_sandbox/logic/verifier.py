@@ -8,7 +8,7 @@ from typing import NamedTuple
 from nd_sandbox.logic import rules
 from nd_sandbox.logic.formulas import Formula, end
 
-CHECK_VERSION = 1
+CHECK_VERSION = 2
 REFS = {
     "PREM": 0,
     "ASSUME": 0,
@@ -142,6 +142,8 @@ def step(s: State, line: list[str]) -> State | str:
 
 
 def finish(s: State) -> str:
+    if len(s.lines) < len(s.prems):
+        return "premise"
     if not s.lines[-1][0]:
         return "discharge"
     if s.stack:

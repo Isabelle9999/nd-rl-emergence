@@ -1,0 +1,4 @@
+# premise 2: QED where the second premise line belongs, though line 1 is the goal
+GOAL p PREMS p ; q ; START
+1 p PREM .
+QED

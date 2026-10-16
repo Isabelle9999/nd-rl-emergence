@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic.formulas import ARITY
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, Result, check, finish, header, step
@@ -92,3 +93,191 @@ def test_pure():
     random.Random(0).shuffle(order)
     again = {i: check(texts[i]) for i in order}
     assert [again[i] for i in range(len(texts))] == first
+
+
+# reference checker
+SYMS = {**dict.fromkeys(ATOMS, 0), "N": 1, "A": 2, "O": 2, "I": 2, "B": 2}
+COUNT = {
+    "PREM": 0,
+    "ASSUME": 0,
+    "REIT": 1,
+    "ANDE": 1,
+    "ORI": 1,
+    "IMPI": 1,
+    "ANDI": 2,
+    "IMPE": 2,
+    "IFFE": 2,
+    "IFFI": 2,
+    "NEGI": 3,
+    "NEGE": 3,
+    "ORE": 3,
+}
+SCOPED = ("IMPI", "NEGI", "NEGE", "ORE", "IFFI")
+
+
+def tree(t, i):
+    # tree and next index, or none
+    if i >= len(t) or t[i] not in SYMS:
+        return None
+    kids, j = [], i + 1
+    for _ in range(SYMS[t[i]]):
+        r = tree(t, j)
+        if r is None:
+            return None
+        kids.append(r[0])
+        j = r[1]
+    return (t[i], *kids), j
+
+
+def fits(rule, c, a, b=None):
+    return {
+        "REIT": c == a,
+        "ANDI": c == ("A", a, b),
+        "ANDE": a[0] == "A" and c in a[1:],
+        "ORI": c[0] == "O" and a in c[1:],
+        "IMPE": a == ("I", b, c),
+        "IFFE": a in (("B", b, c), ("B", c, b)),
+    }[rule]
+
+
+def ref(text):
+    t = text.split()
+    r = tree(t, 1) if t[:1] == ["GOAL"] else None
+    if r is None or t[r[1] : r[1] + 1] != ["PREMS"]:
+        return Result(False, 0, "parse")
+    goal, i, prems = r[0], r[1] + 1, []
+    while t[i : i + 1] != ["START"]:
+        r = tree(t, i)
+        if r is None or t[r[1] : r[1] + 1] != [";"]:
+            return Result(False, 0, "parse")
+        prems.append(r[0])
+        i = r[1] + 1
+    i += 1
+    # formula and level
+    lines = []
+    # parent, open, first case, hypothesis
+    subs = {}
+    cur = pend = 0
+
+    def ok(j, k):
+        return (
+            0 < j < k
+            and lines[j - 1][0] is not None
+            and (lines[j - 1][1] == 0 or subs[lines[j - 1][1]][1])
+        )
+
+    def last(b):
+        return [f for f, lv in lines if lv == b and f is not None][-1]
+
+    while True:
+        k = len(lines) + 1
+        if lines and t[i:] == ["QED"]:
+            for bad, why in (
+                (k <= len(prems), "premise"),
+                (lines[-1][0] is None, "discharge"),
+                (cur > 0, "open"),
+                (lines[-1][0] != goal, "goal"),
+            ):
+                if bad:
+                    return Result(False, k, why)
+            return Result(True, 0, "")
+        if "." not in t[i:]:
+            return Result(False, k, "parse")
+        e = t.index(".", i)
+        x, i = t[i:e], e + 1
+        f, rule, refs = None, "CLOSE", []
+        if x != [str(k), "CLOSE"]:
+            r = tree(x, 1) if x[:1] == [str(k)] else None
+            if r is None or r[1] == len(x) or x[r[1]] not in COUNT:
+                return Result(False, k, "parse")
+            f, rule, nums = r[0], x[r[1]], x[r[1] + 1 :]
+            if len(nums) != COUNT[rule] or not all(
+                re.fullmatch(r"[1-9][0-9]{0,8}", n) for n in nums
+            ):
+                return Result(False, k, "parse")
+            refs = [int(n) for n in nums]
+        if (rule == "PREM" and (k > len(prems) or f != prems[k - 1])) or (
+            rule != "PREM" and k <= len(prems)
+        ):
+            return Result(False, k, "premise")
+        if pend and rule != "ASSUME":
+            return Result(False, k, "discharge")
+        if rule == "CLOSE":
+            if not cur:
+                return Result(False, k, "open")
+            if subs[cur][2]:
+                return Result(False, k, "discharge")
+            subs[cur][1] = False
+            lines.append((None, cur))
+            pend, cur = cur, subs[cur][0]
+        elif rule == "ASSUME":
+            subs[k] = [cur, True, pend, f]
+            lines.append((f, k))
+            cur, pend = k, 0
+        elif rule not in SCOPED:
+            if not all(ok(j, k) for j in refs):
+                return Result(False, k, "scope")
+            if rule != "PREM" and not fits(rule, f, *[lines[j - 1][0] for j in refs]):
+                return Result(False, k, "rule")
+            lines.append((f, cur))
+        else:
+            two = rule in ("ORE", "IFFI")
+            b = refs[-1] if two else refs[0]
+            if b != cur or bool(subs[b][2]) != two or (two and subs[b][2] != refs[-2]):
+                return Result(False, k, "discharge")
+            if rule in ("NEGI", "NEGE") and not (ok(refs[1], k) and ok(refs[2], k)):
+                return Result(False, k, "scope")
+            subs[b][1] = False
+            if rule == "ORE" and not ok(refs[0], k):
+                return Result(False, k, "scope")
+            h, z = subs[b][3], last(b)
+            if rule == "IMPI":
+                good = f == ("I", h, z)
+            elif rule in ("NEGI", "NEGE"):
+                u, w = lines[refs[1] - 1][0], lines[refs[2] - 1][0]
+                good = u == ("N", w) or w == ("N", u)
+                good = good and (f == ("N", h) if rule == "NEGI" else h == ("N", f))
+            elif rule == "ORE":
+                a = refs[1]
+                good = lines[refs[0] - 1][0] == ("O", subs[a][3], h) and f == last(a) == z
+            else:
+                a = refs[0]
+                good = f == ("B", subs[a][3], h) and last(a) == h and z == subs[a][3]
+            if not good:
+                return Result(False, k, "rule")
+            cur = subs[b][0]
+            lines.append((f, cur))
+
+
+def rows(text):
+    t = text.split()
+    s = t.index("START") + 1
+    return t[:s], [x.split() for x in " ".join(t[s:-1]).split(" .")][:-1]
+
+
+def joined(head, ls):
+    return " ".join([*head, *[" ".join([*x, "."]) for x in ls], "QED"])
+
+
+def renum(ls):
+    return [[str(i), *x[1:]] for i, x in enumerate(ls, 1)]
+
+
+def test_reference():
+    texts = [proof(p) for p in [*POS, *NEG]]
+    heads = [rows(proof(p))[0] for p in POS]
+    for p in POS:
+        head, ls = rows(proof(p))
+        texts += [joined(head, ls[:m]) for m in range(len(ls))]
+        texts += [joined(h, ls) for h in heads]
+        for i in range(len(ls)):
+            texts.append(joined(head, renum(ls[:i] + ls[i + 1 :])))
+            texts.append(joined(head, renum(ls[: i + 1] + ls[i:])))
+            texts.append(joined(head, renum([*ls[:i], *ls[i + 1 : i + 2], ls[i], *ls[i + 2 :]])))
+    for x in texts:
+        r = check(x)
+        assert r == ref(x), x
+        if r.ok:
+            h = header(x.split())
+            assert h is not None
+            assert valid(h[0].goal, h[0].prems), x

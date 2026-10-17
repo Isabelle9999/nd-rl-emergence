@@ -88,8 +88,9 @@ private/           git-ignored; nothing in it is ever committed
 
 Dependency direction: `logic → data → model → rl → eval`, with the frozen
 bounds below them all. `nd_sandbox/logic` imports only `bounds` from the rest
-of `nd_sandbox`, and a test rejects any import of `data`, `model`, `rl` or
-`eval` there; `eval` may import everything.
+of `nd_sandbox`, and a test parses every module there and rejects any other
+import of the package, relative and dynamic imports included; `eval` may
+import everything.
 
 ## Build / run / verify
 
@@ -117,9 +118,10 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 - `audit`: `pip-audit` on `requirements-dev.txt`.
 - `workflows`: the workflow and Dependabot files against their schemas, and
   `zizmor` at its strictest persona, `auditor`.
-- `policy`: nothing under `private/` tracked, no TODO or FIXME, no planning
-  identifiers, clean whitespace, commit subjects `area: what changed`, and
-  spelling.
+- `policy`: over tracked and new, not ignored files: nothing under
+  `private/`, no TODO or FIXME, no planning identifiers, clean whitespace,
+  and spelling; commit subjects `area: what changed`. A tool that is
+  missing fails its gate instead of stopping the command.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
 every pull request, on every push to `main`, and nightly. A dependency
@@ -210,10 +212,10 @@ space and no closing hashes.
 - Never stage anything under `private/`.
 - Finish every run with: the raw output of the gates named in the task, the
   verification commands from the task and their observed output, the open
-  questions met, a commit message ready to paste, for the last commit of a
-  branch a PR description, and a design note of at most ten lines (what
-  this commit adds, the one decision worth knowing, which file to read
-  first). The human commits, pushes, and opens the PR.
+  questions met, a commit message ready to paste (the subject line only,
+  with no trailer), and a design note of at most ten lines (what this
+  commit adds, the one decision worth knowing, which file to read first).
+  The human commits, pushes, opens the PR and writes its description.
 - Every open question is an opportunity for novelty. Any question the task
   leaves open and the sources do not settle (a choice between designs, a
   behaviour the specification does not fix, a simpler or stronger way to do

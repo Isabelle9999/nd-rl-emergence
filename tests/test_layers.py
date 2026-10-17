@@ -1,15 +1,34 @@
 """the package imports, and the logic core imports nothing else from the package"""
 
-import re
+import ast
 from pathlib import Path
 
 import nd_sandbox
 
-OTHER = re.compile(
-    r"^\s*(?:(?:from|import)\s+nd_sandbox\.(?:data|model|rl|eval)\b"
-    r"|from\s+nd_sandbox\s+import\s+[^\n]*\b(?:data|model|rl|eval)\b)",
-    re.M,
-)
+
+def imports(src: str, pkg: str) -> list[str]:
+    out: list[str] = []
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Import):
+            out += [a.name for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            up = pkg.split(".")
+            base = ".".join(up[: len(up) - n.level + 1]) if n.level else ""
+            mod = ".".join(x for x in (base, n.module) if x)
+            out += [f"{mod}.{a.name}" for a in n.names]
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute | ast.Name):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
+            if name in ("import_module", "__import__"):
+                out.append("nd_sandbox.dynamic")
+    return out
+
+
+def outside(src: str, pkg: str = "nd_sandbox.logic") -> list[str]:
+    return [
+        m
+        for m in imports(src, pkg)
+        if m.split(".")[0] == "nd_sandbox" and m.split(".")[1:2] not in (["bounds"], ["logic"])
+    ]
 
 
 def test_version():
@@ -18,4 +37,19 @@ def test_version():
 
 def test_logic_imports_nothing_else():
     for p in Path("nd_sandbox/logic").rglob("*.py"):
-        assert not OTHER.search(p.read_text(encoding="utf-8")), p
+        assert not outside(p.read_text(encoding="utf-8")), p
+
+
+def test_layer_rule_bites():
+    assert outside("from nd_sandbox.logic import rules\nfrom .. import bounds\nimport re") == []
+    for src in (
+        "from nd_sandbox.data import splits",
+        "from nd_sandbox import (\n    bounds,\n    eval,\n)",
+        "from .. import model",
+        "from ..rl import grpo",
+        "import nd_sandbox.eval.passk",
+        "import nd_sandbox",
+        "import importlib\nimportlib.import_module('nd_sandbox.data')",
+        "__import__('nd_sandbox.rl')",
+    ):
+        assert outside(src), src

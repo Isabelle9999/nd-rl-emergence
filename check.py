@@ -1,5 +1,6 @@
-"""the one check command: named gates, one line each, the summary last"""
+"""the one check command: named gates, a status line each, the summary last"""
 
+import io
 import os
 import platform
 import re
@@ -24,15 +25,18 @@ Result = tuple[str, str]
 
 
 def sh(*cmd: str, stdin: str | None = None, env: dict[str, str] = ENV) -> tuple[int, str]:
-    p = subprocess.run(
-        cmd,
-        input=stdin,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        p = subprocess.run(
+            cmd,
+            input=stdin,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as e:
+        return 127, f"{cmd[0]}: {e}"
     return p.returncode, p.stdout + p.stderr
 
 
@@ -118,26 +122,30 @@ def text(path: str) -> str:
 
 def policy() -> Result:
     bad = []
-    _, files = sh("git", "ls-files")
-    tracked = files.split()
-    if any(f.startswith("private/") for f in tracked):
-        bad.append("files under private/ are tracked")
+    _, out = sh("git", "ls-files", "--cached", "--others", "--exclude-standard")
+    files = out.splitlines()
+    if any(f.startswith("private/") for f in files):
+        bad.append("files under private/ are tracked or not ignored")
     for pattern, what, skip in (
         (TODO, "TODO or FIXME", ("check.py", "CLAUDE.md")),
         (PLAN_ID, "planning identifier", ("check.py",)),
     ):
         hits = [
             f"{f}:{i}: {line.strip()}"
-            for f in tracked
+            for f in files
             if f not in skip
             for i, line in enumerate(text(f).splitlines(), 1)
             if pattern.search(line)
         ]
         if hits:
-            bad.append(f"{what} in tracked files:\n" + "\n".join(hits))
+            bad.append(f"{what} in files:\n" + "\n".join(hits))
     _, empty = sh("git", "hash-object", "-t", "tree", "--stdin", stdin="")
     rc, out = sh("git", "diff", "--check", empty.strip())
-    if rc:
+    _, new = sh("git", "ls-files", "--others", "--exclude-standard")
+    out += "".join(
+        sh("git", "diff", "--no-index", "--check", "/dev/null", f)[1] for f in new.splitlines()
+    )
+    if rc or out:
         bad.append(f"whitespace errors:\n{out}")
     rc, _ = sh("git", "rev-parse", "--verify", "-q", "origin/main")
     if rc == 0:
@@ -145,7 +153,7 @@ def policy() -> Result:
         wrong = [s for s in subjects.splitlines() if not SUBJECT.match(s) or PLAN_ID.search(s)]
         if wrong:
             bad.append("commit subjects not 'area: what changed': " + "; ".join(wrong))
-    rc, out = sh(PY, "-m", "codespell_lib", *tracked)
+    rc, out = sh(PY, "-m", "codespell_lib", *files)
     if rc:
         bad.append(f"spelling:\n{out}")
     return ("FAIL", "\n".join(bad)) if bad else ("PASS", "")
@@ -164,6 +172,8 @@ GATES: dict[str, Callable[[], Result]] = {
 
 
 def main(names: list[str]) -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     unknown = [n for n in names if n not in GATES]
     if unknown:
         print(f"unknown gate {unknown}; gates are {' '.join(GATES)}")

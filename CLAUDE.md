@@ -99,8 +99,11 @@ python -m pip install --require-hashes -r requirements-dev.txt   # once per envi
 python -m pip install --no-deps --no-build-isolation -e .        # the package itself, editable
 python check.py                  # every gate; the merge criterion
 python check.py tests            # one or more gates by name while iterating
+python -m nd_sandbox.logic.fuzz --n 100000   # generator, mutants and oracle against check and truth
 ```
 
+The fuzz command is run whenever `check`, `rules.py`, `formulas.py`, the
+generator or the oracle change; it ends `FUZZ PASS` or `FUZZ FAIL`.
 `python check.py` is the one check command. Each gate prints a status line,
 `PASS`, `FAIL` or `SKIP`, then its output if it fails; the last line is the
 summary, and the exit code is non-zero when any gate fails. The gates:

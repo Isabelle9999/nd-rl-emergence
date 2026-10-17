@@ -80,7 +80,11 @@ def test_mutants():
         for i in range(len(t)):
             for x in [*VOCAB, None]:
                 m = [*t[:i], *([] if x is None else [x]), *t[i + 1 :]]
-                if m != t and check(" ".join(m)).ok:
+                if m == t:
+                    continue
+                r = check(" ".join(m))
+                assert r == ref(" ".join(m)), " ".join(m)
+                if r.ok:
                     h = header(m)
                     assert h is not None
                     assert valid(h[0].goal, h[0].prems), " ".join(m)

@@ -1,0 +1,8 @@
+# disjunction elimination where each case is its assumption alone
+GOAL p PREMS O p p ; START
+1 O p p PREM .
+2 p ASSUME .
+3 CLOSE .
+4 p ASSUME .
+5 p ORE 1 2 4 .
+QED

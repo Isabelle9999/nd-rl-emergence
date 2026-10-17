@@ -1,0 +1,5 @@
+# rule 2: REIT changes the formula
+GOAL q PREMS p ; START
+1 p PREM .
+2 q REIT 1 .
+QED

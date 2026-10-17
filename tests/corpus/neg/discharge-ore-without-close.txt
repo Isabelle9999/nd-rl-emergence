@@ -1,0 +1,6 @@
+# discharge 3: ORE with no case ended by CLOSE
+GOAL p PREMS O p p ; START
+1 O p p PREM .
+2 p ASSUME .
+3 p ORE 1 2 2 .
+QED

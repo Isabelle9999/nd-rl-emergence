@@ -1,0 +1,5 @@
+# disjunction introduction with the cited formula on the right
+GOAL O q p PREMS p ; START
+1 p PREM .
+2 O q p ORI 1 .
+QED

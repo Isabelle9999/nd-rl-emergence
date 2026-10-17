@@ -1,0 +1,6 @@
+# double negation introduction from a premise
+GOAL N N p PREMS p ; START
+1 p PREM .
+2 N p ASSUME .
+3 N N p NEGI 2 1 2 .
+QED

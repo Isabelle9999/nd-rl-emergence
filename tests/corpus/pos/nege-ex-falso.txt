@@ -1,0 +1,7 @@
+# negation elimination with the contradiction from the premises
+GOAL q PREMS p ; N p ; START
+1 p PREM .
+2 N p PREM .
+3 N q ASSUME .
+4 q NEGE 3 1 2 .
+QED

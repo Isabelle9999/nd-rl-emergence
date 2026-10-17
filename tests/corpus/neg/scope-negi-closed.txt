@@ -1,0 +1,10 @@
+# scope 7: NEGI cites line 4 inside a closed subproof
+GOAL N p PREMS I p q ; N q ; START
+1 I p q PREM .
+2 N q PREM .
+3 q ASSUME .
+4 q REIT 3 .
+5 I q q IMPI 3 .
+6 p ASSUME .
+7 N p NEGI 6 4 2 .
+QED

@@ -1,0 +1,5 @@
+# parse 4: the proof ends without QED
+GOAL q PREMS p ; I p q ; START
+1 p PREM .
+2 I p q PREM .
+3 q IMPE 2 1 .

@@ -62,7 +62,11 @@ skip_covered = true
 
 [tool.mutmut]
 source_paths = ["nd_sandbox/logic"]
+also_copy = ["nd_sandbox", "docs"]
 pytest_add_cli_args_test_selection = ["tests/"]
 
 [tool.codespell]
 ignore-words-list = "ore"
+
+[tool.uv]
+required-version = "==0.11.32"

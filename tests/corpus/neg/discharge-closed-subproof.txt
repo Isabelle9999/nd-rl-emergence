@@ -1,0 +1,7 @@
+# discharge 4: IMPI cites the subproof closed at 2
+GOAL I q p PREMS START
+1 p ASSUME .
+2 I p p IMPI 1 .
+3 q ASSUME .
+4 I q p IMPI 1 .
+QED

@@ -1,0 +1,6 @@
+# goal 4: the goal is on line 2 but the proof ends on line 3
+GOAL q PREMS A p q ; START
+1 A p q PREM .
+2 q ANDE 1 .
+3 p ANDE 1 .
+QED

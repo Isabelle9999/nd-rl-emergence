@@ -1,0 +1,12 @@
+# Peirce's law, four subproofs open at once
+GOAL I I I p q p p PREMS START
+1 I I p q p ASSUME .
+2 N p ASSUME .
+3 p ASSUME .
+4 N q ASSUME .
+5 q NEGE 4 3 2 .
+6 I p q IMPI 3 .
+7 p IMPE 1 6 .
+8 p NEGE 2 7 2 .
+9 I I I p q p p IMPI 1 .
+QED

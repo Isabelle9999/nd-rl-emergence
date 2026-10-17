@@ -1,0 +1,5 @@
+# discharge 2: IMPI with no subproof open
+GOAL I p p PREMS p ; START
+1 p PREM .
+2 I p p IMPI 1 .
+QED

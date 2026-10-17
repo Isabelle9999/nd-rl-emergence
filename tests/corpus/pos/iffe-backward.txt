@@ -1,0 +1,6 @@
+# biconditional elimination from the right side
+GOAL p PREMS B p q ; q ; START
+1 B p q PREM .
+2 q PREM .
+3 p IFFE 1 2 .
+QED

@@ -1,0 +1,8 @@
+# negation introduction with the contradiction inside and outside the subproof
+GOAL N p PREMS I p q ; N q ; START
+1 I p q PREM .
+2 N q PREM .
+3 p ASSUME .
+4 q IMPE 1 3 .
+5 N p NEGI 3 4 2 .
+QED

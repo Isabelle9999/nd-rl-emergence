@@ -1,0 +1,6 @@
+# parse 3: ANDI cites one line
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+2 q PREM .
+3 A p q ANDI 1 .
+QED

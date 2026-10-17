@@ -32,7 +32,7 @@ in scope (see `format.md`).
 | →Elim | `IMPE i j` | φ→ψ at i, φ at j | ψ |
 | ↔Elim | `IFFE i j` | φ↔ψ at i, and φ at j (then ψ) or ψ at j (then φ) | ψ, or φ |
 | Reiteration | `REIT i` | φ at i | φ |
-| Premise | `PREM` | nothing | a formula listed after `PREMS` in the header |
+| Premise | `PREM` | nothing | on line i, the i-th formula listed after `PREMS` in the header |
 
 ∧Intro takes its conjuncts in the cited order: `ANDI i j` with φ at i and
 ψ at j concludes φ∧ψ, never ψ∧φ.
@@ -61,15 +61,19 @@ which sequents require it.
 The two subproofs cited by ∨Elim and ↔Intro are both direct children of the
 scope in which the rule line is written; the first was ended by a `CLOSE`
 line, the second is the innermost open subproof and is closed by the rule
-line.
+line. The second opens on the line right after that `CLOSE`, and the cases
+come in the order of the table: the first assumes the left disjunct of φ∨ψ
+(∨Elim) or the left side φ of φ↔ψ (↔Intro). Each case is therefore cited
+exactly once.
 
 ## Structural lines
 
 | Line | Token | Effect |
 |---|---|---|
 | Assumption | `ASSUME` | opens a subproof whose assumption is the line's formula |
-| Close | `CLOSE` | ends the innermost open subproof without discharging it; its lines are no longer in scope, and it can only be cited by a later `ORE` or `IFFI` through its assumption line |
+| Close | `CLOSE` | ends the first case of an `ORE` or `IFFI` without discharging it; its lines are no longer in scope, the next line opens the second case, and the rule that closes the second case cites the first through its assumption line |
 
 A proof is complete when its last line is at the outermost level, no
-subproof is open, the last line's formula equals the goal, and every
-`PREM` line is one of the declared premises.
+subproof is open, the last line's formula equals the goal, and its first k
+lines are the k declared premises in the declared order, with `PREM` on no
+other line.

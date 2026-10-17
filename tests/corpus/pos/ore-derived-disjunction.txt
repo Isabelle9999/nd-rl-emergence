@@ -1,0 +1,14 @@
+# disjunction elimination on a derived disjunction
+GOAL O A p q A p r PREMS A p O q r ; START
+1 A p O q r PREM .
+2 p ANDE 1 .
+3 O q r ANDE 1 .
+4 q ASSUME .
+5 A p q ANDI 2 4 .
+6 O A p q A p r ORI 5 .
+7 CLOSE .
+8 r ASSUME .
+9 A p r ANDI 2 8 .
+10 O A p q A p r ORI 9 .
+11 O A p q A p r ORE 3 4 8 .
+QED

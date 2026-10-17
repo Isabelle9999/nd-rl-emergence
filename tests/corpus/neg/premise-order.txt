@@ -1,0 +1,6 @@
+# premise 1: the premises out of the declared order
+GOAL A p q PREMS p ; q ; START
+1 q PREM .
+2 p PREM .
+3 A p q ANDI 2 1 .
+QED

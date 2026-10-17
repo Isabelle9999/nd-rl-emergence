@@ -1,0 +1,7 @@
+# negation introduction with both contradiction lines inside the subproof
+GOAL N A p N p PREMS START
+1 A p N p ASSUME .
+2 p ANDE 1 .
+3 N p ANDE 1 .
+4 N A p N p NEGI 1 2 3 .
+QED

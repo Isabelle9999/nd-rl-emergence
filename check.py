@@ -105,7 +105,7 @@ def workflows() -> Result:
     return run(
         (*schema, "vendor.github-workflows", *flows),
         (*schema, "vendor.dependabot", ".github/dependabot.yml"),
-        (str(BIN / "zizmor"), "--offline", "--persona", "pedantic", ".github"),
+        (str(BIN / "zizmor"), "--offline", "--persona", "auditor", ".github"),
     )
 
 

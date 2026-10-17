@@ -1,0 +1,4 @@
+# parse 0: the header does not start with GOAL
+goal p PREMS p ; START
+1 p PREM .
+QED

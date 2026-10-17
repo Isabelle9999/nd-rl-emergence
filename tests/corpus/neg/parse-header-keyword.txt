@@ -1,0 +1,5 @@
+# parse 0: PREM written where the header needs PREMS
+GOAL I p p PREM START
+1 p ASSUME .
+2 I p p IMPI 1 .
+QED

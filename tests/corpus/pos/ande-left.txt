@@ -1,0 +1,5 @@
+# conjunction elimination to the left conjunct
+GOAL p PREMS A p q ; START
+1 A p q PREM .
+2 p ANDE 1 .
+QED

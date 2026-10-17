@@ -1,0 +1,5 @@
+# parse 2: a reference of ten digits
+GOAL p PREMS p ; START
+1 p PREM .
+2 p REIT 1000000000 .
+QED

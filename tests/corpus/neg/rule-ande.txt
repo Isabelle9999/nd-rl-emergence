@@ -1,0 +1,5 @@
+# rule 2: ANDE concludes a formula that is not a conjunct
+GOAL r PREMS A p q ; START
+1 A p q PREM .
+2 r ANDE 1 .
+QED

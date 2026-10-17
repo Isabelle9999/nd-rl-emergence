@@ -1,0 +1,4 @@
+# premise 2: QED where the second premise line belongs, and the goal is not reached either
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+QED

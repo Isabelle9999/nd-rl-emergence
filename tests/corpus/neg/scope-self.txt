@@ -1,0 +1,5 @@
+# scope 2: cites itself
+GOAL O p q PREMS p ; START
+1 p PREM .
+2 O p q ORI 2 .
+QED

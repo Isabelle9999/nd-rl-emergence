@@ -1,0 +1,8 @@
+# two biconditional eliminations in a row
+GOAL r PREMS B p q ; B q r ; p ; START
+1 B p q PREM .
+2 B q r PREM .
+3 p PREM .
+4 q IFFE 1 3 .
+5 r IFFE 2 4 .
+QED

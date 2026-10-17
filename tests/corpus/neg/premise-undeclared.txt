@@ -1,0 +1,6 @@
+# premise 2: a PREM line whose formula was not declared
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+2 r PREM .
+3 A p q ANDI 1 2 .
+QED

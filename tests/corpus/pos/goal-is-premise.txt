@@ -1,0 +1,4 @@
+# the goal is the only premise
+GOAL p PREMS p ; START
+1 p PREM .
+QED

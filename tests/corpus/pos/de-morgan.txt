@@ -1,0 +1,11 @@
+# two sibling subproofs closed by NEGI, then their conclusions combined
+GOAL A N p N q PREMS N O p q ; START
+1 N O p q PREM .
+2 p ASSUME .
+3 O p q ORI 2 .
+4 N p NEGI 2 3 1 .
+5 q ASSUME .
+6 O p q ORI 5 .
+7 N q NEGI 5 6 1 .
+8 A N p N q ANDI 4 7 .
+QED

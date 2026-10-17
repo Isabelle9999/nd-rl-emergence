@@ -1,0 +1,9 @@
+# excluded middle on a conjunction: the assumption has depth 4
+GOAL O A p q N A p q PREMS START
+1 N O A p q N A p q ASSUME .
+2 A p q ASSUME .
+3 O A p q N A p q ORI 2 .
+4 N A p q NEGI 2 3 1 .
+5 O A p q N A p q ORI 4 .
+6 O A p q N A p q NEGE 1 5 1 .
+QED

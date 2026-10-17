@@ -1,0 +1,6 @@
+# negation elimination citing the assumption itself
+GOAL p PREMS N N p ; START
+1 N N p PREM .
+2 N p ASSUME .
+3 p NEGE 2 2 1 .
+QED

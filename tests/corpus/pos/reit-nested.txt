@@ -1,0 +1,8 @@
+# reiteration into a subproof inside a subproof
+GOAL I p I q p PREMS START
+1 p ASSUME .
+2 q ASSUME .
+3 p REIT 1 .
+4 I q p IMPI 2 .
+5 I p I q p IMPI 1 .
+QED

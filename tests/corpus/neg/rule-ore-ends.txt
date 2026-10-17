@@ -1,0 +1,12 @@
+# rule 9: the cases of ORE end in different formulas
+GOAL r PREMS O p q ; I p r ; I q s ; START
+1 O p q PREM .
+2 I p r PREM .
+3 I q s PREM .
+4 p ASSUME .
+5 r IMPE 2 4 .
+6 CLOSE .
+7 q ASSUME .
+8 s IMPE 3 7 .
+9 r ORE 1 4 7 .
+QED

@@ -1,0 +1,2 @@
+# the whole proof on one line, as the tokenizer writes it
+GOAL A q p PREMS p ; q ; START 1 p PREM . 2 q PREM . 3 A q p ANDI 2 1 . QED

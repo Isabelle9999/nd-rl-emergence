@@ -1,0 +1,5 @@
+# premise 1: an assumption where the premise belongs
+GOAL I p p PREMS p ; START
+1 p ASSUME .
+2 I p p IMPI 1 .
+QED

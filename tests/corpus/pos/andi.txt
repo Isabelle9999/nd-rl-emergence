@@ -1,0 +1,6 @@
+# conjunction introduction with the conjuncts cited in order 2 1
+GOAL A q p PREMS p ; q ; START
+1 p PREM .
+2 q PREM .
+3 A q p ANDI 2 1 .
+QED

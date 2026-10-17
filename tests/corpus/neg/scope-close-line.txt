@@ -1,0 +1,10 @@
+# scope 6: cites the CLOSE line 4
+GOAL O q p PREMS O p q ; START
+1 O p q PREM .
+2 p ASSUME .
+3 O q p ORI 2 .
+4 CLOSE .
+5 q ASSUME .
+6 O q p ORI 4 .
+7 O q p ORE 1 2 5 .
+QED

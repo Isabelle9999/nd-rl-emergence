@@ -1,0 +1,15 @@
+# discharge 12: ORE cites the case at 4, but the case closed right before line 10 is the one at 7
+GOAL r PREMS O p q ; I p r ; I q r ; START
+1 O p q PREM .
+2 I p r PREM .
+3 I q r PREM .
+4 p ASSUME .
+5 r IMPE 2 4 .
+6 I p r IMPI 4 .
+7 p ASSUME .
+8 r IMPE 2 7 .
+9 CLOSE .
+10 q ASSUME .
+11 r IMPE 3 10 .
+12 r ORE 1 4 10 .
+QED

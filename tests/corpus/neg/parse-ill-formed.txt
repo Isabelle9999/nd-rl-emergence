@@ -1,0 +1,6 @@
+# parse 3: A p is missing an operand
+GOAL q PREMS p ; I p q ; START
+1 p PREM .
+2 I p q PREM .
+3 A p IMPE 2 1 .
+QED

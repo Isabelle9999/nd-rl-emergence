@@ -1,0 +1,12 @@
+# rule 9: ORE with the right disjunct's case first
+GOAL r PREMS O p q ; I p r ; I q r ; START
+1 O p q PREM .
+2 I p r PREM .
+3 I q r PREM .
+4 q ASSUME .
+5 r IMPE 3 4 .
+6 CLOSE .
+7 p ASSUME .
+8 r IMPE 2 7 .
+9 r ORE 1 4 7 .
+QED

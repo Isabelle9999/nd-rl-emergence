@@ -1,0 +1,6 @@
+# rule 3: IMPE cites the antecedent first
+GOAL q PREMS p ; I p q ; START
+1 p PREM .
+2 I p q PREM .
+3 q IMPE 1 2 .
+QED

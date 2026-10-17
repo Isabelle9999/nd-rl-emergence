@@ -1,0 +1,5 @@
+# premise 2: a rule line where the second premise belongs
+GOAL A p q PREMS p ; q ; START
+1 p PREM .
+2 A p p ANDI 1 1 .
+QED

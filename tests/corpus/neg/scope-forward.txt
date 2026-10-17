@@ -1,0 +1,6 @@
+# scope 2: cites the later line 3
+GOAL O p q PREMS p ; START
+1 p PREM .
+2 O p q ORI 3 .
+3 p REIT 1 .
+QED

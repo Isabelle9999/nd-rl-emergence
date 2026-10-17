@@ -13,7 +13,10 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
 - **R\***: rule-necessity tags. `needs_negelim`: the sequent is not provable
   without `NEGE`, decided by a prover for the system without that rule
   (`nd_sandbox/logic/minimal`), since the system without `NEGE` is minimal
-  logic. `needs_scope`: N\* ≥ 1.
+  logic. The prover is a contraction-free sequent calculus for
+  intuitionistic logic without its rule for falsum; ¬φ is read as φ → f
+  for an atom f that no rule mentions, and φ ↔ ψ as (φ → ψ) ∧ (ψ → φ). It
+  decides, so this tag is never `unknown`. `needs_scope`: N\* ≥ 1.
 
 When the oracle exceeds its budget on a sequent the labels are `unknown`,
 the sequent is excluded from every ladder, and the count of such sequents

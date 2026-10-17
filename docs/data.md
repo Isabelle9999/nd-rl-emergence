@@ -1,0 +1,78 @@
+## The generator
+
+`nd_sandbox/logic/generator.py` samples a proof in three stages.
+
+1. A rule tree. Starting from a goal that is a variable, each node draws a
+   rule by weight; the rule's shape is unified with the node's formula
+   (a rule that cannot fit is set aside and another is drawn), and its
+   premises become child nodes whose formulas are new variables. A node
+   may instead end the branch as a premise of the sequent, or as one of
+   the open assumptions above it. Scope rules open a subproof for their
+   children, and are not drawn once `max_nesting` subproofs are open.
+2. Formulas. Every variable still free becomes a random atom among the
+   first `n_atoms`.
+3. Lines. The tree is written in the token format: the premises first,
+   then each node after its children; a subproof whose last line is not
+   its conclusion gets a `REIT` line. Every line is cited by a later one.
+
+A sample is dropped when the goal or a premise is deeper than `max_depth`,
+when it uses more than `n_premises` premises, or when it has more than
+`max_lines` lines. `n_distractors` random premises within the bounds are
+then added, and the premises are shuffled. `generate` passes every proof
+to `check` and to the truth table and stops with an error if either
+rejects one; each proof carries its canonical key, its line count and its
+nesting.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `n_atoms` | 4 | atoms drawn for free variables and distractors |
+| `max_depth` | 3 | deepest goal or premise kept |
+| `max_lines` | 12 | longest proof kept |
+| `max_nesting` | 1 | most subproofs open at once |
+| `n_premises` | 3 | most premises a proof uses |
+| `n_distractors` | 0 | random premises the proof does not use |
+| `weights` | `WEIGHTS` | relative chance of each rule at a node, and of ending the branch at a premise (`prem`) or an open assumption (`hyp`) |
+
+## Generated proofs
+
+Histograms of 1000 proofs, seed 0. `tests/test_generator.py` regenerates
+them and fails if they differ; to refresh them after a deliberate change,
+run `python -c "from nd_sandbox.logic.generator import Params, card;
+print(card(Params(), 1000, 0))"` and the same with the second parameter
+set. The nesting is the generated proof's, not N\*.
+
+Training parameters, `Params()`:
+
+| lines | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| proofs | 206 | 138 | 221 | 88 | 103 | 74 | 63 | 47 | 19 | 23 | 18 |
+
+| nesting | 0 | 1 |
+|---|---|---|
+| proofs | 286 | 714 |
+
+| premises | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| proofs | 93 | 491 | 291 | 125 |
+
+| rule | PREM | ASSUME | REIT | ANDI | ANDE | ORI | IMPE | IFFE | IMPI | NEGI | NEGE | ORE | IFFI | CLOSE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| lines | 1448 | 913 | 208 | 208 | 435 | 320 | 277 | 150 | 304 | 127 | 142 | 64 | 106 | 170 |
+
+Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
+
+| lines | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| proofs | 231 | 134 | 174 | 83 | 83 | 53 | 72 | 53 | 35 | 31 | 19 | 8 | 12 | 12 |
+
+| nesting | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| proofs | 361 | 473 | 132 | 34 |
+
+| premises | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| proofs | 85 | 469 | 332 | 114 |
+
+| rule | PREM | ASSUME | REIT | ANDI | ANDE | ORI | IMPE | IFFE | IMPI | NEGI | NEGE | ORE | IFFI | CLOSE |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| lines | 2475 | 1095 | 285 | 198 | 446 | 311 | 262 | 101 | 377 | 145 | 137 | 97 | 121 | 218 |

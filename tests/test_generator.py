@@ -2,12 +2,13 @@
 
 import hashlib
 import random
+from pathlib import Path
 
 import pytest
 
 from nd_sandbox.logic import generator
 from nd_sandbox.logic.formulas import depth, key
-from nd_sandbox.logic.generator import WEIGHTS, Params, generate, sample
+from nd_sandbox.logic.generator import WEIGHTS, Params, card, generate, sample
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header
 
@@ -83,3 +84,13 @@ def test_rejected_output_halts(monkeypatch):
     monkeypatch.setattr(generator, "check", lambda text: check(text + " junk"))
     with pytest.raises(RuntimeError, match=r"^generator proof rejected \(parse "):
         generate(Params(), 1, 0)
+
+
+def test_card():
+    docs = (Path(__file__).parent.parent / "docs" / "data.md").read_text(encoding="utf-8")
+    assert card(Params(), 1000, 0) in docs
+    assert card(Params(max_nesting=3, max_lines=16, n_distractors=1), 1000, 0) in docs
+    rows = card(Params(), 50, 1).splitlines()
+    assert rows[0].startswith("| lines | ")
+    assert rows[-1].startswith("| lines | ")
+    assert sum(map(int, rows[2].split("|")[2:-1])) == 50

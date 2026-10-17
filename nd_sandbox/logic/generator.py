@@ -1,13 +1,14 @@
 """skeleton-first proof sampling: a rule tree, formulas by unification, then fitch lines"""
 
 import random
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from nd_sandbox.bounds import ATOMS, K_TRAIN, MAX_DEPTH, N_TRAIN
 from nd_sandbox.logic.formulas import Formula, depth, key, show
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import check
+from nd_sandbox.logic.verifier import REFS, check
 
 # a variable is an int, an atom a str, a compound (connective, *parts)
 Term = int | str | tuple["Term", ...]
@@ -271,3 +272,26 @@ def generate(p: Params, n: int, seed: int) -> list[Proof]:
     if len(out) < n:
         raise ValueError(f"{len(out)} of {n} proofs in {1000 * n} attempts: {p}")
     return out
+
+
+def card(p: Params, n: int, seed: int) -> str:
+    # histograms of n generated proofs, as markdown tables
+    out = generate(p, n, seed)
+    rules = Counter(t for x in out for t in x.text.split() if t in REFS or t == "CLOSE")
+    rows: list[str] = []
+    for name, c in (
+        ("lines", Counter(x.lines for x in out)),
+        ("nesting", Counter(x.nesting for x in out)),
+        ("premises", Counter(len(x.prems) for x in out)),
+    ):
+        rows += table(name, "proofs", {str(k): c[k] for k in sorted(c)})
+    return "\n".join(rows + table("rule", "lines", {r: rules[r] for r in [*REFS, "CLOSE"]}))
+
+
+def table(name: str, what: str, c: dict[str, int]) -> list[str]:
+    return [
+        "| " + " | ".join([name, *c]) + " |",
+        "|---" * (len(c) + 1) + "|",
+        "| " + " | ".join([what, *map(str, c.values())]) + " |",
+        "",
+    ]

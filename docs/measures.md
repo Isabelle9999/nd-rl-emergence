@@ -5,8 +5,9 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
 
 - **L\***: the minimal number of numbered lines of a proof in the format of
   `format.md`, counting premise, assumption, `CLOSE` and rule lines.
-- **N\***: the minimum, over all proofs, of the largest number of subproofs
-  open at once. N\* = 0: local rules only. N\* = 1: at most one open
+- **N\***: the minimum, over all proofs within the oracle's line bound, of
+  the largest number of subproofs open at once; it can come from a longer
+  proof than the minimal ones. N\* = 0: local rules only. N\* = 1: at most one open
   subproof at a time (`IMPI`, `NEGI`, `NEGE`, and `ORE` or `IFFI` with
   their two cases in sequence). N\* = 2: a subproof inside a subproof.
 - **R\***: rule-necessity tags. `needs_negelim`: the sequent is not provable
@@ -17,6 +18,32 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
 When the oracle exceeds its budget on a sequent the labels are `unknown`,
 the sequent is excluded from every ladder, and the count of such sequents
 is reported with the dataset.
+
+## The oracle
+
+`search` tries line counts k, k + 1, … up to `MAX_LINES` and returns every
+proof of the first count that has one: these are the minimal proofs, and
+their count is L\*. N\* is the smallest nesting of any proof within
+`MAX_LINES` lines, searched with the nesting capped below that of the
+minimal proofs. A sequent without a proof within `MAX_LINES` lines, or
+whose search makes more than `BUDGET` goal expansions, is `unknown`.
+
+The search is goal-directed, and minimal means minimal among the proofs it
+builds. A goal already on a line in scope is cited, or reiterated when it
+must be the last line of a subproof, and never derived again. Otherwise
+the goal is introduced by its main connective; eliminated from a
+conjunction, a conditional or a biconditional that elimination reaches from
+the lines in scope (through both cases of a disjunction too); obtained by
+`ORE` on such a disjunction; or proved by `NEGE`, assuming its negation. A
+contradiction pairs a negation that elimination reaches with a proof of the
+negated formula. Before the two cases of `ORE` or `IFFI` open, elimination
+lines may be written at the enclosing level, so that both cases can cite
+them. Every formula is a subformula of the sequent or the negation of one.
+
+Three checks hold the oracle to the full system: every proof it returns is
+accepted by `check`; no proof it returns is longer than a hand-written one
+for the same sequent (`tests/corpus/pos`); and on generated sequents L\* is
+never longer than the generator's own proof (the fuzz command).
 
 ## Canonical key
 

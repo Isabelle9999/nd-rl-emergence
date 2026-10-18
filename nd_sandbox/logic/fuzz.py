@@ -65,9 +65,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = a.parse_args(argv)
     n, top, rng = int(args.n), min(int(args.oracle), int(args.n)), random.Random(int(args.seed))
     made = rejected = tried = accepted = invalid = 0
-    known = unknown = bad = longer = 0
+    known = unknown = bad = longer = deeper = missed = 0
     other = rows("GOAL p PREMS p ; START 1 p PREM . QED")[0]
-    while made < n:
+    for _ in range(1000 * n):
+        if made == n:
+            break
         x = sample(rng, PARAMS[made % len(PARAMS)])
         if x is None:
             continue
@@ -77,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"rejected generator proof: {x.text}")
             continue
         for m in mutants(x.text, other, rng):
+            if m == x.text:
+                continue
             tried += 1
             h = header(m.split())
             if check(m).ok and h is not None:
@@ -88,15 +92,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if made <= top:
             got = search(x.goal, x.prems)
             known += got.known
-            unknown += not got.known
+            unknown += got.budget
+            missed += not got.known and not got.budget
             bad += sum(not check(p).ok for p in got.proofs)
             longer += got.known and got.lines > x.lines
+            deeper += not 0 <= got.nesting <= x.nesting
     cover = known / top if top else 1.0
-    print(f"generator  {made} proofs, {rejected} rejected")
+    print(f"generator  {made} of {n} proofs, {rejected} rejected")
     print(f"mutants    {tried} tried, {accepted} accepted, {invalid} accepted and invalid")
-    print(f"oracle     {top} sequents, {known} labelled, {unknown} unknown ({100 * cover:.2f}%)")
-    print(f"oracle     {bad} proofs rejected, {longer} longer than the generator's proof")
-    ok = not (rejected or invalid or bad or longer) and cover >= COVER
+    print(
+        f"oracle     {top} sequents, {known} labelled, {unknown} over budget ({100 * cover:.2f}%)"
+    )
+    print(f"oracle     {bad} proofs rejected, {missed} missed, {longer} longer, {deeper} deeper")
+    ok = made == n and not (rejected or invalid or bad or longer or deeper or missed)
+    ok = ok and cover >= COVER
     print(f"FUZZ {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

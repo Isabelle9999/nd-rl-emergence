@@ -94,3 +94,9 @@ def test_card():
     assert rows[0].startswith("| lines | ")
     assert rows[-1].startswith("| lines | ")
     assert sum(map(int, rows[2].split("|")[2:-1])) == 50
+
+
+def test_invalid_sequent_halts(monkeypatch):
+    monkeypatch.setattr(generator, "valid", lambda goal, prems: False)
+    with pytest.raises(RuntimeError, match=r"^accepted proof of an invalid sequent: GOAL "):
+        generate(Params(), 1, 0)

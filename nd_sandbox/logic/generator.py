@@ -266,8 +266,10 @@ def generate(p: Params, n: int, seed: int) -> list[Proof]:
         if x is None:
             continue
         r = check(x.text)
-        if not r.ok or not valid(x.goal, x.prems):
+        if not r.ok:
             raise RuntimeError(f"generator proof rejected ({r.reason} {r.line}): {x.text}")
+        if not valid(x.goal, x.prems):
+            raise RuntimeError(f"accepted proof of an invalid sequent: {x.text}")
         out.append(x)
     if len(out) < n:
         raise ValueError(f"{len(out)} of {n} proofs in {1000 * n} attempts: {p}")

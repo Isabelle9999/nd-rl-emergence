@@ -1,4 +1,4 @@
-"""the oracle: goal-directed iterative-deepening search for minimal proofs"""
+"""the oracle: shortest proofs by goal-directed search, least nesting by a fixpoint"""
 
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
@@ -7,6 +7,7 @@ from nd_sandbox.logic.formulas import Formula, parts, show
 
 MAX_LINES = 16
 BUDGET = 400_000
+NEST_CAP = 4
 
 # formula, open subproofs, rule, references
 Line = tuple[Formula, tuple[int, ...], str, tuple[int, ...]]
@@ -23,11 +24,11 @@ class Labels(NamedTuple):
     lines: int
     nesting: int
     proofs: tuple[str, ...]
+    budget: bool = False
 
 
 Then = Callable[[St, int], None]
 Two = Callable[[St, int, int], None]
-UNKNOWN = Labels(False, 0, 0, ())
 
 
 class BudgetError(Exception):
@@ -37,14 +38,7 @@ class BudgetError(Exception):
 class Search:
     def __init__(self, goal: Formula, prems: Sequence[Formula], budget: int, negelim: bool):
         self.goal, self.prems, self.budget, self.negelim = goal, tuple(prems), budget, negelim
-        self.cands: list[Formula] = []
-        todo = [goal, *prems]
-        while todo:
-            f = todo.pop(0)
-            if f not in self.cands:
-                self.cands.append(f)
-                todo += parts(f)
-        self.cands += [("N", *f) for f in self.cands if ("N", *f) not in self.cands]
+        self.cands = cands(goal, prems)
         self.parts = {f: parts(f) for f in self.cands}
         # goal -> (major, rule, minor)
         self.elim: dict[Formula, list[tuple[Formula, str, Formula]]] = {}
@@ -56,13 +50,13 @@ class Search:
                         (m, rule, x[1 - i] if rule != "ANDE" else ())
                     )
         self.ors = [(m, x) for m, x in self.parts.items() if m[0] == "O"]
-        self.ticks = self.size = self.nest = 0
-        self.found: dict[str, int] = {}
+        self.ticks = self.size = 0
+        self.found: list[str] = []
         self.dead: set[tuple[object, ...]] = set()
         self.reached: dict[frozenset[Formula], list[Formula]] = {}
 
-    def run(self, size: int, nest: int) -> None:
-        self.size, self.nest = size, nest
+    def run(self, size: int) -> None:
+        self.size = size
         lines = tuple((f, (), "PREM", ()) for f in self.prems)
         self.solve(St(lines, ()), self.goal, True, True, frozenset(), self.done)
 
@@ -72,7 +66,8 @@ class Search:
             for k, (f, _, r, refs) in enumerate(st.lines, 1)
         )
         head = " ".join(["GOAL", show(self.goal), "PREMS", *(f"{show(p)} ;" for p in self.prems)])
-        self.found[f"{head} START {body} QED"] = max(len(x[1]) for x in st.lines)
+        if f"{head} START {body} QED" not in self.found:
+            self.found.append(f"{head} START {body} QED")
 
     def avail(self, st: St, f: Formula) -> int:
         for i in range(len(st.lines), 0, -1):
@@ -122,13 +117,12 @@ class Search:
 
     def assume(self, st: St, f: Formula, k: Then) -> None:
         a = len(st.lines) + 1
-        if len(st.stack) < self.nest and self.room(st, 2):
+        if self.room(st, 2):
             k(St((*st.lines, (f, (*st.stack, a), "ASSUME", ())), (*st.stack, a)), a)
 
     def close(self, st: St, f: Formula, r: str, refs: Sequence[int], k: Then) -> None:
-        if len(st.lines) < self.size:
-            out = st.stack[:-1]
-            k(St((*st.lines, (f, out, r, tuple(refs))), out), len(st.lines) + 1)
+        out = st.stack[:-1]
+        k(St((*st.lines, (f, out, r, tuple(refs))), out), len(st.lines) + 1)
 
     def solve(self, st: St, g: Formula, full: bool, last: bool, path: Path, k: Then) -> None:
         self.ticks += 1
@@ -146,7 +140,7 @@ class Search:
             return
         seen = self.seen(st)
         memo = (seen, len(st.stack), st.lines[-1][0] if st.lines else (), g, full, last)
-        memo += (self.size - len(st.lines), self.nest, path)
+        memo += (self.size - len(st.lines), path)
         if memo in self.dead:
             return
         hit: list[bool] = []
@@ -234,7 +228,9 @@ class Search:
                         lambda s, a, b: self.close(s, g, "ORE", [d, a, b], k),
                     ),
                 )
-        if self.negelim and n not in seen and (full or near):
+        # with its negation in scope, a goal is proved this way at most once on a path
+        again = n in seen and any(e[0] == g for e in p - {(g, len(st.stack))})
+        if self.negelim and (full or near) and not again:
             self.assume(
                 st,
                 n,
@@ -284,11 +280,7 @@ class Search:
             ),
         )
 
-    def bot(self, st: St, path: Path, k: Two) -> None:
-        here = ((), len(st.stack))
-        if here in path:
-            return
-        p = path | {here}
+    def bot(self, st: St, p: Path, k: Two) -> None:
         r = self.reach(self.seen(st))
         for m in r:
             if m[0] == "N":
@@ -304,6 +296,85 @@ class Search:
                 )
 
 
+def cands(goal: Formula, prems: Sequence[Formula]) -> list[Formula]:
+    # subformulas of the sequent, then their negations
+    out: list[Formula] = []
+    todo = [goal, *prems]
+    while todo:
+        f = todo.pop(0)
+        if f not in out:
+            out.append(f)
+            todo += parts(f)
+    return out + [("N", *f) for f in out if ("N", *f) not in out]
+
+
+def nesting(
+    goal: Formula, prems: Sequence[Formula], negelim: bool = True, cap: int = NEST_CAP
+) -> int:
+    # least nesting of any proof whose formulas are candidates, of any length; -1 past the cap
+    c = cands(goal, prems)
+    part = {f: parts(f) for f in c}
+    hyps: list[Formula] = []
+    for f in c:
+        x = part[f]
+        h = x[:1] if f[0] in "IN" else x if f[0] in "OB" else []
+        h += [f] if negelim and f[0] == "N" else []
+        hyps += [y for y in h if y in part and y not in hyps]
+    memo: dict[tuple[frozenset[Formula], int], frozenset[Formula]] = {}
+
+    def local(s: set[Formula]) -> None:
+        more = True
+        while more:
+            more = False
+            for f in c:
+                x = part[f]
+                ok = f[0] == "A" and x[0] in s and x[1] in s
+                ok = ok or (f[0] == "O" and (x[0] in s or x[1] in s))
+                for m in s:
+                    y = part[m]
+                    ok = ok or (m[0] == "A" and f in y)
+                    ok = ok or (m[0] == "I" and y == [y[0], f] and y[0] in s)
+                    ok = ok or (m[0] == "B" and f in y and y[1 - y.index(f)] in s)
+                if ok and f not in s:
+                    s.add(f)
+                    more = True
+
+    def bad(s: frozenset[Formula]) -> bool:
+        return any(("N", *f) in s for f in s)
+
+    def close(base: frozenset[Formula], n: int) -> frozenset[Formula]:
+        if (base, n) in memo:
+            return memo[base, n]
+        s = set(base)
+        local(s)
+        while n:
+            inner = {h: close(frozenset(s | {h}), n - 1) for h in hyps}
+            new: set[Formula] = set()
+            for f in c:
+                x = part[f]
+                if f[0] == "I" and x[1] in inner[x[0]]:
+                    new.add(f)
+                if f[0] == "N" and bad(inner[x[0]]):
+                    new.add(f)
+                if f[0] == "B" and x[1] in inner[x[0]] and x[0] in inner[x[1]]:
+                    new.add(f)
+                if negelim and ("N", *f) in inner and bad(inner["N", *f]):
+                    new.add(f)
+                if f[0] == "O" and f in s:
+                    new |= inner[x[0]] & inner[x[1]]
+            if new <= s:
+                break
+            s |= new
+            local(s)
+        memo[base, n] = frozenset(s)
+        return memo[base, n]
+
+    for n in range(cap + 1):
+        if goal in close(frozenset(prems), n):
+            return n
+    return -1
+
+
 def search(
     goal: Formula,
     prems: Sequence[Formula],
@@ -312,24 +383,12 @@ def search(
     negelim: bool = True,
 ) -> Labels:
     s = Search(goal, prems, budget, negelim)
+    n = nesting(goal, prems, negelim)
     try:
         for size in range(max(len(prems), 1), max_lines + 1):
-            s.run(size, max_lines)
+            s.run(size)
             if s.found:
-                break
-        else:
-            return UNKNOWN
-        best = dict(s.found)
-        nesting = min(best.values())
-        for n in range(nesting):
-            s.found = {}
-            for more in range(size + 1, max_lines + 1):
-                s.run(more, n)
-                if s.found:
-                    break
-            if s.found:
-                nesting = n
-                break
+                return Labels(True, size, n, tuple(sorted(s.found)), False)
     except BudgetError:
-        return UNKNOWN
-    return Labels(True, size, nesting, tuple(sorted(best)))
+        return Labels(False, 0, n, (), True)
+    return Labels(False, 0, n, (), False)

@@ -3,13 +3,16 @@
 Every sequent in a dataset carries the labels below, computed by the oracle
 search (`nd_sandbox/logic/search`), which is the only authority on them.
 
-- **L\***: the minimal number of numbered lines of a proof in the format of
-  `format.md`, counting premise, assumption, `CLOSE` and rule lines.
-- **N\***: the minimum, over all proofs within the oracle's line bound, of
-  the largest number of subproofs open at once; it can come from a longer
-  proof than the minimal ones. N\* = 0: local rules only. N\* = 1: at most one open
-  subproof at a time (`IMPI`, `NEGI`, `NEGE`, and `ORE` or `IFFI` with
-  their two cases in sequence). N\* = 2: a subproof inside a subproof.
+- **L\***: the number of numbered lines of the shortest proofs the oracle
+  finds in the format of `format.md`, counting premise, assumption,
+  `CLOSE` and rule lines. It is an upper bound on the true minimum (see
+  below).
+- **N\***: the least nesting of any proof whose formulas are candidates
+  (below), of any length: the smallest largest number of subproofs open at
+  once. It is exact, and it can come from a longer proof than the shortest
+  ones. N\* = 0: local rules only. N\* = 1: at most one open subproof at a
+  time (`IMPI`, `NEGI`, `NEGE`, and `ORE` or `IFFI` with their two cases in
+  sequence). N\* = 2: a subproof inside a subproof.
 - **R\***: rule-necessity tags. `needs_negelim`: the sequent is not provable
   without `NEGE`, decided by a prover for the system without that rule
   (`nd_sandbox/logic/minimal`), since the system without `NEGE` is minimal
@@ -18,35 +21,49 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
   for an atom f that no rule mentions, and φ ↔ ψ as (φ → ψ) ∧ (ψ → φ). It
   decides, so this tag is never `unknown`. `needs_scope`: N\* ≥ 1.
 
-When the oracle exceeds its budget on a sequent the labels are `unknown`,
-the sequent is excluded from every ladder, and the count of such sequents
-is reported with the dataset.
+When the oracle finds no proof, within its line bound or its budget, L\* is
+`unknown`, the sequent is excluded from every ladder, and the count of
+such sequents is reported with the dataset.
 
 ## The oracle
 
-`search` tries line counts k, k + 1, … up to `MAX_LINES` and returns every
-proof of the first count that has one: these are the minimal proofs, and
-their count is L\*. N\* is the smallest nesting of any proof within
-`MAX_LINES` lines, searched with the nesting capped below that of the
-minimal proofs. A sequent without a proof within `MAX_LINES` lines, or
-whose search makes more than `BUDGET` goal expansions, is `unknown`.
+The candidate formulas of a sequent are its subformulas and their
+negations; every formula of every proof the oracle considers is one of
+them.
 
-The search is goal-directed, and minimal means minimal among the proofs it
-builds. A goal already on a line in scope is cited, or reiterated when it
-must be the last line of a subproof, and never derived again. Otherwise
-the goal is introduced by its main connective; eliminated from a
-conjunction, a conditional or a biconditional that elimination reaches from
-the lines in scope (through both cases of a disjunction too); obtained by
-`ORE` on such a disjunction; or proved by `NEGE`, assuming its negation. A
-contradiction pairs a negation that elimination reaches with a proof of the
-negated formula. Before the two cases of `ORE` or `IFFI` open, elimination
-lines may be written at the enclosing level, so that both cases can cite
-them. Every formula is a subformula of the sequent or the negation of one.
+N\* comes from a fixpoint (`nesting`). With nesting at most 0, the
+formulas provable from a set S are the closure of S under the local rules.
+With nesting at most n, they are the closure of S under the local rules
+and under each scope rule whose subproofs, assuming a candidate h, prove
+what they need with nesting at most n − 1 from S and h. Since lines are
+unbounded here, anything provable at a level can be proved before a
+subproof opens and cited inside it, so the closure is exactly what proofs
+of nesting at most n prove. N\* is the least n whose closure holds the
+goal, up to `NEST_CAP`; past it, N\* is −1.
 
-Three checks hold the oracle to the full system: every proof it returns is
-accepted by `check`; no proof it returns is longer than a hand-written one
-for the same sequent (`tests/corpus/pos`); and on generated sequents L\* is
-never longer than the generator's own proof (the fuzz command).
+L\* comes from a goal-directed search (`search`). It tries line counts k,
+k + 1, … from the number of premises up to `MAX_LINES` and returns every
+proof it finds at the first count that has one. A goal already on a line
+in scope is cited, or reiterated when it must be the last line of the
+current subproof or of the proof, and never derived again. Otherwise the
+goal is introduced by its main connective; eliminated from a conjunction,
+a conditional or a biconditional that elimination reaches from the lines
+in scope (through both cases of a disjunction too); obtained by `ORE` on
+such a disjunction; or proved by `NEGE`. A contradiction pairs a negation
+that elimination reaches with a proof of the negated formula. Before the
+two cases of `ORE` or `IFFI` open, elimination lines may be written at the
+enclosing level so that both cases can cite them. A lemma written once at
+an outer level and cited from several subproofs is not searched for in
+general, so a shorter proof can exist and L\* can exceed the true
+minimum; that is why L\* is called an upper bound. The search counts
+calls to its goal step; past `BUDGET` it stops, and `budget` is set.
+
+Four checks hold the oracle to the full system: every proof it returns is
+accepted by `check`; no proof it returns is longer, and N\* is never
+larger, than for a hand-written proof of the same sequent
+(`tests/corpus/pos`); the fixpoint without `NEGE` agrees with the
+minimal-logic prover; and on generated sequents the fuzz command requires
+L\* and N\* to be no larger than the generator's proof.
 
 ## Canonical key
 

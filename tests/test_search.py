@@ -1,11 +1,11 @@
-"""the oracle's proofs are accepted and no longer than any hand-written one; labels and unknown"""
+"""oracle proofs are accepted and never longer than hand-written ones; exact least nesting"""
 
 from pathlib import Path
 
 import pytest
 
 from nd_sandbox.logic.formulas import parse
-from nd_sandbox.logic.search import UNKNOWN, search
+from nd_sandbox.logic.search import nesting, search
 from nd_sandbox.logic.verifier import State, check, header, step
 
 POS = sorted((Path(__file__).parent / "corpus" / "pos").glob("*.txt"))
@@ -18,8 +18,9 @@ LABELS = {
     "ore-derived-disjunction": (11, 1),
     "iffi": (8, 1),
     "excluded-middle": (6, 2),
-    "nesting-three": (7, 3),
-    "peirce": (9, 4),
+    "iffi-nested": (8, 1),
+    "nesting-three": (7, 2),
+    "peirce": (9, 3),
 }
 
 
@@ -86,12 +87,48 @@ def test_nesting_from_a_longer_proof():
 
 
 def test_unknown():
-    assert search(parse("q"), [parse("p")], max_lines=6) == UNKNOWN
-    assert search(parse("I I I p q p p"), [], budget=50) == UNKNOWN
-    assert search(parse("p"), [parse("N N p")], max_lines=8, negelim=False) == UNKNOWN
+    assert search(parse("q"), [parse("p")], max_lines=6)[:2] == (False, 0)
+    assert not search(parse("q"), [parse("p")], max_lines=6).budget
+    assert search(parse("I I I p q p p"), [], budget=50).budget
+    assert search(parse("p"), [parse("N N p")], max_lines=8, negelim=False)[:2] == (False, 0)
     assert search(parse("p"), [parse("N N p")], max_lines=8).lines == 3
-    assert search(parse("I p p"), [], max_lines=1) == UNKNOWN
+    assert search(parse("I p p"), [], max_lines=1)[:2] == (False, 0)
     assert search(parse("I p p"), [], max_lines=2).lines == 2
+    assert nesting(parse("q"), [parse("p")]) == -1
+    assert nesting(parse("p"), [parse("N N p")], negelim=False) == -1
+
+
+@pytest.mark.parametrize(
+    ("goal", "prems", "lines", "nest"),
+    [
+        ("I r I p p", "", 4, 1),
+        ("q", "B p I p q", 9, 1),
+        ("I p N q", "I q r, N r", 7, 1),
+        ("O A r I p p A s I p p", "O r s", 13, 1),
+        ("p", "N N p, N p", 4, 1),
+        ("I N p p", "N N p", 5, 1),
+        ("s", "A q p, N p, N s", 6, 1),
+    ],
+)
+def test_review_cases(goal, prems, lines, nest):
+    # nesting from proofs that derive a lemma before opening a subproof; negation in scope
+    ps = [parse(x) for x in prems.split(",") if x]
+    got = search(parse(goal), ps)
+    assert (got.known, got.lines, got.nesting) == (True, lines, nest)
+    assert all(check(x).ok for x in got.proofs)
+    assert nesting(parse(goal), ps) == nest
+
+
+def test_flat_proof():
+    # the nesting-one proof of r -> (p -> p) proves p -> p first and reiterates it
+    text = (
+        "GOAL I r I p p PREMS START 1 p ASSUME . 2 I p p IMPI 1 . 3 r ASSUME . "
+        "4 I p p REIT 2 . 5 I r I p p IMPI 3 . QED"
+    )
+    assert check(text).ok
+    assert shape(text) == (5, 1)
+    assert search(parse("I r I p p"), []).nesting == 1
+    assert nesting(parse("I r I p p"), [], cap=0) == -1
 
 
 @pytest.mark.parametrize(

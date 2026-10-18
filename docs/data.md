@@ -5,20 +5,25 @@
 1. A rule tree. Starting from a goal that is a variable, each node draws a
    rule by weight; the rule's shape is unified with the node's formula
    (a rule that cannot fit is set aside and another is drawn), and its
-   premises become child nodes whose formulas are new variables. A node
-   may instead end the branch as a premise of the sequent, or as one of
-   the open assumptions above it. Scope rules open a subproof for their
-   children, and are not drawn once `max_nesting` subproofs are open.
+   premises become child nodes: an introduction's children get new
+   variables, an elimination's children are built from the node's own
+   formula (`ANDE` below c is a child c∧y or y∧c). A node may instead end
+   the branch as a premise of the sequent, or as one of the open
+   assumptions above it. Scope rules open a subproof for their children,
+   and are not drawn once `max_nesting` subproofs are open; once the tree
+   has `max_lines` nodes, only those two endings are drawn.
 2. Formulas. Every variable still free becomes a random atom among the
    first `n_atoms`.
 3. Lines. The tree is written in the token format: the premises first,
    then each node after its children; a subproof whose last line is not
-   its conclusion gets a `REIT` line. Every line is cited by a later one.
+   its conclusion gets a `REIT` line. Every line is used by a later one:
+   cited, or, for the last line of a subproof, closed by its rule.
 
-A sample is dropped when the goal or a premise is deeper than `max_depth`,
-when it uses more than `n_premises` premises, or when it has more than
-`max_lines` lines. `n_distractors` random premises within the bounds are
-then added, and the premises are shuffled. `generate` passes every proof
+A sample is dropped when it uses more than `n_premises` premises. Then
+`n_distractors` random premises within the bounds, which no line cites,
+are added and the premises are shuffled; the sample is dropped when the
+goal or a premise is deeper than `max_depth`, or when the proof, its
+distractor lines counted, has more than `max_lines` lines. `generate` passes every proof
 to `check` and to the truth table and stops with an error if either
 rejects one; each proof carries its canonical key, its line count and its
 nesting.

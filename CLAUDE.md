@@ -139,12 +139,12 @@ Five layers, in dependency order:
 - **Logic core.** Formulas in prefix notation; the twelve rules of the
   textbook's propositional natural-deduction system plus reiteration, as
   pure functions; `check` (scope stack, citations, goal); `truth` (truth
-  tables, the independent soundness check); `search` (bounded oracle
-  returning minimal line count, minimal nesting and minimal proofs);
-  `minimal` (a decider for the rule-necessity tag).
-- **Data.** Skeleton-first generator with named parameters; canonical keys;
-  leak-checked splits; a fixed-vocabulary tokenizer; dataset cards with
-  SHA-256 digests.
+  tables, the independent soundness check); `search` (the oracle: the
+  shortest proofs it finds and the exact least nesting); `minimal` (a
+  decider for the rule-necessity tag); the skeleton-first generator with
+  named parameters; canonical keys; `fuzz`.
+- **Data.** Leak-checked splits; a fixed-vocabulary tokenizer; dataset
+  cards with SHA-256 digests.
 - **Model.** The GPT mirror of nanoGPT and supervised training with a
   completion-only loss.
 - **RL.** Batched rollouts; the group-relative policy-gradient step with a

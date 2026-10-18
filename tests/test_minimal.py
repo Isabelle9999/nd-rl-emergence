@@ -1,13 +1,14 @@
-"""the minimal-logic decider on known sequents, against the truth table and the oracle"""
+"""the minimal-logic decider against known sequents, the truth table, the fixpoint and the oracle"""
 
 import itertools
 from pathlib import Path
 
 import pytest
 
+from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic.formulas import parse
-from nd_sandbox.logic.minimal import needs_negelim, tree
-from nd_sandbox.logic.search import search
+from nd_sandbox.logic.minimal import F, needs_negelim, tree
+from nd_sandbox.logic.search import nesting, search
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import header
 
@@ -48,6 +49,7 @@ def test_known(goal, prems, want):
 
 
 def test_tree():
+    assert F not in ATOMS
     assert tree(parse("B p N q")) == ("A", ("I", "p", ("I", "q", "f")), ("I", ("I", "q", "f"), "p"))
     assert tree(parse("O A p q r")) == ("O", ("A", "p", "q"), "r")
 
@@ -57,6 +59,17 @@ def test_sound(sample):
         for prems in ([], [p], [p, ("I", *p, *g)]):
             if not needs_negelim(g, prems):
                 assert valid(g, prems)
+
+
+def test_fixpoint(sample):
+    # two independent deciders for the system without negation elimination
+    agree = 0
+    for g, p in itertools.islice(itertools.pairwise(sample), 100):
+        for prems in ([p], [p, ("I", *p, *g)]):
+            if valid(g, prems):
+                assert (nesting(g, prems, negelim=False) >= 0) is not needs_negelim(g, prems)
+                agree += 1
+    assert agree > 40
 
 
 def test_corpus():

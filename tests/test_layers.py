@@ -36,8 +36,12 @@ def test_version():
 
 
 def test_logic_imports_nothing_else():
-    for p in Path("nd_sandbox/logic").rglob("*.py"):
-        assert not outside(p.read_text(encoding="utf-8")), p
+    root = Path(__file__).resolve().parent.parent
+    files = sorted((root / "nd_sandbox" / "logic").rglob("*.py"))
+    assert len(files) > 5
+    for p in files:
+        pkg = ".".join(p.relative_to(root).parts[:-1])
+        assert not outside(p.read_text(encoding="utf-8"), pkg), p
 
 
 def test_layer_rule_bites():
@@ -53,3 +57,5 @@ def test_layer_rule_bites():
         "__import__('nd_sandbox.rl')",
     ):
         assert outside(src), src
+    assert outside("from ... import data", "nd_sandbox.logic.sub") == ["nd_sandbox.data"]
+    assert outside("from .. import rules", "nd_sandbox.logic.sub") == []

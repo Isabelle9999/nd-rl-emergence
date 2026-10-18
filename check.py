@@ -122,8 +122,8 @@ def text(path: str) -> str:
 
 def policy() -> Result:
     bad = []
-    _, out = sh("git", "ls-files", "--cached", "--others", "--exclude-standard")
-    files = out.splitlines()
+    _, out = sh("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    files = [f for f in out.split("\0") if f]
     if any(f.startswith("private/") for f in files):
         bad.append("files under private/ are tracked or not ignored")
     for pattern, what, skip in (
@@ -141,9 +141,9 @@ def policy() -> Result:
             bad.append(f"{what} in files:\n" + "\n".join(hits))
     _, empty = sh("git", "hash-object", "-t", "tree", "--stdin", stdin="")
     rc, out = sh("git", "diff", "--check", empty.strip())
-    _, new = sh("git", "ls-files", "--others", "--exclude-standard")
+    _, new = sh("git", "ls-files", "-z", "--others", "--exclude-standard")
     out += "".join(
-        sh("git", "diff", "--no-index", "--check", "/dev/null", f)[1] for f in new.splitlines()
+        sh("git", "diff", "--no-index", "--check", "/dev/null", f)[1] for f in new.split("\0") if f
     )
     if rc or out:
         bad.append(f"whitespace errors:\n{out}")

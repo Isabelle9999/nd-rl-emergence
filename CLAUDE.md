@@ -140,9 +140,9 @@ Five layers, in dependency order:
   textbook's propositional natural-deduction system plus reiteration, as
   pure functions; `check` (scope stack, citations, goal); `truth` (truth
   tables, the independent soundness check); `search` (the oracle: the
-  shortest proofs it finds and the exact least nesting); `minimal` (a
-  decider for the rule-necessity tag); the skeleton-first generator with
-  named parameters; canonical keys; `fuzz`.
+  shortest proofs it finds and the least nesting over candidate
+  formulas); `minimal` (a decider for the rule-necessity tag); the
+  skeleton-first generator with named parameters; canonical keys; `fuzz`.
 - **Data.** Leak-checked splits; a fixed-vocabulary tokenizer; dataset
   cards with SHA-256 digests.
 - **Model.** The GPT mirror of nanoGPT and supervised training with a

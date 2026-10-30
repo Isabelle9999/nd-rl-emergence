@@ -20,7 +20,8 @@ config, commit, seeds and data hashes.
 
 The logic core: formulas, truth tables, the rule predicates and the
 checker, with positive and negative proof corpora; a proof generator; an
-oracle that labels each theorem's shortest proofs and least nesting; a
+oracle that labels each theorem with the shortest proofs it finds and the
+least nesting of proofs built from its subformulas and their negations; a
 decider for whether a theorem needs negation elimination; and a fuzz
 command that holds them to each other. Datasets are next; there are no
 results yet.

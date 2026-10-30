@@ -9,10 +9,12 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
   below).
 - **N\***: the least nesting of any proof whose formulas are candidates
   (below), of any length: the smallest largest number of subproofs open at
-  once. It is exact, and it can come from a longer proof than the shortest
-  ones. N\* = 0: local rules only. N\* = 1: at most one open subproof at a
-  time (`IMPI`, `NEGI`, `NEGE`, and `ORE` or `IFFI` with their two cases in
-  sequence). N\* = 2: a subproof inside a subproof.
+  once. It is exact over those proofs, and it can come from a longer proof
+  than the shortest ones. A proof that also uses other formulas can nest
+  less (see below), so over all proofs N\* is an upper bound. N\* = 0:
+  local rules only. N\* = 1: at most one open subproof at a time (`IMPI`,
+  `NEGI`, `NEGE`, and `ORE` or `IFFI` with their two cases in sequence).
+  N\* = 2: a subproof inside a subproof.
 - **R\***: rule-necessity tags. `needs_negelim`: the sequent is not provable
   without `NEGE`, decided by a prover for the system without that rule
   (`nd_sandbox/logic/minimal`), since the system without `NEGE` is minimal
@@ -37,9 +39,20 @@ With nesting at most n, they are the closure of S under the local rules
 and under each scope rule whose subproofs, assuming a candidate h, prove
 what they need with nesting at most n − 1 from S and h. Since lines are
 unbounded here, anything provable at a level can be proved before a
-subproof opens and cited inside it, so the closure is exactly what proofs
-of nesting at most n prove. N\* is the least n whose closure holds the
-goal, up to `NEST_CAP`; past it, N\* is −1.
+subproof opens and cited inside it, so the closure is exactly what
+candidate proofs of nesting at most n prove. N\* is the least n whose
+closure holds the goal, up to `NEST_CAP`; past it, N\* is −1.
+
+Lemmas outside the candidates can lower the nesting. A scope rule whose
+subproofs use the formulas F1, …, Fm of enclosing subproofs to reach X can
+be replaced by a lemma (F1 ∧ … ∧ Fm) → X proved at the outermost level,
+whose own proof nests at most two deep, and cited with `ANDI` and `IMPE`, which
+open no subproof. Done from the innermost scope rule outwards, this gives
+every theorem a proof of nesting at most 2. Peirce's law
+((p → q) → p) → p has N\* = 3 and a nesting-2 proof through the lemmas
+(p ∧ ¬p) → q and ¬p → (p → q) (`test_lemma_nests_less`). So N\* = 3 or
+more means that nesting among candidate proofs only. Whether a sequent
+with N\* = 2 has a nesting-1 proof through such lemmas is open.
 
 L\* comes from a goal-directed search (`search`). It tries line counts k,
 k + 1, … from the number of premises up to `MAX_LINES` and returns every
@@ -58,12 +71,14 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
-Four checks hold the oracle to the full system: every proof it returns is
+Five checks hold the oracle to the full system: every proof it returns is
 accepted by `check`; no proof it returns is longer, and N\* is never
-larger, than for a hand-written proof of the same sequent
-(`tests/corpus/pos`); the fixpoint without `NEGE` agrees with the
+larger, than the hand-written proof of the same sequent in
+`tests/corpus/pos`, all of whose formulas are candidates; the fixpoint
+labels only valid sequents; the fixpoint without `NEGE` agrees with the
 minimal-logic prover; and on generated sequents the fuzz command requires
-L\* and N\* to be no larger than the generator's proof.
+L\* and N\* to be no larger than the generator's proof, which a generated
+proof through a lemma outside the candidates could break.
 
 ## Canonical key
 

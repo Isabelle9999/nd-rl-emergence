@@ -26,7 +26,7 @@ jobs:
           - os: windows-latest
             gate: tests
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.gate == 'mutation' && 90 || 30 }}
     permissions:
       contents: read
     steps:

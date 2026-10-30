@@ -1,11 +1,13 @@
-"""oracle proofs are accepted and never longer than hand-written ones; exact least nesting"""
+"""oracle proofs are accepted and never longer than hand-written ones; nesting over candidates"""
 
+import itertools
 from pathlib import Path
 
 import pytest
 
 from nd_sandbox.logic.formulas import parse
 from nd_sandbox.logic.search import nesting, search
+from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
 
 POS = sorted((Path(__file__).parent / "corpus" / "pos").glob("*.txt"))
@@ -144,3 +146,27 @@ def test_lemma_before_cases(major, rule):
         "8 CLOSE . 9 s ASSUME . 10 A q s ANDI 4 9 . 11 O A q r A q s ORI 10 . "
         "12 O A q r A q s ORE 3 5 9 . QED",
     )
+
+
+def test_sound(sample):
+    # a nesting label only for a valid sequent
+    assert nesting(parse("B p q"), [parse("q")]) == -1
+    assert nesting(parse("B p q"), [parse("I p q")]) == -1
+    for g, p in itertools.islice(itertools.pairwise(sample), 300):
+        for prems in ([], [p], [p, ("I", *p, *g)]):
+            if nesting(g, prems, cap=1) >= 0:
+                assert valid(g, prems)
+
+
+def test_lemma_nests_less():
+    # peirce with lemmas outside the candidates: nesting 2, below n* = 3
+    text = (
+        "GOAL I I I p q p p PREMS START 1 A p N p ASSUME . 2 p ANDE 1 . 3 N p ANDE 1 . "
+        "4 N q ASSUME . 5 q NEGE 4 2 3 . 6 I A p N p q IMPI 1 . 7 N p ASSUME . 8 p ASSUME . "
+        "9 A p N p ANDI 8 7 . 10 q IMPE 6 9 . 11 I p q IMPI 8 . 12 I N p I p q IMPI 7 . "
+        "13 I I p q p ASSUME . 14 N p ASSUME . 15 I p q IMPE 12 14 . 16 p IMPE 13 15 . "
+        "17 p NEGE 14 16 14 . 18 I I I p q p p IMPI 13 . QED"
+    )
+    assert check(text).ok
+    assert shape(text) == (18, 2)
+    assert nesting(parse("I I I p q p p"), []) == 3

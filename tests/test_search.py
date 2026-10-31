@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from nd_sandbox.logic.formulas import Formula, parse, parts
+from nd_sandbox.logic.formulas import RENAME, Formula, parse, parts
+from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import Fix, nesting, search, witness
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
@@ -229,3 +230,32 @@ def test_lower_bound(sample):
                 fx = Fix(g, ps, negelim)
                 assert g not in fx.close(frozenset(ps), n - 1)
                 assert closed(fx, frozenset(ps), n - 1, set())
+
+
+def ren(f: Formula) -> Formula:
+    return tuple(RENAME[-1].get(t, t) for t in f)
+
+
+def test_relabel(sample):
+    # renamed atoms and reordered premises keep the labels; a premise more never raises n*
+    trips = itertools.islice(zip(sample, sample[1:], sample[2:], strict=False), 100)
+    for g, p, e in trips:
+        ps = [p, ("I", *p, *g)]
+        n = nesting(g, ps, cap=1)
+        assert nesting(ren(g), [ren(x) for x in ps], cap=1) == n
+        assert nesting(g, ps[::-1], cap=1) == n
+        assert n < 0 or 0 <= nesting(g, [*ps, e], cap=1) <= n
+        if valid(g, ps):
+            tag = needs_negelim(g, ps)
+            assert needs_negelim(ren(g), [ren(x) for x in ps]) == tag
+            assert needs_negelim(g, ps[::-1]) == tag
+    for path in POS:
+        if path.stem != "ore-derived-disjunction":
+            g, ps = sequent(proof(path))
+            got = search(g, ps)
+            moved = search(ren(g), [ren(x) for x in ps])
+            assert (moved.lines, moved.nesting, len(moved.proofs)) == (
+                got.lines,
+                got.nesting,
+                len(got.proofs),
+            )

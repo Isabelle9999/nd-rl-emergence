@@ -7,7 +7,7 @@ import pytest
 
 from nd_sandbox.logic.formulas import RENAME, Formula, parse, parts
 from nd_sandbox.logic.minimal import needs_negelim
-from nd_sandbox.logic.search import Fix, nesting, search, witness
+from nd_sandbox.logic.search import Fix, Labels, nesting, search, witness
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
 
@@ -90,10 +90,11 @@ def test_nesting_from_a_longer_proof():
 
 
 def test_unknown():
-    assert search(parse("q"), [parse("p")], max_lines=6)[:2] == (False, 0)
-    assert not search(parse("q"), [parse("p")], max_lines=6).budget
-    assert search(parse("I I I p q p p"), [], budget=50).budget
-    assert search(parse("p"), [parse("N N p")], max_lines=8, negelim=False)[:2] == (False, 0)
+    assert search(parse("q"), [parse("p")], max_lines=6) == Labels(False, 0, -1, (), False)
+    assert search(parse("I I I p q p p"), [], budget=50) == Labels(False, 0, 3, (), True)
+    assert search(parse("p"), [parse("N N p")], max_lines=8, negelim=False) == Labels(
+        False, 0, -1, (), False
+    )
     assert search(parse("p"), [parse("N N p")], max_lines=8).lines == 3
     assert search(parse("I p p"), [], max_lines=1)[:2] == (False, 0)
     assert search(parse("I p p"), [], max_lines=2).lines == 2
@@ -120,6 +121,24 @@ def test_review_cases(goal, prems, lines, nest):
     assert (got.known, got.lines, got.nesting) == (True, lines, nest)
     assert all(check(x).ok for x in got.proofs)
     assert nesting(parse(goal), ps) == nest
+
+
+@pytest.mark.parametrize(
+    ("goal", "prems", "lines", "nest", "count"),
+    [
+        ("s", "I r A p s, r", 4, 0, 1),
+        ("r", "I q N N r, A s q, p", 7, 1, 1),
+        ("A I s s B r r", "r", 8, 1, 1),
+        ("N A q s", "I A q s s, I s N q", 7, 1, 2),
+        ("s", "N N A s q", 4, 1, 1),
+        ("B B s I p s p", "O I B s p I r s p, s, p", 16, 1, 1),
+    ],
+)
+def test_pinned(goal, prems, lines, nest, count):
+    # generated sequents where a surviving mutant of the search missed, lengthened or broke a proof
+    got = search(parse(goal), [parse(x) for x in prems.split(",")])
+    assert (got.known, got.lines, got.nesting, len(got.proofs)) == (True, lines, nest, count)
+    assert all(check(x).ok for x in got.proofs)
 
 
 def test_flat_proof():

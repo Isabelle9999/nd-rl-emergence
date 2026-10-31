@@ -1,7 +1,6 @@
 """the fuzz command passes on the logic core and fails when checker, generator or oracle break"""
 
 import random
-import re
 
 from nd_sandbox.logic import fuzz
 from nd_sandbox.logic.search import Labels
@@ -14,10 +13,7 @@ def test_passes(capsys):
     assert fuzz.main(["--n", "400", "--oracle", "60", "--seed", "1"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "generator  400 of 400 proofs, 0 rejected"
-    m = re.fullmatch(r"mutants    (\d+) tried, (\d+) accepted, 0 accepted and invalid", out[1])
-    assert m is not None
-    assert 700 < int(m[1]) < 800
-    assert 0 < int(m[2]) < 200
+    assert out[1] == "mutants    736 tried, 15 accepted, 0 accepted and invalid"
     assert out[2] == "oracle     60 sequents, 60 labelled, 0 over budget (100.00%)"
     assert out[3] == "oracle     0 proofs rejected, 0 missed, 0 longer, 0 deeper"
     assert out[4:] == ["FUZZ PASS"]
@@ -55,6 +51,8 @@ def test_broken_checker(monkeypatch, capsys):
     assert fuzz.main(["--n", "1000", "--oracle", "0"]) == 1
     out = capsys.readouterr().out
     assert "\naccepted and invalid: GOAL " in "\n" + out
+    assert "\nmutants    1863 tried, 517 accepted, 4 accepted and invalid\n" in out
+    assert "\noracle     0 sequents, 0 labelled, 0 over budget (100.00%)\n" in out
     assert out.endswith("FUZZ FAIL\n")
 
 
@@ -75,6 +73,7 @@ def test_broken_generator(monkeypatch, capsys):
 def test_broken_oracle(monkeypatch, capsys):
     for got, line in (
         (Labels(True, 99, 0, ("junk",)), "5 proofs rejected, 0 missed, 5 longer, 0 deeper"),
+        (Labels(True, 1, 0, ("junk",)), "5 proofs rejected, 0 missed, 0 longer, 0 deeper"),
         (Labels(True, 1, 9, ()), "0 proofs rejected, 0 missed, 0 longer, 5 deeper"),
         (Labels(True, 1, -1, ()), "0 proofs rejected, 0 missed, 0 longer, 5 deeper"),
         (Labels(False, 0, 0, ()), "0 proofs rejected, 5 missed, 0 longer, 0 deeper"),

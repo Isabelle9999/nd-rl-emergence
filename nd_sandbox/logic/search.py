@@ -308,71 +308,203 @@ def cands(goal: Formula, prems: Sequence[Formula]) -> list[Formula]:
     return out + [("N", *f) for f in out if ("N", *f) not in out]
 
 
+# rule, cited formulas, subproof bases; "" for a formula of the base
+Why = tuple[str, tuple[Formula, ...], tuple[frozenset[Formula], ...]]
+BASE: Why = ("", (), ())
+
+
+class Fix:
+    # what proofs of nesting at most n prove from a base, and how each formula is reached
+    def __init__(self, goal: Formula, prems: Sequence[Formula], negelim: bool):
+        self.c = cands(goal, prems)
+        self.part = {f: parts(f) for f in self.c}
+        self.negelim = negelim
+        # every subformula, as the operand of its negation; with nege, the negations too
+        neg = [f for f in self.c if f[0] == "N"]
+        self.hyps = list(dict.fromkeys([f[1:] for f in neg] + neg * negelim))
+        self.memo: dict[tuple[frozenset[Formula], int], dict[Formula, Why]] = {}
+
+    def local(self, s: dict[Formula, Why]) -> None:
+        more = True
+        while more:
+            more = False
+            for f in self.c:
+                if f in s:
+                    continue
+                x = self.part[f]
+                why: Why | None = None
+                if f[0] == "A" and x[0] in s and x[1] in s:
+                    why = ("ANDI", (x[0], x[1]), ())
+                elif f[0] == "O" and (x[0] in s or x[1] in s):
+                    why = ("ORI", (x[0] if x[0] in s else x[1],), ())
+                for m in s:
+                    y = self.part[m]
+                    if why:
+                        break
+                    if m[0] == "A" and f in y:
+                        why = ("ANDE", (m,), ())
+                    elif m[0] == "I" and y[1] == f and y[0] in s:
+                        why = ("IMPE", (m, y[0]), ())
+                    elif m[0] == "B" and f in y and y[1 - y.index(f)] in s:
+                        why = ("IFFE", (m, y[1 - y.index(f)]), ())
+                if why:
+                    s[f] = why
+                    more = True
+
+    def close(self, base: frozenset[Formula], n: int) -> dict[Formula, Why]:
+        if (base, n) in self.memo:
+            return self.memo[base, n]
+        s = dict.fromkeys(base, BASE)
+        self.local(s)
+        while n:
+            fs = frozenset(s)
+            inner = {h: self.close(fs | {h}, n - 1) for h in self.hyps}
+            new: dict[Formula, Why] = {}
+            for f in self.c:
+                x = self.part[f]
+                if f[0] == "I" and x[1] in inner[x[0]]:
+                    new[f] = ("IMPI", (), (fs | {x[0]},))
+                if f[0] == "N" and clash(inner[x[0]]):
+                    new[f] = ("NEGI", (), (fs | {x[0]},))
+                if f[0] == "B" and x[1] in inner[x[0]] and x[0] in inner[x[1]]:
+                    new[f] = ("IFFI", (), (fs | {x[0]}, fs | {x[1]}))
+                if self.negelim and ("N", *f) in inner and clash(inner["N", *f]):
+                    new[f] = ("NEGE", (), (fs | {("N", *f)},))
+                if f[0] == "O" and f in s:
+                    for g in inner[x[0]].keys() & inner[x[1]].keys():
+                        new[g] = ("ORE", (f,), (fs | {x[0]}, fs | {x[1]}))
+            new = {f: w for f, w in new.items() if f not in s}
+            if not new:
+                break
+            s.update(new)
+            self.local(s)
+        self.memo[base, n] = s
+        return s
+
+    def least(self, goal: Formula, prems: Sequence[Formula], cap: int) -> int:
+        for n in range(cap + 1):
+            if goal in self.close(frozenset(prems), n):
+                return n
+        return -1
+
+
+def clash(s: dict[Formula, Why]) -> tuple[Formula, Formula] | None:
+    # a formula and its negation
+    return next(((f, ("N", *f)) for f in s if ("N", *f) in s), None)
+
+
 def nesting(
     goal: Formula, prems: Sequence[Formula], negelim: bool = True, cap: int = NEST_CAP
 ) -> int:
     # least nesting of any proof whose formulas are candidates, of any length; -1 past the cap
-    c = cands(goal, prems)
-    part = {f: parts(f) for f in c}
-    hyps: list[Formula] = []
-    for f in c:
-        x = part[f]
-        h = x[:1] if f[0] in "IN" else x if f[0] in "OB" else []
-        h += [f] if negelim and f[0] == "N" else []
-        hyps += [y for y in h if y in part and y not in hyps]
-    memo: dict[tuple[frozenset[Formula], int], frozenset[Formula]] = {}
+    return Fix(goal, prems, negelim).least(goal, prems, cap)
 
-    def local(s: set[Formula]) -> None:
-        more = True
-        while more:
-            more = False
-            for f in c:
-                x = part[f]
-                ok = f[0] == "A" and x[0] in s and x[1] in s
-                ok = ok or (f[0] == "O" and (x[0] in s or x[1] in s))
-                for m in s:
-                    y = part[m]
-                    ok = ok or (m[0] == "A" and f in y)
-                    ok = ok or (m[0] == "I" and y == [y[0], f] and y[0] in s)
-                    ok = ok or (m[0] == "B" and f in y and y[1 - y.index(f)] in s)
-                if ok and f not in s:
-                    s.add(f)
-                    more = True
 
-    def bad(s: frozenset[Formula]) -> bool:
-        return any(("N", *f) in s for f in s)
+class Ln:
+    def __init__(self, f: Formula, rule: str, refs: tuple["Ln", ...]):
+        self.f, self.rule, self.refs = f, rule, refs
 
-    def close(base: frozenset[Formula], n: int) -> frozenset[Formula]:
-        if (base, n) in memo:
-            return memo[base, n]
-        s = set(base)
-        local(s)
-        while n:
-            inner = {h: close(frozenset(s | {h}), n - 1) for h in hyps}
-            new: set[Formula] = set()
-            for f in c:
-                x = part[f]
-                if f[0] == "I" and x[1] in inner[x[0]]:
-                    new.add(f)
-                if f[0] == "N" and bad(inner[x[0]]):
-                    new.add(f)
-                if f[0] == "B" and x[1] in inner[x[0]] and x[0] in inner[x[1]]:
-                    new.add(f)
-                if negelim and ("N", *f) in inner and bad(inner["N", *f]):
-                    new.add(f)
-                if f[0] == "O" and f in s:
-                    new |= inner[x[0]] & inner[x[1]]
-            if new <= s:
-                break
-            s |= new
-            local(s)
-        memo[base, n] = frozenset(s)
-        return memo[base, n]
 
-    for n in range(cap + 1):
-        if goal in close(frozenset(prems), n):
-            return n
-    return -1
+class Frame:
+    # one level of a witness proof; lines a subproof needs from outside go before it
+    def __init__(
+        self, fx: Fix, base: frozenset[Formula], n: int, hyp: Formula | None, up: "Frame | None"
+    ):
+        self.fx, self.n, self.up = fx, n, up
+        self.why = fx.close(base, n)
+        self.body: list[Ln | tuple[Frame, ...]] = []
+        self.at = 0
+        self.have: dict[Formula, Ln] = {}
+        self.head = self.put(Ln(hyp, "ASSUME", ())) if hyp is not None else None
+
+    def put(self, x: Ln) -> Ln:
+        self.body.insert(self.at, x)
+        self.at += 1
+        self.have.setdefault(x.f, x)
+        return x
+
+    def find(self, g: Formula) -> Ln | None:
+        fr: Frame | None = self
+        while fr:
+            if g in fr.have:
+                return fr.have[g]
+            fr = fr.up
+        return None
+
+    def prove(self, g: Formula) -> Ln:
+        got = self.find(g)
+        if got:
+            return got
+        rule, cites, kids = self.why[g]
+        if not rule:
+            assert self.up
+            return self.up.prove(g)
+        refs = tuple(self.prove(f) for f in cites)
+        if not kids:
+            return self.put(Ln(g, rule, refs))
+        x = self.fx.part[g]
+        # assumptions, and last lines (none: a contradiction)
+        hyps, ends = {
+            "IMPI": (x[:1], x[1:]),
+            "NEGI": (x[:1], [()]),
+            "NEGE": ([("N", *g)], [()]),
+            "IFFI": (x, x[::-1]),
+            "ORE": (self.fx.part[cites[0]] if cites else [], [g, g]),
+        }[rule]
+        subs = tuple(
+            Frame(self.fx, b, self.n - 1, h, self) for b, h in zip(kids, hyps, strict=True)
+        )
+        self.body.insert(self.at, subs)
+        for k, end in zip(subs, ends, strict=True):
+            if end:
+                k.last(end)
+            else:
+                pair = clash(k.why)
+                assert pair
+                refs += tuple(k.prove(f) for f in pair)
+        self.at += 1
+        heads = tuple(k.head for k in subs if k.head)
+        if rule in ("NEGI", "NEGE"):
+            return self.put(Ln(g, rule, heads + refs))
+        return self.put(Ln(g, rule, refs + heads))
+
+    def last(self, g: Formula) -> None:
+        ln = self.prove(g)
+        if self.body[-1] is not ln:
+            self.put(Ln(g, "REIT", (ln,)))
+
+
+def witness(goal: Formula, prems: Sequence[Formula], negelim: bool = True) -> str:
+    # a proof at the least nesting, written from the fixpoint; "" past the cap
+    fx = Fix(goal, prems, negelim)
+    n = fx.least(goal, prems, NEST_CAP)
+    if n < 0:
+        return ""
+    top = Frame(fx, frozenset(prems), n, None, None)
+    for p in prems:
+        top.put(Ln(p, "PREM", ()))
+    top.last(goal)
+    out: list[Ln | None] = []
+
+    def walk(fr: Frame) -> None:
+        for x in fr.body:
+            if isinstance(x, Ln):
+                out.append(x)
+                continue
+            for i, k in enumerate(x):
+                out.extend([None] * (i > 0))
+                walk(k)
+
+    walk(top)
+    num = {id(x): i for i, x in enumerate(out, 1) if x}
+    body = [
+        f"{i} CLOSE ."
+        if x is None
+        else " ".join([str(i), show(x.f), x.rule, *(str(num[id(r)]) for r in x.refs), "."])
+        for i, x in enumerate(out, 1)
+    ]
+    head = " ".join(["GOAL", show(goal), "PREMS", *(f"{show(p)} ;" for p in prems)])
+    return f"{head} START {' '.join(body)} QED"
 
 
 def search(

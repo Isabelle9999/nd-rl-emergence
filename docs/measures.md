@@ -41,18 +41,20 @@ what they need with nesting at most n − 1 from S and h. Since lines are
 unbounded here, anything provable at a level can be proved before a
 subproof opens and cited inside it, so the closure is exactly what
 candidate proofs of nesting at most n prove. N\* is the least n whose
-closure holds the goal, up to `NEST_CAP`; past it, N\* is −1.
+closure holds the goal, up to `NEST_CAP`; past it, N\* is −1. The
+fixpoint records how each formula was reached, and `witness` writes a
+proof from that record at nesting N\*.
 
 Lemmas outside the candidates can lower the nesting. A scope rule whose
 subproofs use the formulas F1, …, Fm of enclosing subproofs to reach X can
 be replaced by a lemma (F1 ∧ … ∧ Fm) → X proved at the outermost level,
-whose own proof nests at most two deep, and cited with `ANDI` and `IMPE`, which
-open no subproof. Done from the innermost scope rule outwards, this gives
-every theorem a proof of nesting at most 2. Peirce's law
+whose own proof nests at most two deep, and cited with `ANDI` and `IMPE`,
+which open no subproof. Done from the innermost scope rule outwards, this
+gives every theorem a proof of nesting at most 2. Peirce's law
 ((p → q) → p) → p has N\* = 3 and a nesting-2 proof through the lemmas
-(p ∧ ¬p) → q and ¬p → (p → q) (`test_lemma_nests_less`). So N\* = 3 or
-more means that nesting among candidate proofs only. Whether a sequent
-with N\* = 2 has a nesting-1 proof through such lemmas is open.
+(p ∧ ¬p) → q and ¬p → (p → q) (`test_lemma_nests_less`). So an N\* of 3
+or more is the nesting candidate proofs need, not every proof. Whether a
+sequent with N\* = 2 has a nesting-1 proof through such lemmas is open.
 
 L\* comes from a goal-directed search (`search`). It tries line counts k,
 k + 1, … from the number of premises up to `MAX_LINES` and returns every
@@ -71,12 +73,17 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
-Five checks hold the oracle to the full system: every proof it returns is
-accepted by `check`; no proof it returns is longer, and N\* is never
-larger, than the hand-written proof of the same sequent in
-`tests/corpus/pos`, all of whose formulas are candidates; the fixpoint
-labels only valid sequents; the fixpoint without `NEGE` agrees with the
-minimal-logic prover; and on generated sequents the fuzz command requires
+These checks hold the oracle to the full system. Every proof it returns is
+accepted by `check`. N\* is checked from both sides (`test_witness`,
+`test_lower_bound`): the witness proof is accepted by `check` and nests
+exactly N\* deep, and one level below N\* the fixpoint's set lacks the goal
+and is closed, at that level and every level beneath, under the rules
+applied forward from it, with every candidate as an assumption, so no
+candidate proof nests less. No proof the oracle returns is longer, and N\*
+is never larger, than the hand-written proof of the same sequent in
+`tests/corpus/pos`, all of whose formulas are candidates. The fixpoint
+labels only valid sequents. The fixpoint without `NEGE` agrees with the
+minimal-logic prover. On generated sequents the fuzz command requires
 L\* and N\* to be no larger than the generator's proof, which a generated
 proof through a lemma outside the candidates could break.
 

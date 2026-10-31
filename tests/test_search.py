@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from nd_sandbox.logic.formulas import parse
-from nd_sandbox.logic.search import nesting, search
+from nd_sandbox.logic.formulas import Formula, parse, parts
+from nd_sandbox.logic.search import Fix, nesting, search, witness
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
 
@@ -170,3 +170,62 @@ def test_lemma_nests_less():
     assert check(text).ok
     assert shape(text) == (18, 2)
     assert nesting(parse("I I I p q p p"), []) == 3
+
+
+def seqs(sample) -> list[tuple[Formula, tuple[Formula, ...]]]:
+    # the corpus and the valid sequents of the shared sample
+    pairs = itertools.islice(itertools.pairwise(sample), 150)
+    return [sequent(proof(p)) for p in POS] + [(g, (p,)) for g, p in pairs if valid(g, [p])]
+
+
+def test_witness(sample):
+    # a proof at exactly n*, accepted by check, without nege when it is off
+    for g, ps in seqs(sample):
+        for negelim in (True, False):
+            n = nesting(g, ps, negelim, cap=3)
+            if n < 0:
+                continue
+            text = witness(g, ps, negelim)
+            assert check(text).ok, text
+            assert shape(text)[1] == n
+            assert negelim or " NEGE " not in text
+    assert " NEGE " in witness(parse("O p N p"), [])
+    assert witness(parse("q"), [parse("p")]) == ""
+
+
+def closed(fx: Fix, base: frozenset[Formula], n: int, seen: set[object]) -> bool:
+    # every rule applied forward adds no candidate, at this level and below
+    if (base, n) in seen:
+        return True
+    seen.add((base, n))
+    s = fx.close(base, n)
+    out = {("A", *a, *b) for a in s for b in s}
+    out |= {f for f in fx.c if f[0] == "O" and set(parts(f)) & s.keys()}
+    for m in s:
+        y = parts(m)
+        out |= set(y) if m[0] == "A" else set()
+        out |= {y[1]} if m[0] == "I" and y[0] in s else set()
+        out |= {y[1 - i] for i in (0, 1) if m[0] == "B" and y[i] in s}
+    if n:
+        k = {h: fx.close(frozenset(s) | {h}, n - 1) for h in fx.c}
+        if not all(closed(fx, frozenset(s) | {h}, n - 1, seen) for h in fx.c):
+            return False
+        for h, t in k.items():
+            out |= {("I", *h, *x) for x in t}
+            out |= {("B", *h, *x) for x in t if h in k.get(x, {})}
+            if any(("N", *x) in t for x in t):
+                out |= {("N", *h)} | ({h[1:]} if fx.negelim and h[0] == "N" else set())
+        for d in s:
+            out |= k[parts(d)[0]].keys() & k[parts(d)[1]].keys() if d[0] == "O" else set()
+    return base <= s.keys() and not (out & set(fx.c)) - s.keys()
+
+
+def test_lower_bound(sample):
+    # one level below n* the set is closed and lacks the goal: no candidate proof nests less
+    for g, ps in seqs(sample):
+        for negelim in (True, False):
+            n = nesting(g, ps, negelim, cap=3)
+            if n > 0:
+                fx = Fix(g, ps, negelim)
+                assert g not in fx.close(frozenset(ps), n - 1)
+                assert closed(fx, frozenset(ps), n - 1, set())

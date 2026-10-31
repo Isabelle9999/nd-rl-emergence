@@ -14,6 +14,7 @@ from pathlib import Path
 
 MUT_MIN = 80
 LOGIC = Path("nd_sandbox/logic")
+SURVIVORS = Path("tests/survivors.txt")
 SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
@@ -69,13 +70,22 @@ def mutation() -> Result:
     if rc:
         return "FAIL", out
     _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
-    status = [line.rsplit(":", 1)[1].strip() for line in res.splitlines() if ":" in line]
+    rows = [[x.strip() for x in line.rsplit(":", 1)] for line in res.splitlines() if ":" in line]
+    status = [s for _, s in rows]
     caught = sum(s in ("killed", "timeout") for s in status)
-    missed = sum(s == "survived" for s in status)
+    missed = status.count("survived")
     other = len(status) - caught - missed
     score = 100.0 * caught / (caught + missed) if caught + missed else 0.0
     note = f"{score:.2f} ({caught} caught, {missed} survived, {other} other)"
-    return ("PASS", note) if score >= MUT_MIN else ("FAIL", f"{note}\n{res}")
+    # each kept survivor with its reason
+    lines = SURVIVORS.read_text(encoding="utf-8").splitlines()
+    kept = {m: why.strip() for m, _, why in (x.partition(" ") for x in lines if x[:1] not in "#")}
+    alive = {m for m, s in rows if s == "survived"}
+    bad = [f"score below {MUT_MIN}"] * (score < MUT_MIN)
+    bad += [f"survived, not in {SURVIVORS}: {m}" for m in sorted(alive - kept.keys())]
+    bad += [f"in {SURVIVORS} but caught: {m}" for m in sorted(kept.keys() - alive)]
+    bad += [f"no reason in {SURVIVORS}: {m}" for m, why in sorted(kept.items()) if not why]
+    return ("FAIL", "\n".join([note, *bad])) if bad else ("PASS", note)
 
 
 def build() -> Result:

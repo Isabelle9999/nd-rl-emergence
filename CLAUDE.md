@@ -112,9 +112,12 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 - `types`: `pyright`, strict on `nd_sandbox/logic`.
 - `tests`: `pytest` in development mode with warnings as errors, strict
   configuration, and the branch-coverage minimum set in `pyproject.toml`.
-- `mutation`: `mutmut` on `nd_sandbox/logic` with the minimum mutation
-  score; skipped while `logic/` has no source files, and on Windows, where
-  mutmut does not run (CI enforces it on Ubuntu).
+- `mutation`: `mutmut` on `nd_sandbox/logic`. Every mutant that survives
+  is listed in `tests/survivors.txt` with the reason it is kept; the gate
+  fails on a survivor not listed, a listed mutant now caught, a line
+  without a reason, or a score below the minimum. Skipped while `logic/`
+  has no source files, and on Windows, where mutmut does not run (CI
+  enforces it on Ubuntu).
 - `build`: `compileall` and an import with warnings as errors, then the
   sdist and wheel built with warnings as errors, `twine check --strict`, and
   a check that the wheel holds only the package.
@@ -177,7 +180,9 @@ the file in nanoGPT or PyTorch named in the task.
 - Tests are load-bearing: every module in `logic/` ships with a positive
   and a negative corpus or a property test, and the mutation score on
   `logic/` is part of the check. Fixtures and corpora are evidence: never
-  edit them to make a test pass, never exclude a failing case.
+  edit them to make a test pass, never exclude a failing case. A surviving
+  mutant is read before it is listed: it gets a test, or a line in
+  `tests/survivors.txt` saying why no test can catch it.
 - `data/halbach/` holds exercise statements only; no solution text is
   committed.
 - `python check.py` green is the merge criterion. Before reporting, run the

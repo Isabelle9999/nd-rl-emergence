@@ -1,11 +1,14 @@
 """oracle proofs are accepted and never longer than hand-written ones; nesting over candidates"""
 
 import itertools
+import random
 from pathlib import Path
 
 import pytest
 
 from nd_sandbox.logic.formulas import RENAME, Formula, parse, parts
+from nd_sandbox.logic.fuzz import PARAMS
+from nd_sandbox.logic.generator import sample as draw
 from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import Fix, Labels, nesting, search, witness
 from nd_sandbox.logic.truth import valid
@@ -132,6 +135,7 @@ def test_review_cases(goal, prems, lines, nest):
         ("N A q s", "I A q s s, I s N q", 7, 1, 2),
         ("s", "N N A s q", 4, 1, 1),
         ("B B s I p s p", "O I B s p I r s p, s, p", 16, 1, 1),
+        ("O A A q r r p", "A O O s s O q p N B s p, O A A q r r A q r", 9, 1, 1),
     ],
 )
 def test_pinned(goal, prems, lines, nest, count):
@@ -257,17 +261,21 @@ def ren(f: Formula) -> Formula:
 
 def test_relabel(sample):
     # renamed atoms and reordered premises keep the labels; a premise more never raises n*
-    trips = itertools.islice(zip(sample, sample[1:], sample[2:], strict=False), 100)
-    for g, p, e in trips:
-        ps = [p, ("I", *p, *g)]
-        n = nesting(g, ps, cap=1)
-        assert nesting(ren(g), [ren(x) for x in ps], cap=1) == n
-        assert nesting(g, ps[::-1], cap=1) == n
-        assert n < 0 or 0 <= nesting(g, [*ps, e], cap=1) <= n
-        if valid(g, ps):
-            tag = needs_negelim(g, ps)
-            assert needs_negelim(ren(g), [ren(x) for x in ps]) == tag
-            assert needs_negelim(g, ps[::-1]) == tag
+    rng, nested = random.Random(3), 0
+    for i in range(120):
+        x = draw(rng, PARAMS[i % 2])
+        if x is None:
+            continue
+        g, ps, e = x.goal, list(x.prems), sample[i]
+        n = nesting(g, ps, cap=2)
+        nested += n > 0
+        assert nesting(ren(g), [ren(y) for y in ps], cap=2) == n
+        assert nesting(g, ps[::-1], cap=2) == n
+        assert 0 <= nesting(g, [*ps, e], cap=2) <= n
+        tag = needs_negelim(g, ps)
+        assert needs_negelim(ren(g), [ren(y) for y in ps]) == tag
+        assert needs_negelim(g, ps[::-1]) == tag
+    assert nested > 20
     for path in POS:
         if path.stem != "ore-derived-disjunction":
             g, ps = sequent(proof(path))

@@ -100,3 +100,11 @@ def test_invalid_sequent_halts(monkeypatch):
     monkeypatch.setattr(generator, "valid", lambda goal, prems: False)
     with pytest.raises(RuntimeError, match=r"^accepted proof of an invalid sequent: GOAL "):
         generate(Params(), 1, 0)
+
+
+def test_fallback():
+    # no rule can be drawn at the root: the goal becomes its own premise
+    x = sample(random.Random(0), Params(weights={"hyp": 1.0}))
+    assert x is not None
+    assert (x.lines, x.nesting, x.prems) == (1, 0, (x.goal,))
+    assert check(x.text).ok

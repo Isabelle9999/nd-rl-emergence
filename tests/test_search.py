@@ -1,5 +1,6 @@
 """oracle proofs are accepted and never longer than hand-written ones; nesting over candidates"""
 
+import hashlib
 import itertools
 import random
 from pathlib import Path
@@ -215,6 +216,13 @@ def test_witness(sample):
             assert negelim or " NEGE " not in text
     assert " NEGE " in witness(parse("O p N p"), [])
     assert witness(parse("q"), [parse("p")]) == ""
+
+
+def test_witness_text():
+    # the same text under every hash seed
+    text = "\n".join(witness(*sequent(proof(p)), e) for p in POS for e in (True, False))
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    assert digest == "6627f880bb2370010f76bcba525af385677dbc32bbf4af5391e90c78c0a67684"
 
 
 def closed(fx: Fix, base: frozenset[Formula], n: int, seen: set[object]) -> bool:

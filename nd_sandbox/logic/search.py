@@ -354,7 +354,7 @@ class Fix:
     def close(self, base: frozenset[Formula], n: int) -> dict[Formula, Why]:
         if (base, n) in self.memo:
             return self.memo[base, n]
-        s = dict.fromkeys(base, BASE)
+        s = dict.fromkeys(sorted(base), BASE)
         self.local(s)
         while n:
             fs = frozenset(s)
@@ -371,7 +371,7 @@ class Fix:
                 if self.negelim and ("N", *f) in inner and clash(inner["N", *f]):
                     new[f] = ("NEGE", (), (fs | {("N", *f)},))
                 if f[0] == "O" and f in s:
-                    for g in inner[x[0]].keys() & inner[x[1]].keys():
+                    for g in sorted(inner[x[0]].keys() & inner[x[1]].keys()):
                         new[g] = ("ORE", (f,), (fs | {x[0]}, fs | {x[1]}))
             new = {f: w for f, w in new.items() if f not in s}
             if not new:

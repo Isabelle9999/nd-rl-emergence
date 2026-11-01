@@ -112,10 +112,11 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 - `types`: `pyright`, strict on `nd_sandbox/logic`.
 - `tests`: `pytest` in development mode with warnings as errors, strict
   configuration, and the branch-coverage minimum set in `pyproject.toml`.
-- `mutation`: `mutmut` on `nd_sandbox/logic`. Every mutant that survives
-  is listed in `tests/survivors.txt` with the reason it is kept; the gate
-  fails on a survivor not listed, a listed mutant now caught, a line
-  without a reason, or a score below the minimum. Skipped while `logic/`
+- `mutation`: `mutmut` on `nd_sandbox/logic`. Every mutant that survives,
+  or that no test runs, is listed in `tests/survivors.txt` with the reason
+  it is kept; the gate fails on such a mutant not listed, a listed mutant
+  now caught, a line without a reason or listed twice, a mutant the run
+  left unfinished, or a score below the minimum. Skipped while `logic/`
   has no source files, and on Windows, where mutmut does not run (CI
   enforces it on Ubuntu).
 - `build`: `compileall` and an import with warnings as errors, then the

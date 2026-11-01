@@ -74,7 +74,8 @@ minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
 These checks hold the oracle to the full system. Every proof it returns is
-accepted by `check`. N\* is checked from both sides (`test_witness`,
+accepted by `check`. On the corpus and the valid sequents of the shared
+sample, N\* is checked from both sides (`test_witness`,
 `test_lower_bound`): the witness proof is accepted by `check` and nests
 exactly N\* deep, and one level below N\* the fixpoint's set lacks the goal
 and is closed, at that level and every level beneath, under the rules

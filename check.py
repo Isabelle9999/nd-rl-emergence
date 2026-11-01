@@ -72,16 +72,24 @@ def mutation() -> Result:
     _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
     rows = [[x.strip() for x in line.rsplit(":", 1)] for line in res.splitlines() if ":" in line]
     status = [s for _, s in rows]
-    caught = sum(s in ("killed", "timeout") for s in status)
-    missed = status.count("survived")
+    hit = {"killed", "timeout", "segfault", "caught by type check"}
+    miss = {"survived", "no tests"}
+    caught = sum(s in hit for s in status)
+    missed = sum(s in miss for s in status)
     other = len(status) - caught - missed
     score = 100.0 * caught / (caught + missed) if caught + missed else 0.0
     note = f"{score:.2f} ({caught} caught, {missed} survived, {other} other)"
     # each kept survivor with its reason
     lines = SURVIVORS.read_text(encoding="utf-8").splitlines()
     kept = {m: why.strip() for m, _, why in (x.partition(" ") for x in lines if x[:1] not in "#")}
-    alive = {m for m, s in rows if s == "survived"}
+    alive = {m for m, s in rows if s in miss}
+    names = [x.partition(" ")[0] for x in lines if x[:1] not in "#"]
     bad = [f"score below {MUT_MIN}"] * (score < MUT_MIN)
+    bad += [f"not finished: {m} ({st})" for m, st in rows if st not in hit | miss]
+    bad += [
+        f"listed twice in {SURVIVORS}: {m}"
+        for m in sorted({m for m in names if names.count(m) > 1})
+    ]
     bad += [f"survived, not in {SURVIVORS}: {m}" for m in sorted(alive - kept.keys())]
     bad += [f"in {SURVIVORS} but caught: {m}" for m in sorted(kept.keys() - alive)]
     bad += [f"no reason in {SURVIVORS}: {m}" for m, why in sorted(kept.items()) if not why]

@@ -19,18 +19,23 @@ config, commit, seeds and data hashes.
 ## Status
 
 The logic core: formulas, truth tables, the rule predicates and the
-checker, with positive and negative proof corpora. The oracle and the
-generator are next; there are no results yet.
+checker, with positive and negative proof corpora; a proof generator; an
+oracle that labels each theorem with the shortest proofs it finds and the
+least nesting of proofs built from its subformulas and their negations; a
+decider for whether a theorem needs negation elimination; and a fuzz
+command that holds them to each other. Datasets are next; there are no
+results yet.
 
 ## Layout
 
 - `nd_sandbox/logic`: formulas, rules, the checker, truth tables, the
-  oracle, the generator.
+  oracle, the minimal-logic decider, the generator, the fuzz command.
 - `nd_sandbox/data`: tokenizer, leak-checked splits, dataset cards.
 - `nd_sandbox/model`, `nd_sandbox/rl`, `nd_sandbox/eval`: the model, the
   policy-gradient loop, the measurements.
 - `docs/`: the proof system (`rules.md`), the token format (`format.md`),
-  the difficulty measures (`measures.md`).
+  the difficulty measures (`measures.md`), the generator and dataset
+  cards (`data.md`).
 
 ## Build
 

@@ -88,8 +88,9 @@ private/           git-ignored; nothing in it is ever committed
 
 Dependency direction: `logic → data → model → rl → eval`, with the frozen
 bounds below them all. `nd_sandbox/logic` imports only `bounds` from the rest
-of `nd_sandbox`, and a test rejects any import of `data`, `model`, `rl` or
-`eval` there; `eval` may import everything.
+of `nd_sandbox`, and a test parses every module there and rejects any other
+import of the package, relative and dynamic imports included; `eval` may
+import everything.
 
 ## Build / run / verify
 
@@ -98,8 +99,11 @@ python -m pip install --require-hashes -r requirements-dev.txt   # once per envi
 python -m pip install --no-deps --no-build-isolation -e .        # the package itself, editable
 python check.py                  # every gate; the merge criterion
 python check.py tests            # one or more gates by name while iterating
+python -m nd_sandbox.logic.fuzz --n 100000   # generator, mutants and oracle against check and truth
 ```
 
+The fuzz command is run whenever `check`, `rules.py`, `formulas.py`, the
+generator or the oracle change; it ends `FUZZ PASS` or `FUZZ FAIL`.
 `python check.py` is the one check command. Each gate prints a status line,
 `PASS`, `FAIL` or `SKIP`, then its output if it fails; the last line is the
 summary, and the exit code is non-zero when any gate fails. The gates:
@@ -108,18 +112,23 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 - `types`: `pyright`, strict on `nd_sandbox/logic`.
 - `tests`: `pytest` in development mode with warnings as errors, strict
   configuration, and the branch-coverage minimum set in `pyproject.toml`.
-- `mutation`: `mutmut` on `nd_sandbox/logic` with the minimum mutation
-  score; skipped while `logic/` has no source files, and on Windows, where
-  mutmut does not run (CI enforces it on Ubuntu).
+- `mutation`: `mutmut` on `nd_sandbox/logic`. Every mutant that survives,
+  or that no test runs, is listed in `tests/survivors.txt` with the reason
+  it is kept; the gate fails on such a mutant not listed, a listed mutant
+  now caught, a line without a reason or listed twice, a mutant the run
+  left unfinished, or a score below the minimum. Skipped while `logic/`
+  has no source files, and on Windows, where mutmut does not run (CI
+  enforces it on Ubuntu).
 - `build`: `compileall` and an import with warnings as errors, then the
   sdist and wheel built with warnings as errors, `twine check --strict`, and
   a check that the wheel holds only the package.
 - `audit`: `pip-audit` on `requirements-dev.txt`.
 - `workflows`: the workflow and Dependabot files against their schemas, and
   `zizmor` at its strictest persona, `auditor`.
-- `policy`: nothing under `private/` tracked, no TODO or FIXME, no planning
-  identifiers, clean whitespace, commit subjects `area: what changed`, and
-  spelling.
+- `policy`: over tracked and new, not ignored files: nothing under
+  `private/`, no TODO or FIXME, no planning identifiers, clean whitespace,
+  and spelling; commit subjects `area: what changed`. A tool that is
+  missing fails its gate instead of stopping the command.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
 every pull request, on every push to `main`, and nightly. A dependency
@@ -134,12 +143,12 @@ Five layers, in dependency order:
 - **Logic core.** Formulas in prefix notation; the twelve rules of the
   textbook's propositional natural-deduction system plus reiteration, as
   pure functions; `check` (scope stack, citations, goal); `truth` (truth
-  tables, the independent soundness check); `search` (bounded oracle
-  returning minimal line count, minimal nesting and minimal proofs);
-  `minimal` (a decider for the rule-necessity tag).
-- **Data.** Skeleton-first generator with named parameters; canonical keys;
-  leak-checked splits; a fixed-vocabulary tokenizer; dataset cards with
-  SHA-256 digests.
+  tables, the independent soundness check); `search` (the oracle: the
+  shortest proofs it finds and the least nesting over candidate
+  formulas); `minimal` (a decider for the rule-necessity tag); the
+  skeleton-first generator with named parameters; canonical keys; `fuzz`.
+- **Data.** Leak-checked splits; a fixed-vocabulary tokenizer; dataset
+  cards with SHA-256 digests.
 - **Model.** The GPT mirror of nanoGPT and supervised training with a
   completion-only loss.
 - **RL.** Batched rollouts; the group-relative policy-gradient step with a
@@ -172,7 +181,9 @@ the file in nanoGPT or PyTorch named in the task.
 - Tests are load-bearing: every module in `logic/` ships with a positive
   and a negative corpus or a property test, and the mutation score on
   `logic/` is part of the check. Fixtures and corpora are evidence: never
-  edit them to make a test pass, never exclude a failing case.
+  edit them to make a test pass, never exclude a failing case. A surviving
+  mutant is read before it is listed: it gets a test, or a line in
+  `tests/survivors.txt` saying why no test can catch it.
 - `data/halbach/` holds exercise statements only; no solution text is
   committed.
 - `python check.py` green is the merge criterion. Before reporting, run the
@@ -210,10 +221,10 @@ space and no closing hashes.
 - Never stage anything under `private/`.
 - Finish every run with: the raw output of the gates named in the task, the
   verification commands from the task and their observed output, the open
-  questions met, a commit message ready to paste, for the last commit of a
-  branch a PR description, and a design note of at most ten lines (what
-  this commit adds, the one decision worth knowing, which file to read
-  first). The human commits, pushes, and opens the PR.
+  questions met, a commit message ready to paste (the subject line only,
+  with no trailer), and a design note of at most ten lines (what this
+  commit adds, the one decision worth knowing, which file to read first).
+  The human commits, pushes, opens the PR and writes its description.
 - Every open question is an opportunity for novelty. Any question the task
   leaves open and the sources do not settle (a choice between designs, a
   behaviour the specification does not fix, a simpler or stronger way to do

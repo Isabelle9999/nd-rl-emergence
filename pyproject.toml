@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.0.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -19,7 +19,7 @@ dev = [
   "pytest==9.1.1",
   "pytest-cov==7.1.0",
   "mutmut==3.8.0",
-  "setuptools==84.0.0",
+  "setuptools==84.2.1",
   "build==1.6.1",
   "twine==7.0.0",
   "pip-audit==2.10.1",

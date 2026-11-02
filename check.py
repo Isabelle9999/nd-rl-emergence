@@ -1,5 +1,6 @@
-"""the one check command: named gates, one line each, the summary last"""
+"""the one check command: named gates, a status line each, the summary last"""
 
+import io
 import os
 import platform
 import re
@@ -13,6 +14,7 @@ from pathlib import Path
 
 MUT_MIN = 80
 LOGIC = Path("nd_sandbox/logic")
+SURVIVORS = Path("tests/survivors.txt")
 SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
@@ -24,15 +26,18 @@ Result = tuple[str, str]
 
 
 def sh(*cmd: str, stdin: str | None = None, env: dict[str, str] = ENV) -> tuple[int, str]:
-    p = subprocess.run(
-        cmd,
-        input=stdin,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        p = subprocess.run(
+            cmd,
+            input=stdin,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as e:
+        return 127, f"{cmd[0]}: {e}"
     return p.returncode, p.stdout + p.stderr
 
 
@@ -65,13 +70,30 @@ def mutation() -> Result:
     if rc:
         return "FAIL", out
     _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
-    status = [line.rsplit(":", 1)[1].strip() for line in res.splitlines() if ":" in line]
-    caught = sum(s in ("killed", "timeout") for s in status)
-    missed = sum(s == "survived" for s in status)
+    rows = [[x.strip() for x in line.rsplit(":", 1)] for line in res.splitlines() if ":" in line]
+    status = [s for _, s in rows]
+    hit = {"killed", "timeout", "segfault", "caught by type check"}
+    miss = {"survived", "no tests"}
+    caught = sum(s in hit for s in status)
+    missed = sum(s in miss for s in status)
     other = len(status) - caught - missed
     score = 100.0 * caught / (caught + missed) if caught + missed else 0.0
     note = f"{score:.2f} ({caught} caught, {missed} survived, {other} other)"
-    return ("PASS", note) if score >= MUT_MIN else ("FAIL", f"{note}\n{res}")
+    # each kept survivor with its reason
+    lines = SURVIVORS.read_text(encoding="utf-8").splitlines()
+    kept = {m: why.strip() for m, _, why in (x.partition(" ") for x in lines if x[:1] not in "#")}
+    alive = {m for m, s in rows if s in miss}
+    names = [x.partition(" ")[0] for x in lines if x[:1] not in "#"]
+    bad = [f"score below {MUT_MIN}"] * (score < MUT_MIN)
+    bad += [f"not finished: {m} ({st})" for m, st in rows if st not in hit | miss]
+    bad += [
+        f"listed twice in {SURVIVORS}: {m}"
+        for m in sorted({m for m in names if names.count(m) > 1})
+    ]
+    bad += [f"survived, not in {SURVIVORS}: {m}" for m in sorted(alive - kept.keys())]
+    bad += [f"in {SURVIVORS} but caught: {m}" for m in sorted(kept.keys() - alive)]
+    bad += [f"no reason in {SURVIVORS}: {m}" for m, why in sorted(kept.items()) if not why]
+    return ("FAIL", "\n".join([note, *bad])) if bad else ("PASS", note)
 
 
 def build() -> Result:
@@ -118,26 +140,30 @@ def text(path: str) -> str:
 
 def policy() -> Result:
     bad = []
-    _, files = sh("git", "ls-files")
-    tracked = files.split()
-    if any(f.startswith("private/") for f in tracked):
-        bad.append("files under private/ are tracked")
+    _, out = sh("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    files = [f for f in out.split("\0") if f]
+    if any(f.startswith("private/") for f in files):
+        bad.append("files under private/ are tracked or not ignored")
     for pattern, what, skip in (
         (TODO, "TODO or FIXME", ("check.py", "CLAUDE.md")),
         (PLAN_ID, "planning identifier", ("check.py",)),
     ):
         hits = [
             f"{f}:{i}: {line.strip()}"
-            for f in tracked
+            for f in files
             if f not in skip
             for i, line in enumerate(text(f).splitlines(), 1)
             if pattern.search(line)
         ]
         if hits:
-            bad.append(f"{what} in tracked files:\n" + "\n".join(hits))
+            bad.append(f"{what} in files:\n" + "\n".join(hits))
     _, empty = sh("git", "hash-object", "-t", "tree", "--stdin", stdin="")
     rc, out = sh("git", "diff", "--check", empty.strip())
-    if rc:
+    _, new = sh("git", "ls-files", "-z", "--others", "--exclude-standard")
+    out += "".join(
+        sh("git", "diff", "--no-index", "--check", "/dev/null", f)[1] for f in new.split("\0") if f
+    )
+    if rc or out:
         bad.append(f"whitespace errors:\n{out}")
     rc, _ = sh("git", "rev-parse", "--verify", "-q", "origin/main")
     if rc == 0:
@@ -145,7 +171,7 @@ def policy() -> Result:
         wrong = [s for s in subjects.splitlines() if not SUBJECT.match(s) or PLAN_ID.search(s)]
         if wrong:
             bad.append("commit subjects not 'area: what changed': " + "; ".join(wrong))
-    rc, out = sh(PY, "-m", "codespell_lib", *tracked)
+    rc, out = sh(PY, "-m", "codespell_lib", *files)
     if rc:
         bad.append(f"spelling:\n{out}")
     return ("FAIL", "\n".join(bad)) if bad else ("PASS", "")
@@ -164,6 +190,8 @@ GATES: dict[str, Callable[[], Result]] = {
 
 
 def main(names: list[str]) -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     unknown = [n for n in names if n not in GATES]
     if unknown:
         print(f"unknown gate {unknown}; gates are {' '.join(GATES)}")

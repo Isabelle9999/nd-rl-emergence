@@ -78,9 +78,10 @@ def mutation() -> Result:
     rc, base = sh("git", "merge-base", "origin/main", "HEAD")
     _, head = sh("git", "rev-parse", "HEAD")
     if rc == 0 and base != head:
-        _, out = sh("git", "diff", "--name-only", base.strip())
-        _, new = sh("git", "ls-files", "--others", "--exclude-standard")
-        if not [f for f in (out + new).splitlines() if f.startswith(MUT_READS)]:
+        rc1, out = sh("git", "diff", "--name-only", base.strip())
+        rc2, new = sh("git", "ls-files", "--others", "--exclude-standard")
+        read = [f for f in (out + new).splitlines() if f.startswith(MUT_READS)]
+        if rc1 == rc2 == 0 and not read:
             return "SKIP", "no file it reads changed since this branch left origin/main"
     if platform.system() == "Windows":
         return "SKIP", "mutmut runs on Linux only; the Ubuntu CI job enforces it"

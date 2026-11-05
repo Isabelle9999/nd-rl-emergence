@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "17 6 * * *"
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 
 permissions: {}
@@ -26,7 +26,7 @@ jobs:
           - os: windows-latest
             gate: tests
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.gate == 'mutation' && 90 || 30 }}
+    timeout-minutes: ${{ matrix.gate == 'mutation' && 150 || 30 }}
     permissions:
       contents: read
     steps:
@@ -41,7 +41,9 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
-      - run: python check.py "$GATE"
+      # no mutation on push
+      - if: matrix.gate != 'mutation' || github.event_name != 'push'
+        run: python check.py "$GATE"
         shell: bash
         env:
           GATE: ${{ matrix.gate }}

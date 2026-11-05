@@ -117,7 +117,11 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   it is kept; the gate fails on such a mutant not listed, a listed mutant
   now caught, a line without a reason or listed twice, a mutant the run
   left unfinished, or a score below the minimum. Skipped while `logic/`
-  has no source files, and on Windows, where mutmut does not run (CI
+  has no source files; on a branch where no file a mutation run reads
+  (`nd_sandbox/`, `docs/`, `tests/`, `pyproject.toml`,
+  `requirements-dev.txt`, `.python-version`, `check.py`) differs from
+  where the branch left `origin/main`, committed, uncommitted or new, since
+  the result there stands; and on Windows, where mutmut does not run (CI
   enforces it on Ubuntu).
 - `build`: `compileall` and an import with warnings as errors, then the
   sdist and wheel built with warnings as errors, `twine check --strict`, and
@@ -131,7 +135,8 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   missing fails its gate instead of stopping the command.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
-every pull request, on every push to `main`, and nightly. A dependency
+every pull request, on every push to `main` except `mutation`, which the
+pull request ran on the merged result, and weekly. A dependency
 change edits `pyproject.toml` and regenerates the lock in the same commit,
 with the command in the header of `requirements-dev.txt` and the uv version
 that `required-version` in `pyproject.toml` pins.

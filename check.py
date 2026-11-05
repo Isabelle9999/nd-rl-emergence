@@ -15,6 +15,16 @@ from pathlib import Path
 MUT_MIN = 80
 LOGIC = Path("nd_sandbox/logic")
 SURVIVORS = Path("tests/survivors.txt")
+# what a mutation run reads
+MUT_READS = (
+    "nd_sandbox/",
+    "docs/",
+    "tests/",
+    "pyproject.toml",
+    "requirements-dev.txt",
+    ".python-version",
+    "check.py",
+)
 SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
@@ -64,6 +74,14 @@ def tests() -> Result:
 def mutation() -> Result:
     if not [p for p in LOGIC.rglob("*.py") if p.name != "__init__.py"]:
         return "SKIP", "no source under nd_sandbox/logic yet"
+    # a branch, against where it left origin/main
+    rc, base = sh("git", "merge-base", "origin/main", "HEAD")
+    _, head = sh("git", "rev-parse", "HEAD")
+    if rc == 0 and base != head:
+        _, out = sh("git", "diff", "--name-only", base.strip())
+        _, new = sh("git", "ls-files", "--others", "--exclude-standard")
+        if not [f for f in (out + new).splitlines() if f.startswith(MUT_READS)]:
+            return "SKIP", "no file it reads changed since this branch left origin/main"
     if platform.system() == "Windows":
         return "SKIP", "mutmut runs on Linux only; the Ubuntu CI job enforces it"
     rc, out = sh(PY, "-m", "mutmut", "run")

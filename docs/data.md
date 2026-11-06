@@ -81,3 +81,39 @@ Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
 | rule | PREM | ASSUME | REIT | ANDI | ANDE | ORI | IMPE | IFFE | IMPI | NEGI | NEGE | ORE | IFFI | CLOSE |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | lines | 2475 | 1095 | 285 | 198 | 446 | 311 | 262 | 101 | 377 | 145 | 137 | 97 | 121 | 218 |
+
+## Splits
+
+`nd_sandbox/data/splits.py` builds every dataset from seeds, in this order.
+
+1. Held-out buckets. Proofs generated with `LADDER`, the training
+   parameters with `max_nesting=3` and `max_lines=16` and nothing else
+   changed, are labelled by `search`: `n2` and `n3` hold the theorems with
+   N\* of 2 and 3 and L\* within `K_TRAIN`, `n2-long` and `n3-long` those
+   beyond it, `long` those with N\* at most 1 and L\* beyond `K_TRAIN`.
+   Proofs generated with `TRAIN` that use `NEGE` give `rule`: the theorems
+   `needs_negelim` marks, with N\* at most 1 and L\* within `K_TRAIN`. A
+   theorem the oracle does not label goes to `unknown`, outside every
+   ladder. Each bucket is split into RL-train and RL-test by a seeded hash
+   of the key.
+2. Controls. Every theorem of `n2`, `n3` and `rule` gets at most one
+   control: a theorem from the training distribution (`RULE` for `rule`)
+   with the same L\*, premises, distinct atoms, goal depth, premise depth
+   and length in tokens, never trained on. A theorem without one is counted
+   in the card; the card gives the standardized mean difference of every
+   size statistic and connective share between the theorems and their
+   controls, and the build stops when a size statistic reaches `TOL`.
+3. Validation. A key whose hash falls in one of a hundred classes belongs
+   to validation; training never holds it.
+4. Training. `train.jsonl` is one stream from `TRAIN`, and the scaling sizes
+   are its prefixes; `rule-train.jsonl` is one stream from `RULE`, without
+   `NEGE`. A stream drops a proof that covers a held-out theorem of its
+   experiment, holds a validation or control key, and stops the build when
+   a proof nests less than its sequent's N\*.
+
+A proof covers a theorem when the sequent of one of its closed segments
+does, as `docs/measures.md` defines both; this catches a renaming, a
+substitution instance, a sub-derivation and an unused premise. The
+held-out theorems are indexed by every pattern their goals and premises
+are instances of, so each segment's sequent looks up only the theorems it
+can cover.

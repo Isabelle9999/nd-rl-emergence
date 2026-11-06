@@ -104,16 +104,32 @@ into the other.
 
 ## Leakage rules
 
-A held-out set is disjoint from the training set, from substitution
-instances of training sequents (uniform replacement of atoms by formulas
-within the frozen bounds), and from sub-derivations of training proofs (the
-sequent proved by any contiguous closed segment of a training proof, with
-the lines it cites as premises), all by canonical key. Two facts make the
-structural split leak-free by construction and are checked by tests that
-plant a leak and expect it to be caught:
+A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for
+atoms turns φ into the theorem's goal and every formula of Γ into one of
+its premises (`nd_sandbox/logic/formulas.py`, `covers`). Lines a to k of a
+proof form a closed segment when every subproof one of them closes or ends
+was opened at line a or later; the segment proves the formula of line k
+from the earlier lines, premises and assumptions that line depends on
+(`nd_sandbox/logic/verifier.py`, `derived` from line a). From line 1 this
+is each line from the premises and assumptions it rests on. A proof covers
+a theorem when the sequent of one of its closed segments does: one test
+for a renaming, a substitution instance, a sub-derivation and an unused
+premise. A training stream drops every proof that covers a held-out
+theorem of its experiment and counts the drops.
 
-- a proof of nesting at most 1 contains no sub-derivation of nesting 2;
-- a substitution instance has a proof no longer than the original's
-  (instantiate the original proof), and a sub-derivation has a proof no
-  longer than the segment it comes from, so neither can have L\* above the
-  training bound.
+The lines of a closed segment, with the earlier lines it cites written as
+premises, prove its sequent in no more lines than the proof it comes from
+and nest no deeper, with no other rules; so does any substitution
+instance, line by line, with the covered theorem's other premises added.
+Three consequences follow, checked by tests that plant each kind of cover
+and expect it caught, and by a test that compares every segment's sequent
+with the oracle's labels:
+
+- no proof of nesting at most 1 covers a theorem whose N\* is 2 or more,
+  so nothing in the training set covers the structural ladder;
+- no proof without `NEGE` covers a theorem that `needs_negelim` marks, so
+  nothing in the rule split's training set covers its held-out bucket;
+- a proof of at most `K_TRAIN` lines covers a theorem whose L\* exceeds
+  `K_TRAIN` only when the theorem has premises outside the image of the
+  covering sequent's premises; the length ladder is the one bucket from
+  which the check can drop anything.

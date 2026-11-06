@@ -9,6 +9,7 @@ import pytest
 from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic.formulas import ARITY
 from nd_sandbox.logic.generator import Params, generate
+from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, Result, check, derived, finish, header, step
 
@@ -289,8 +290,9 @@ def test_reference():
 
 
 def test_derived():
-    def d(name: str) -> list[tuple[str, list[str]]]:
-        return [(" ".join(f), [" ".join(p) for p in ps]) for f, ps in derived(proof(CORPUS / name))]
+    def d(name: str, start: int = 1) -> list[tuple[str, list[str]]]:
+        out = derived(proof(CORPUS / name), start)
+        return [(" ".join(f), [" ".join(p) for p in ps]) for f, ps in out]
 
     assert d("pos/ore.txt") == [
         ("O p q", ["O p q"]),
@@ -306,6 +308,18 @@ def test_derived():
     assert d("pos/iffi.txt")[3] == ("q", ["I p q", "p"])
     assert d("pos/contraposition.txt")[-2:] == [("N p", ["I p q", "N q"]), ("I N q N p", ["I p q"])]
     assert d("pos/unused-premise.txt") == [("q", ["q"]), ("p", ["p"])]
+    assert d("pos/impi.txt", 3) == d("pos/impi.txt")[2:]
+    assert d("pos/impi.txt", 5) == [("r", ["I q r", "q"])]
+    assert d("pos/ore.txt", 5) == [("r", ["I p r", "p"])]
+    assert d("pos/ore.txt", 7) == [("q", ["q"]), ("r", ["I q r", "q"])]
+    assert d("pos/iffi.txt", 6) == [("q", ["q"]), ("p", ["I q p", "q"])]
+    assert d("pos/contraposition.txt", 3) == [
+        ("p", ["p"]),
+        ("q", ["I p q", "p"]),
+        ("N p", ["I p q", "N q"]),
+    ]
+    assert d("pos/contraposition.txt", 4) == [("q", ["I p q", "p"])]
+    assert d("pos/impi.txt", 7) == []
 
 
 def test_derived_sound():
@@ -333,3 +347,18 @@ def test_derived_sound():
             assert g == f
             assert valid(g, ps)
             assert set(ps) <= allowed
+        for a in range(2, len(state.lines) + 1):
+            seg = derived(text, a)
+            assert len(seg) <= len([f for f, _ in state.lines[a - 1 :] if f])
+            assert all(valid(g, ps) for g, ps in seg)
+
+
+def test_derived_bound():
+    # a segment proves its sequent in no more lines and no deeper
+    for x in generate(Params(max_nesting=3, max_lines=16, n_distractors=1), 60, 6):
+        for a in range(1, x.lines + 1):
+            for g, ps in derived(x.text, a):
+                lab = search(g, ps)
+                assert lab.known
+                assert lab.lines <= x.lines
+                assert lab.nesting <= x.nesting

@@ -174,23 +174,27 @@ def check(text: str) -> Result:
         s, i = r, e + 1
 
 
-def derived(text: str) -> list[tuple[Formula, tuple[Formula, ...]]]:
-    # an accepted proof only
+def derived(text: str, start: int = 1) -> list[tuple[Formula, tuple[Formula, ...]]]:
+    # an accepted proof only; lines before start are hypotheses
     t = text.split()
     h = header(t)
     assert h is not None
     s, i = h
     deps: list[frozenset[int]] = []
     out: list[tuple[Formula, tuple[Formula, ...]]] = []
+    low = 0
     while t[i:] != ["QED"]:
         e = t.index(".", i)
         p = split(t[i:e], len(s.lines) + 1)
         assert p is not None
         f, rule, refs = p
         k = len(s.lines) + 1
+        if k == start:
+            # a second case starts inside its own subproof
+            low = len(s.stack) + (k > 1 and not s.lines[-1][0])
         d = [deps[r - 1] for r in refs]
         x: frozenset[int]
-        if rule in ("PREM", "ASSUME"):
+        if rule in ("PREM", "ASSUME") or (k < start and f):
             x = frozenset([k])
         elif rule == "CLOSE":
             x = frozenset[int]()
@@ -207,7 +211,9 @@ def derived(text: str) -> list[tuple[Formula, tuple[Formula, ...]]]:
         r = step(s, t[i:e])
         assert not isinstance(r, str)
         s, i = r, e + 1
+        if len(s.stack) < low:
+            break
         deps.append(x)
-        if f:
+        if f and k >= start:
             out.append((f, tuple(s.lines[j - 1][0] for j in sorted(x))))
     return out

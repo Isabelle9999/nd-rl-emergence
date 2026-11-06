@@ -172,3 +172,42 @@ def check(text: str) -> Result:
         if isinstance(r, str):
             return Result(False, k, r)
         s, i = r, e + 1
+
+
+def derived(text: str) -> list[tuple[Formula, tuple[Formula, ...]]]:
+    # an accepted proof only
+    t = text.split()
+    h = header(t)
+    assert h is not None
+    s, i = h
+    deps: list[frozenset[int]] = []
+    out: list[tuple[Formula, tuple[Formula, ...]]] = []
+    while t[i:] != ["QED"]:
+        e = t.index(".", i)
+        p = split(t[i:e], len(s.lines) + 1)
+        assert p is not None
+        f, rule, refs = p
+        k = len(s.lines) + 1
+        d = [deps[r - 1] for r in refs]
+        x: frozenset[int]
+        if rule in ("PREM", "ASSUME"):
+            x = frozenset([k])
+        elif rule == "CLOSE":
+            x = frozenset[int]()
+        elif rule in LOCAL:
+            x = frozenset[int]().union(*d)
+        elif rule == "IMPI":
+            x = deps[-1] - {refs[0]}
+        elif rule in ("NEGI", "NEGE"):
+            x = (d[1] | d[2]) - {refs[0]}
+        elif rule == "ORE":
+            x = d[0] | (deps[refs[2] - 3] - {refs[1]}) | (deps[-1] - {refs[2]})
+        else:
+            x = (deps[refs[1] - 3] - {refs[0]}) | (deps[-1] - {refs[1]})
+        r = step(s, t[i:e])
+        assert not isinstance(r, str)
+        s, i = r, e + 1
+        deps.append(x)
+        if f:
+            out.append((f, tuple(s.lines[j - 1][0] for j in sorted(x))))
+    return out

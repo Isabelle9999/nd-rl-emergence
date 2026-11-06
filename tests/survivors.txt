@@ -1,5 +1,8 @@
 # surviving mutants of nd_sandbox/logic, each with the reason no test catches it
 # the mutation gate fails on any other survivor and on a listed one that is caught
+nd_sandbox.logic.formulas.x_match__mutmut_16 equivalent: equal heads have equal arity, so the parts always pair up and strict never fires
+nd_sandbox.logic.formulas.x_match__mutmut_19 equivalent: equal heads have equal arity, so the parts always pair up and strict never fires
+nd_sandbox.logic.formulas.x_match__mutmut_22 equivalent: equal heads have equal arity, so the parts always pair up and strict never fires
 nd_sandbox.logic.fuzz.x_main__mutmut_10 equivalent: main converts the value with int()
 nd_sandbox.logic.fuzz.x_main__mutmut_11 default value: every documented run and every test passes --n
 nd_sandbox.logic.fuzz.x_main__mutmut_12 help text
@@ -141,6 +144,7 @@ nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_44 search heuristic: with this 
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_50 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_51 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_70 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
+nd_sandbox.logic.verifier.x_derived__mutmut_43 equivalent: a CLOSE line's dependencies are never read: no rule cites a CLOSE line, and the line after one is an ASSUME
 nd_sandbox.logic.verifier.x_header__mutmut_13 equivalent: end() returns at least 2 or -1 here, so j < 0, j <= 0 and j < 1 agree
 nd_sandbox.logic.verifier.x_header__mutmut_14 equivalent: end() returns at least 2 or -1 here, so j < 0, j <= 0 and j < 1 agree
 nd_sandbox.logic.verifier.x_header__mutmut_37 equivalent: end() returns at least 2 or -1 here, so j < 0, j <= 0 and j < 1 agree

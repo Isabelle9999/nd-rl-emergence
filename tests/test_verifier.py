@@ -8,8 +8,9 @@ import pytest
 
 from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic.formulas import ARITY
+from nd_sandbox.logic.generator import Params, generate
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import REFS, Result, check, finish, header, step
+from nd_sandbox.logic.verifier import REFS, Result, check, derived, finish, header, step
 
 CORPUS = Path(__file__).parent / "corpus"
 POS = sorted(CORPUS.glob("pos/*.txt"))
@@ -285,3 +286,50 @@ def test_reference():
             h = header(x.split())
             assert h is not None
             assert valid(h[0].goal, h[0].prems), x
+
+
+def test_derived():
+    def d(name: str) -> list[tuple[str, list[str]]]:
+        return [(" ".join(f), [" ".join(p) for p in ps]) for f, ps in derived(proof(CORPUS / name))]
+
+    assert d("pos/ore.txt") == [
+        ("O p q", ["O p q"]),
+        ("I p r", ["I p r"]),
+        ("I q r", ["I q r"]),
+        ("p", ["p"]),
+        ("r", ["I p r", "p"]),
+        ("q", ["q"]),
+        ("r", ["I q r", "q"]),
+        ("r", ["O p q", "I p r", "I q r"]),
+    ]
+    assert d("pos/iffi.txt")[-1] == ("B p q", ["I p q", "I q p"])
+    assert d("pos/iffi.txt")[3] == ("q", ["I p q", "p"])
+    assert d("pos/contraposition.txt")[-2:] == [("N p", ["I p q", "N q"]), ("I N q N p", ["I p q"])]
+    assert d("pos/unused-premise.txt") == [("q", ["q"]), ("p", ["p"])]
+
+
+def test_derived_sound():
+    texts = [proof(p) for p in POS]
+    texts += [
+        x.text for x in generate(Params(max_nesting=3, max_lines=16, n_distractors=1), 500, 3)
+    ]
+    for text in texts:
+        t = text.split()
+        h = header(t)
+        assert h is not None
+        state, i = h
+        while t[i:] != ["QED"]:
+            e = t.index(".", i)
+            r = step(state, t[i:e])
+            assert not isinstance(r, str)
+            state, i = r, e + 1
+        out = derived(text)
+        assert out[-1][0] == state.goal
+        assert set(out[-1][1]) <= set(state.prems)
+        lines = [(f, stack) for f, stack in state.lines if f]
+        assert len(out) == len(lines)
+        for (g, ps), (f, stack) in zip(out, lines, strict=True):
+            allowed = {*state.prems, *(state.lines[j - 1][0] for j in stack)}
+            assert g == f
+            assert valid(g, ps)
+            assert set(ps) <= allowed

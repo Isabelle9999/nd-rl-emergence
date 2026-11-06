@@ -110,3 +110,46 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             f, n, d = (x.strip(" `") for x in line.strip("|").split("|"))
             text = (tmp_path / f).read_bytes().splitlines(keepends=True)[: int(n)]
             assert hashlib.sha256(b"".join(text)).hexdigest() == d
+
+
+def test_planted(monkeypatch: pytest.MonkeyPatch):
+    proofs = [x for x in generate(Params(), 400, 9) if x.prems and x.lines >= 5][:40]
+    ren: dict[str, str] = dict(zip(ATOMS, ATOMS[1:] + ATOMS[:1], strict=True))
+    missed = extra = 0
+    for x in proofs:
+        g, ps = x.goal, x.prems
+        lines = derived(x.text)
+        segs = [d for a in range(1, x.lines + 1) for d in derived(x.text, a)]
+        inner = next((d for d in lines[len(ps) :] if d != lines[-1]), lines[-1])
+        lemma = next((d for d in reversed(segs) if d not in lines), inner)
+        sub = {a: ("I", a, a) for a in ATOMS[:2]}
+
+        def inst(f: tuple[str, ...], sub: dict[str, tuple[str, ...]] = sub) -> tuple[str, ...]:
+            return tuple(y for t in f for y in sub.get(t, (t,)))
+
+        kinds = {
+            "renaming": (
+                tuple(ren.get(t, t) for t in g),
+                tuple(tuple(ren.get(t, t) for t in q) for q in ps),
+            ),
+            "instance": (inst(g), tuple(inst(q) for q in ps)),
+            "sub-derivation": (inner[0], inner[1]),
+            "unused premise": (g, (*ps, ("N", "N", "s"))),
+            "lemma": (lemma[0], (*lemma[1], ("N", "N", "s"))),
+        }
+        for kind, th in kinds.items():
+            assert Index([th]).covered(x), (kind, x.text)
+        extra += not any(covers(a, b, *kinds["lemma"]) for a, b in lines)
+        other = (("N", *g), ps)
+        naive = any(covers(a, b, *other) for a, b in segs)
+        assert Index([other]).covered(x) == naive
+        missed += not naive
+    assert missed > 20
+    assert extra > 10
+    monkeypatch.setattr(splits, "SHARD", 400)
+    x = next(y for y in generate(Params(), 400, 9 * 1_000_003) if hashed(y.key))
+    drops: Counter[str] = Counter()
+    kept = list(splits.stream(Params(), 9, 50, Index([(x.goal, x.prems)]), set(), drops, 1))
+    assert drops["covers a held-out theorem"] >= 1
+    assert x.key not in {r["key"] for r in kept}
+    assert len(kept) == 50

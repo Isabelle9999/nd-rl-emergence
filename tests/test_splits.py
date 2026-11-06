@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from nd_sandbox.bounds import ATOMS, K_TRAIN
+from nd_sandbox.bounds import ATOMS, BLOCK_SIZE, K_TRAIN
 from nd_sandbox.data import splits
 from nd_sandbox.data.splits import Index, hashed, pat, pats, seq, smd
+from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic.formulas import covers, depth, key
 from nd_sandbox.logic.generator import Params, generate
 from nd_sandbox.logic.search import nesting, search
@@ -81,6 +82,7 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert (lab.nesting >= 2) == name.startswith("n")
             assert (lab.lines > K_TRAIN) == name.endswith("long")
             assert r["split"] in ("rl-train", "rl-test")
+            assert len(encode(r["proof"])) <= BLOCK_SIZE
     for r in rows.get("rule", []):
         assert r["negelim"]
         assert r["nesting"] <= 1

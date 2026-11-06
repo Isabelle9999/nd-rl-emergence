@@ -12,7 +12,8 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Any
 
-from nd_sandbox.bounds import K_TRAIN
+from nd_sandbox.bounds import BLOCK_SIZE, K_TRAIN
+from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic.formulas import Formula, covers, depth, parts, show
 from nd_sandbox.logic.generator import WEIGHTS, Params, Proof, generate, table
 from nd_sandbox.logic.minimal import needs_negelim
@@ -381,6 +382,10 @@ def build(
             "",
         ]
         card += hist("L*", [r["lines"] for r in rs]) + hist("N*", [r["nesting"] for r in rs])
+        toks = [len(encode(r["proof"])) for r in rs if r["proof"]]
+        card += hist("tokens", toks)
+        if max(toks, default=0) > BLOCK_SIZE:
+            raise RuntimeError(f"{name}: an oracle proof longer than {BLOCK_SIZE} tokens")
         if name in ctl:
             cs = ctl[name]
             sums[f"{name}-control"] = write(out / f"{name}-control.jsonl", cs)

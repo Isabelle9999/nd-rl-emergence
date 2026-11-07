@@ -117,3 +117,21 @@ substitution instance, a sub-derivation and an unused premise. The
 held-out theorems are indexed by every pattern their goals and premises
 are instances of, so each segment's sequent looks up only the theorems it
 can cover.
+
+## The exercise set
+
+`data/halbach/exercises.jsonl` holds the propositional exercise
+statements of the textbook whose system `rules.md` implements, as written,
+one per line with its source and item; no solution is kept.
+`nd_sandbox/data/exercises.py` parses each with the textbook's binding (¬
+tightest, then ∧ and ∨, then → and ↔, no unbracketed chain at one level)
+and names its sentence letters by atoms: P, Q, R and S become p, q, r and
+s, and other letters take the free atoms in order of appearance. A
+statement with more letters than `ATOMS` or a formula deeper than
+`MAX_DEPTH` is out of the bounds; it is listed in the card and gets no
+label. Every other statement is valid by truth table and is labelled by
+the oracle; one with L\* `unknown` stays in the card and out of every
+ladder. None is ever removed for being covered: each gets the first line
+of `train.jsonl` whose proof covers it, as the training stream defines
+cover, or none, so whether it is covered follows for every training size,
+and results are reported both ways.

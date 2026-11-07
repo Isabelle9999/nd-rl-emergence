@@ -134,19 +134,26 @@ theorem of its experiment and counts the drops.
 The lines of a closed segment, with the earlier lines it cites written as
 premises, prove its sequent in no more lines than the proof it comes from
 and nest no deeper, with no other rules; so does any substitution
-instance, line by line, with the covered theorem's other premises added.
-Three consequences follow, checked by tests that plant each kind of cover
-and expect it caught, and by a test that compares every segment's sequent
-with the oracle's labels:
+instance, line by line, and each of the covered theorem's other premises
+adds one line. Such a proof bounds the theorem's labels only when the
+labels range over it: N\* counts candidate proofs only, and L\* is the
+length of the shortest proofs the oracle finds. So:
 
-- no proof of nesting at most 1 covers a theorem whose N\* is 2 or more,
-  so nothing in the training set covers the structural ladder;
-- no proof without `NEGE` covers a theorem that `needs_negelim` marks, so
-  nothing in the rule split's training set covers its held-out bucket;
+- a proof of nesting at most 1 covers a theorem whose N\* is 2 or more
+  only through formulas outside the theorem's candidates, the open case
+  of the oracle section;
+- no proof without `NEGE` covers a theorem that `needs_negelim` marks,
+  since that tag is decided over every proof, so nothing in the rule
+  split's training set covers its held-out bucket;
 - a proof of at most `K_TRAIN` lines covers a theorem whose L\* exceeds
   `K_TRAIN` only when the theorem has premises outside the image of the
-  covering sequent's premises; the length ladder is the one bucket from
-  which the check can drop anything.
+  covering sequent's premises, or when the instance uses formulas outside
+  the candidates or is shorter than every proof the oracle finds.
+
+The stream drops every covering proof in each case, so none of them is a
+leak, and the card's drop count shows how often they occur. Tests plant
+each kind of cover and expect it caught, and a test compares every
+segment's sequent with the oracle's labels.
 
 ## The frozen contract
 

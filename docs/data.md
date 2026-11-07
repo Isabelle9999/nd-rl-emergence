@@ -131,7 +131,8 @@ statement with more letters than `ATOMS` or a formula deeper than
 `MAX_DEPTH` is out of the bounds; it is listed in the card and gets no
 label. Every other statement is valid by truth table and is labelled by
 the oracle; one with L\* `unknown` stays in the card and out of every
-ladder. None is ever removed for being covered: each gets the first line
-of `train.jsonl` whose proof covers it, as the training stream defines
-cover, or none, so whether it is covered follows for every training size,
-and results are reported both ways.
+ladder. Some items are the same theorem, so the card counts both the
+exercises and the distinct theorems. None is ever removed for being
+covered: each gets the first line of `train.jsonl` whose proof covers it,
+as the training stream defines cover, or none, so whether it is covered
+follows for every training size, and results are reported both ways.

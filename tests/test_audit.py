@@ -100,6 +100,17 @@ def test_limit():
     assert search(g, ps).lines == 11
     assert exact(g, ps, 11, 100) is None
     assert solve(g, ps, 10, 100)[0] is None
+    # a budget spent exactly still settles
+    g, ps = ("I", "p", "I", "q", "p"), ()
+    assert search(g, ps).lines == 5
+    used = [solve(g, ps, k, 10**6)[2] for k in range(1, 5)]
+    assert exact(g, ps, 5, sum(used)) == 5
+    assert exact(g, ps, 5, sum(used) - used[-1] // 2) is None
+    # a spent budget settles nothing
+    g, ps = ("p",), (("A", "p", "q"),)
+    assert solve(g, ps, 1, 1)[::2] == (False, 1)
+    assert exact(g, ps, 2, 1) == 2
+    assert exact(g, ps, 2, 0) is None
 
 
 def test_audit_and_card(monkeypatch: pytest.MonkeyPatch):
@@ -115,6 +126,8 @@ def test_audit_and_card(monkeypatch: pytest.MonkeyPatch):
     assert res == audit.audit({"n2": rows, "rule": rows[:3]}, n=5, seed=1)
     assert all(r["exact"] == r["lines"] for v in res.values() for r in v)
     assert card(res).splitlines()[2] == "| n2 | 5 | 5 | 0 | 0 | 0 |"
+    rs = [{"lines": 11, "exact": 11}, {"lines": 11, "exact": 9}, {"lines": 13, "exact": None}]
+    assert card({"n3": rs}).splitlines()[2] == "| n3 | 3 | 1 | 1 | 1 | 2 |"
     rows[0]["lines"] += 1
     with pytest.raises(RuntimeError, match="no longer gives"):
         audit.audit({"n2": rows[:1]}, n=1)

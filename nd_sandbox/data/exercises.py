@@ -11,7 +11,7 @@ from typing import Any
 
 from nd_sandbox.bounds import ATOMS, MAX_DEPTH
 from nd_sandbox.data.splits import SHARD, SIZES, Index, Row, Seq, run, seq
-from nd_sandbox.logic.formulas import Formula, covers, depth, show
+from nd_sandbox.logic.formulas import Formula, covers, depth, key, show
 from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import valid
@@ -43,7 +43,7 @@ def parse(text: str) -> tuple[Formula, tuple[Formula, ...], list[str]]:
                     raise ValueError(text)
                 i += 1
                 return f
-            if not re.fullmatch(r"[A-Z]\d*", x):
+            if not re.fullmatch(r"[A-Z]\d*", x) or x in ("N", *OPS.values()):
                 raise ValueError(text)
             if x not in letters:
                 letters.append(x)
@@ -69,7 +69,7 @@ def parse(text: str) -> tuple[Formula, tuple[Formula, ...], list[str]]:
             raise ValueError(text)
         return f
 
-    prems = tuple(one(x) for x in re.split(r",(?![^()]*\))", left) if x.strip())
+    prems = tuple(one(x) for x in left.split(",")) if left.strip() else ()
     return one(right), prems, letters
 
 
@@ -154,9 +154,10 @@ def marks(rs: list[Row], train: Path, procs: int = 1) -> None:
 
 def card(rs: list[Row], sizes: Sequence[int] = SIZES, path: Path = FILE) -> str:
     ls = [r for r in rs if "lines" in r]
+    ks = [key(*seq(r)) for r in ls]
     out = [
         f"`{path.as_posix()}`, SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`: "
-        f"{len(rs)} statements; {len(ls)} within the bounds, "
+        f"{len(rs)} statements; {len(ls)} within the bounds, {len(set(ks))} distinct theorems, "
         f"{sum(r['lines'] is None for r in ls)} of them with L\\* `unknown`.",
         "",
         "| item | source | L* | N* | needs_negelim | first covering line |",
@@ -177,6 +178,12 @@ def card(rs: list[Row], sizes: Sequence[int] = SIZES, path: Path = FILE) -> str:
         "|---" * (len(sizes) + 1) + "|",
         "| exercises covered | "
         + " | ".join(str(sum(0 < (r["covered"] or 0) <= s for r in ls)) for s in sizes)
+        + " |",
+        "| theorems covered | "
+        + " | ".join(
+            str(len({k for k, r in zip(ks, ls, strict=True) if 0 < (r["covered"] or 0) <= s}))
+            for s in sizes
+        )
         + " |",
     ]
     return "\n".join(out) + "\n"

@@ -20,8 +20,7 @@ N = 30
 SEED = 0
 BUCKETS = ("n2", "n3", "n2-long", "n3-long", "long", "rule")
 
-# lines 1..m are the premises; a free line has one rule, a formula unless it is a close,
-# and one reference per slot of its rule
+# premises, then free lines
 PROGRAM = """
 free(L) :- L = m+1..k.
 rule(assume;close;reit;andi;ande;ori;impe;iffe;impi;negi;nege;ore;iffi).
@@ -171,14 +170,16 @@ def exact(goal: Formula, prems: Sequence[Formula], top: int, limit: int = LIMIT)
     # the fewest lines below top, or top; None when the limit runs out first
     left = limit
     for k in range(max(len(prems), 1), top):
+        if left <= 0:
+            return None
         found, proof, used = solve(goal, prems, k, left)
+        if found is None:
+            return None
         if found:
             if not check(proof).ok:
                 raise RuntimeError(f"the solver's proof is rejected: {proof}")
             return k
         left -= used
-        if found is None or left <= 0:
-            return None
     return top
 
 
@@ -203,7 +204,7 @@ def audit(
 
 def card(res: dict[str, list[dict[str, Any]]]) -> str:
     lines = [
-        "| bucket | audited | L* exact | shorter proof | unsettled | largest gap |",
+        "| bucket | audited | none shorter | shorter proof | unsettled | largest gap |",
         "|---|---|---|---|---|---|",
     ]
     for name, rs in res.items():

@@ -9,7 +9,7 @@ import pytest
 from nd_sandbox.data import exercises
 from nd_sandbox.data.exercises import OR, card, label, marks, parse, rows
 from nd_sandbox.data.splits import seq
-from nd_sandbox.logic.formulas import covers
+from nd_sandbox.logic.formulas import covers, key
 from nd_sandbox.logic.generator import Params, generate
 from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import valid
@@ -28,7 +28,15 @@ def test_parse():
         pre("O O P Q O R S"),
         pre("N A P Q"),
     )
-    for bad in (f"P ∧ Q {OR} R ⊢ P", "P → Q → R ⊢ P", "(P ⊢ P", "P ⊢ P)", "p ⊢ P"):
+    for bad in (
+        f"P ∧ Q {OR} R ⊢ P",
+        "P → Q → R ⊢ P",
+        "(P ⊢ P",
+        "P ⊢ P)",
+        "p ⊢ P",
+        "A ⊢ A",
+        "P, , Q ⊢ P",
+    ):
         with pytest.raises(ValueError, match="⊢"):
             parse(bad)
 
@@ -64,7 +72,9 @@ def test_label():
 
 
 def test_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    rs = [label(r) for r in rows() if r["item"] in ("4.6.bonus.2", "4.1.5", "4.2.2")] + [
+    # 4.6.1 is 4.6.bonus.2 again
+    by = {r["item"]: r for r in rows()}
+    rs = [label(by[i]) for i in ("4.6.bonus.2", "4.6.1", "4.1.5", "4.2.2")] + [
         next(r for r in rows() if "bounds" in r)
     ]
     lines = [x.text for x in generate(Params(), 30, 7)]
@@ -95,8 +105,17 @@ def test_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     text = card(rs, sizes=(5, 30))
     digest = hashlib.sha256(exercises.FILE.read_bytes()).hexdigest()
     assert text.startswith(
-        f"`data/halbach/exercises.jsonl`, SHA-256 `{digest}`: 4 statements; 3 within"
+        f"`data/halbach/exercises.jsonl`, SHA-256 `{digest}`: 5 statements; 4 within the"
+        " bounds, 3 distinct theorems"
     )
     assert f"| {rs[-1]['item']} | pack | out of bounds: {rs[-1]['bounds']} | | | |" in text
     want = [sum(0 < (r["covered"] or 0) <= s for r in rs[:-1]) for s in (5, 30)]
-    assert text.splitlines()[-1] == f"| exercises covered | {want[0]} | {want[1]} |"
+    assert text.splitlines()[-2] == f"| exercises covered | {want[0]} | {want[1]} |"
+    assert rs[0]["covered"] == rs[1]["covered"]
+    ks = [key(*seq(r)) for r in rs[:-1]]
+    got = [
+        len({k for k, r in zip(ks, rs, strict=False) if 0 < (r["covered"] or 0) <= s})
+        for s in (5, 30)
+    ]
+    assert got[1] == want[1] - 1
+    assert text.splitlines()[-1] == f"| theorems covered | {got[0]} | {got[1]} |"

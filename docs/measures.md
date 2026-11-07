@@ -73,19 +73,24 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
-An audit measures that gap (`nd_sandbox/eval/audit.py`). It writes the
-rules of `format.md` as an answer set program whose formulas are the
-candidates, and asks `clingo` for a proof of exactly k lines, for k from
-the number of premises up to L\* − 1: the first k with a proof is the
-fewest lines of any candidate proof, and when none has one, L\* is exact.
-Each sequent gets `LIMIT` solver conflicts in all, a count rather than a
-time, so every machine settles the same sequents; one the solver does not
-settle within them is counted as unsettled. Every proof the solver returns
-passes `check`, and on the corpus and a generated sample every proof the
-oracle returns is a model of the program (`tests/test_audit.py`). The
-audit draws `N` sequents per held-out bucket with a seed; the card in
-`data.md` gives, per bucket, how many have L\* exact, how many have a
-shorter proof, the largest gap, and how many are unsettled.
+An audit measures that gap over candidate proofs
+(`nd_sandbox/eval/audit.py`). It writes the rules of `format.md` as an
+answer set program whose formulas are the candidates, and asks `clingo`
+for a proof of exactly k lines, for k from the number of premises up to
+L\* − 1: the first k with a proof is the fewest lines of any candidate
+proof, and when none has one, no candidate proof is shorter than L\*; a
+proof through formulas outside the candidates is not searched, so the
+audit does not show L\* to be the true minimum. Each sequent gets `LIMIT`
+solver conflicts in all, a count rather than a time, so every machine
+settles the same sequents; one the solver does not settle within them is
+counted as unsettled. Every proof the solver returns passes `check`; on
+four small sequents every model of the program is a proof `check`
+accepts; and on the corpus and a generated sample, the first three proofs
+the oracle returns for each sequent are models of the program
+(`tests/test_audit.py`). The audit draws `N` sequents per held-out bucket
+with a seed; the card in `data.md` gives, per bucket, how many have no
+shorter candidate proof, how many have a shorter one, how many are
+unsettled, and the largest gap.
 
 These checks hold the oracle to the full system. Every proof it returns is
 accepted by `check`. On the corpus and the valid sequents of the shared
@@ -158,15 +163,23 @@ segment's sequent with the oracle's labels.
 ## The frozen contract
 
 `nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,
-fixed before any model is trained: the rule-of-three reach bound and its
-confidence (`RULE_OF_THREE`, `CONFIDENCE`), the samples from the
-supervised model per checker call of RL (`SAMPLES_PER_CALL`), the
-probability that counts a theorem as solved (`SOLVED`), the rungs per round
-and the rounds compounding must reach (`RUNGS_PER_ROUND`, `ROUNDS`), the
-saturation level (`SATURATION`), the seeds every condition runs
-(`SEEDS`), the smallest RL-test bucket and the control tolerance
-(`RL_TEST_MIN`, `SMD_MAX`), and the pre-registered discovery order
-(`ORDER`). A test pins the file's SHA-256, so a change to it fails the
-check until the test is changed with it; another ties the rule of three to
-its confidence, and another the splits' bucket minimum and tolerance to the
-contract.
+fixed before any model is trained. For a theorem and a model, P is the
+probability that one proof sampled from the model is accepted by `check`;
+B is the number of checker calls RL spends; N is the number of proofs
+sampled from the supervised model per theorem.
+
+- Reach: N ≥ `SAMPLES_PER_CALL` × B samples with no accepted proof bound P
+  below `RULE_OF_THREE` / N at confidence `CONFIDENCE`.
+- Solved: P after RL is at least `SOLVED`.
+- Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
+  `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
+- Runs: every condition runs `SEEDS` seeds, and results are the fraction
+  of seeds.
+- Held-out buckets: at least `RL_TEST_MIN` RL-test theorems, and controls
+  within `SMD_MAX` on every size statistic.
+- `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
+  and `NEGE`, `ORE` and `IFFI`, nested subproofs.
+
+A test pins the file's SHA-256, so a change to it fails the check until the
+test is changed with it; another ties the rule of three to its confidence,
+and another the splits' bucket minimum and tolerance to the contract.

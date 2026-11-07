@@ -147,3 +147,19 @@ with the oracle's labels:
   `K_TRAIN` only when the theorem has premises outside the image of the
   covering sequent's premises; the length ladder is the one bucket from
   which the check can drop anything.
+
+## The frozen contract
+
+`nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,
+fixed before any model is trained: the rule-of-three reach bound and its
+confidence (`RULE_OF_THREE`, `CONFIDENCE`), the samples from the
+supervised model per checker call of RL (`SAMPLES_PER_CALL`), the
+probability that counts a theorem as solved (`SOLVED`), the rungs per round
+and the rounds compounding must reach (`RUNGS_PER_ROUND`, `ROUNDS`), the
+saturation level (`SATURATION`), the seeds every condition runs
+(`SEEDS`), the smallest RL-test bucket and the control tolerance
+(`RL_TEST_MIN`, `SMD_MAX`), and the pre-registered discovery order
+(`ORDER`). A test pins the file's SHA-256, so a change to it fails the
+check until the test is changed with it; another ties the rule of three to
+its confidence, and another the splits' bucket minimum and tolerance to the
+contract.

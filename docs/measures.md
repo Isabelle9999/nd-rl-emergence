@@ -73,6 +73,20 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
+An audit measures that gap (`nd_sandbox/eval/audit.py`). It writes the
+rules of `format.md` as an answer set program whose formulas are the
+candidates, and asks `clingo` for a proof of exactly k lines, for k from
+the number of premises up to L\* − 1: the first k with a proof is the
+fewest lines of any candidate proof, and when none has one, L\* is exact.
+Each sequent gets `LIMIT` solver conflicts in all, a count rather than a
+time, so every machine settles the same sequents; one the solver does not
+settle within them is counted as unsettled. Every proof the solver returns
+passes `check`, and on the corpus and a generated sample every proof the
+oracle returns is a model of the program (`tests/test_audit.py`). The
+audit draws `N` sequents per held-out bucket with a seed; the card in
+`data.md` gives, per bucket, how many have L\* exact, how many have a
+shorter proof, the largest gap, and how many are unsettled.
+
 These checks hold the oracle to the full system. Every proof it returns is
 accepted by `check`. On the corpus and the valid sequents of the shared
 sample, N\* is checked from both sides (`test_witness`,

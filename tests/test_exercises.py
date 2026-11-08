@@ -106,7 +106,7 @@ def test_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     digest = hashlib.sha256(exercises.FILE.read_bytes()).hexdigest()
     assert text.startswith(
         f"`data/halbach/exercises.jsonl`, SHA-256 `{digest}`: 5 statements; 4 within the"
-        " bounds, 3 distinct theorems"
+        f" bounds, 3 distinct theorems; {sum(r['lines'] is None for r in rs[:-1])} exercises"
     )
     assert f"| {rs[-1]['item']} | pack | out of bounds: {rs[-1]['bounds']} | | | |" in text
     want = [sum(0 < (r["covered"] or 0) <= s for r in rs[:-1]) for s in (5, 30)]

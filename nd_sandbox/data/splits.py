@@ -163,7 +163,7 @@ def label(x: Proof, rule: bool) -> Row | None:
     lab = search(x.goal, x.prems)
     neg = needs_negelim(x.goal, x.prems) if rule else False
     n, ln = lab.nesting, lab.lines
-    if not lab.known:
+    if not lab.known or n < 0:
         name = "unknown"
     elif rule:
         name = "rule" if neg and n <= 1 and ln <= K_TRAIN else ""
@@ -268,23 +268,23 @@ def init(avoid: Index, skip: set[str]) -> None:
     AVOID, SKIP = avoid, skip
 
 
-def train_shard(job: tuple[Params, int, int]) -> tuple[list[Row], Counter[str]]:
+def train_shard(job: tuple[Params, int, int]) -> list[Row | str]:
+    # rows, and drop reasons in order
     p, seed, k = job
     assert AVOID is not None
-    out: list[Row] = []
-    drops: Counter[str] = Counter()
+    out: list[Row | str] = []
     for x in generate(p, SHARD, seed * 1_000_003 + k):
         if not 0 <= nesting(x.goal, x.prems) <= x.nesting:
             raise RuntimeError(f"a proof nests less than its sequent's N*: {x.text}")
         if not hashed(x.key):
-            drops["validation key"] += 1
+            out.append("validation key")
         elif x.key in SKIP:
-            drops["control key"] += 1
+            out.append("control key")
         elif AVOID.covered(x):
-            drops["covers a held-out theorem"] += 1
+            out.append("covers a held-out theorem")
         else:
             out.append(row(x, text=x.text))
-    return out, drops
+    return out
 
 
 def stream(
@@ -298,13 +298,15 @@ def stream(
         pool = Pool(procs, init, (avoid, skip))
         shards = pool.imap(train_shard, ((p, seed, k) for k in count()))
     try:
-        for rows, d in shards:
-            drops.update(d)
-            for r in rows:
+        for xs in shards:
+            for x in xs:
                 if n == 0:
                     return
-                n -= 1
-                yield r
+                if isinstance(x, str):
+                    drops[x] += 1
+                else:
+                    n -= 1
+                    yield x
     finally:
         if pool:
             pool.terminate()
@@ -328,7 +330,8 @@ def write(path: Path, rows: Iterable[Row], marks: Sequence[int] = ()) -> dict[st
 
 def hist(name: str, xs: Sequence[Any]) -> list[str]:
     c = Counter(xs)
-    return table(name, "count", {str(k): c[k] for k in sorted(c, key=str)})
+    ks = sorted(c, key=lambda k: (k is None, k or 0))
+    return table(name, "count", {"unknown" if k is None else str(k): c[k] for k in ks}) if c else []
 
 
 def build(
@@ -356,12 +359,18 @@ def build(
     main = Index([seq(r) for k, rs in held.items() if k not in ("rule", "unknown") for r in rs])
     rule = Index([seq(r) for r in held.get("rule", [])])
     sums: dict[str, dict[str, str]] = {}
-    vals = (
-        row(x, text=x.text)
-        for x in (y for k in count() for y in generate(TRAIN, SHARD, (seed + 4) * 1_000_003 + k))
-        if hashed(x.key) == 0
-    )
-    sums["val"] = write(out / "val.jsonl", (r for _, r in zip(range(val), vals, strict=False)))
+    vdrops: Counter[str] = Counter({"covers a held-out theorem": 0})
+
+    def vals() -> Iterator[Row]:
+        for k in count():
+            for x in generate(TRAIN, SHARD, (seed + 4) * 1_000_003 + k):
+                if hashed(x.key) == 0:
+                    if main.covered(x):
+                        vdrops["covers a held-out theorem"] += 1
+                    else:
+                        yield row(x, text=x.text)
+
+    sums["val"] = write(out / "val.jsonl", (r for _, r in zip(range(val), vals(), strict=False)))
     drops: Counter[str] = Counter()
     rdrops: Counter[str] = Counter()
     keys = {c["key"] for cs in ctl.values() for c in cs}
@@ -406,6 +415,7 @@ def build(
     card += [
         "### drops",
         "",
+        *table("validation", "proofs", dict(vdrops)),
         *table("training", "proofs", dict(drops)),
         *table("rule training", "proofs", dict(rdrops)),
     ]

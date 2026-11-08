@@ -1,4 +1,5 @@
-"""the leak retrieval misses no cover, the hash split is stable, a small build keeps its promises"""
+"""the leak retrieval misses no cover, the hash split is stable, a small build keeps its promises;
+the build stops where it says it does"""
 
 import hashlib
 import json
@@ -10,11 +11,23 @@ import pytest
 
 from nd_sandbox.bounds import ATOMS, BLOCK_SIZE, K_TRAIN
 from nd_sandbox.data import splits
-from nd_sandbox.data.splits import Index, hashed, pat, pats, seq, smd
+from nd_sandbox.data.splits import (
+    TRAIN,
+    Index,
+    hashed,
+    init,
+    label,
+    pat,
+    pats,
+    seq,
+    smd,
+    stream,
+    train_shard,
+)
 from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic.formulas import covers, depth, key
 from nd_sandbox.logic.generator import Params, generate
-from nd_sandbox.logic.search import nesting, search
+from nd_sandbox.logic.search import Labels, nesting, search
 from nd_sandbox.logic.verifier import derived
 
 
@@ -49,7 +62,7 @@ def test_hashed():
     keys = [f"k{i}" for i in range(20000)]
     c = Counter(hashed(k) == 0 for k in keys)
     assert 100 < c[True] < 300
-    assert [hashed(k) for k in keys[:50]] == [hashed(k) for k in keys[:50]]
+    assert [hashed(k) for k in keys[:4]] == [76, 66, 38, 64]
     assert all(0 <= hashed(k) < 100 for k in keys)
 
 
@@ -90,6 +103,11 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert all("NEGE" not in x["text"] for x in rows["rule-train"])
     seqs = [seq(r) for rs in held.values() for r in rs]
     ctl = {c["key"] for k, v in rows.items() if k.endswith("-control") for c in v}
+    for r in rows["val"]:
+        assert hashed(r["key"]) == 0
+        n = r["text"].split().count(".")
+        segs = [d for a in range(1, n + 1) for d in derived(r["text"], a)]
+        assert not any(covers(a, b, *h) for a, b in segs for h in seqs)
     for r in rows["train"]:
         g, ps = seq(r)
         assert r["key"] == key(g, ps)
@@ -153,3 +171,92 @@ def test_planted(monkeypatch: pytest.MonkeyPatch):
     assert drops["covers a held-out theorem"] >= 1
     assert x.key not in {r["key"] for r in kept}
     assert len(kept) == 50
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "error"),
+    [("rl_min", 10**6, "RL-test theorems"), ("BLOCK_SIZE", 1, "tokens"), ("TOL", -1, "controls")],
+)
+def test_build_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: int, error: str
+):
+    monkeypatch.setattr(splits, "SHARD", 300)
+    kw = {"rl_min": 0}
+    if name == "rl_min":
+        kw["rl_min"] = value
+    else:
+        monkeypatch.setattr(splits, name, value)
+    with pytest.raises(RuntimeError, match=error):
+        splits.build(
+            tmp_path, samples=1500, sizes=(100,), rule_size=10, val=10, ctrl=900, procs=1, **kw
+        )
+
+
+def test_nests_less(monkeypatch: pytest.MonkeyPatch):
+    init(Index([]), set())
+    monkeypatch.setattr(splits, "nesting", lambda *a: 9)
+    with pytest.raises(RuntimeError, match="nests less"):
+        train_shard((TRAIN, 0, 0))
+
+
+def test_drops_stop_at_the_last_line(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(splits, "SHARD", 50)
+    xs = [x for k in range(9) for x in generate(TRAIN, 50, 3 * 1_000_003 + k)]
+    skip = {x.key for x in xs[::3]}
+    drops: Counter[str] = Counter()
+    rows = list(stream(TRAIN, 3, 120, Index([]), skip, drops, 1))
+    want: Counter[str] = Counter()
+    n = 0
+    for x in xs:
+        if n == 120:
+            break
+        if not hashed(x.key):
+            want["validation key"] += 1
+        elif x.key in skip:
+            want["control key"] += 1
+        else:
+            n += 1
+    assert len(rows) == 120
+    assert drops == want
+
+
+def test_label_routes(monkeypatch: pytest.MonkeyPatch):
+    x = next(iter(generate(Params(), 1, 0)))
+    for n, lines, rule, want in [
+        (-1, 5, False, "unknown"),
+        (-1, 5, True, "unknown"),
+        (4, 5, False, "n4"),
+        (4, K_TRAIN + 1, False, "n4-long"),
+    ]:
+        monkeypatch.setattr(
+            splits, "search", lambda *a, n=n, lines=lines: Labels(True, lines, n, ("x",))
+        )
+        monkeypatch.setattr(splits, "needs_negelim", lambda *a: True)
+        r = label(x, rule)
+        assert r is not None
+        assert r["bucket"] == want
+
+
+def test_hist():
+    assert splits.hist("L*", [10, 4, None, 4]) == [
+        "| L* | 4 | 10 | unknown |",
+        "|---|---|---|---|",
+        "| count | 2 | 1 | 1 |",
+        "",
+    ]
+    assert splits.hist("tokens", []) == []
+
+
+def test_validation_drops_covers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def odd(key: str) -> bool:
+        return hashlib.sha256(key.encode()).digest()[0] % 2 == 1
+
+    monkeypatch.setattr(splits, "SHARD", 300)
+    monkeypatch.setattr(Index, "covered", lambda self, x: odd(x.key))
+    card = splits.build(
+        tmp_path, samples=600, sizes=(50,), rule_size=10, val=30, ctrl=300, procs=1, rl_min=0
+    )
+    val = [json.loads(x) for x in (tmp_path / "val.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(val) == 30
+    assert not any(odd(r["key"]) for r in val)
+    assert "| validation | covers a held-out theorem |" in card

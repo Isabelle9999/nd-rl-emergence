@@ -1,4 +1,5 @@
-"""the fixed vocabulary of the token format: one id per token, round trip exact"""
+"""the fixed vocabulary of the token format: one id per token, round trip exact;
+line numbers only up to LINES"""
 
 from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic.verifier import REFS

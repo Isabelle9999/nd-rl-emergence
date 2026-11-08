@@ -25,7 +25,8 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
 
 When the oracle finds no proof, within its line bound or its budget, L\* is
 `unknown`, the sequent is excluded from every ladder, and the count of
-such sequents is reported with the dataset.
+such sequents is reported with the dataset; so is a sequent whose N\* is
+−1, past `NEST_CAP`.
 
 ## The oracle
 
@@ -90,7 +91,9 @@ the oracle returns for each sequent are models of the program
 (`tests/test_audit.py`). The audit draws `N` sequents per held-out bucket
 with a seed; the card in `data.md` gives, per bucket, how many have no
 shorter candidate proof, how many have a shorter one, how many are
-unsettled, and the largest gap.
+unsettled, and the largest gap. In a bucket beyond `K_TRAIN` a shorter
+candidate proof can fall within it, so membership there rests on the
+oracle's bound wherever the audit does not settle it.
 
 These checks hold the oracle to the full system. Every proof it returns is
 accepted by `check`. On the corpus and the valid sequents of the shared
@@ -175,8 +178,9 @@ sampled from the supervised model per theorem.
   `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction
   of seeds.
-- Held-out buckets: at least `RL_TEST_MIN` RL-test theorems, and controls
-  within `SMD_MAX` on every size statistic.
+- RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
+  theorems, and controls within `SMD_MAX` on every size statistic. The
+  buckets beyond `K_TRAIN` are not rungs and have no minimum.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs.
 

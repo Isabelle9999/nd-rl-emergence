@@ -157,8 +157,8 @@ def card(rs: list[Row], sizes: Sequence[int] = SIZES, path: Path = FILE) -> str:
     ks = [key(*seq(r)) for r in ls]
     out = [
         f"`{path.as_posix()}`, SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`: "
-        f"{len(rs)} statements; {len(ls)} within the bounds, {len(set(ks))} distinct theorems, "
-        f"{sum(r['lines'] is None for r in ls)} of them with L\\* `unknown`.",
+        f"{len(rs)} statements; {len(ls)} within the bounds, {len(set(ks))} distinct theorems; "
+        f"{sum(r['lines'] is None for r in ls)} exercises with L\\* `unknown`.",
         "",
         "| item | source | L* | N* | needs_negelim | first covering line |",
         "|---|---|---|---|---|---|",

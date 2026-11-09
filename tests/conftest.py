@@ -1,10 +1,23 @@
-"""seeded random formulas within the frozen bounds, shared by the property tests"""
+"""seeded random formulas within the frozen bounds, shared by the property tests;
+a memory cap on mutant runs"""
 
+import os
 import random
+import sys
 
 import pytest
 
 from nd_sandbox.bounds import ATOMS, MAX_DEPTH
+
+CAP = 2 << 30
+
+
+def pytest_configure() -> None:
+    # runaway mutants
+    if sys.platform != "win32" and "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", ""):
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (CAP, CAP))
 
 
 def rand(rng: random.Random, depth: int) -> tuple[str, ...]:

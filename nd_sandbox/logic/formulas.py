@@ -1,4 +1,4 @@
-"""formulas as tuples of prefix tokens: parser, printer, immediate parts, depth, canonical keys"""
+"""formulas as tuples of prefix tokens: parser, printer, parts, depth, keys, subsumption"""
 
 from collections.abc import Sequence
 from itertools import permutations
@@ -58,3 +58,35 @@ def key(goal: Formula, prems: Sequence[Formula]) -> str:
         ps = sorted(show(tuple(m.get(t, t) for t in p)) for p in prems)
         out.append(" ".join(["GOAL", g, "PREMS", *(f"{p} ;" for p in ps), "START"]))
     return min(out)
+
+
+def match(p: Formula, f: Formula, s: dict[str, Formula]) -> dict[str, Formula] | None:
+    # atoms of p as variables
+    if len(p) == 1:
+        if s.get(p[0], f) != f:
+            return None
+        return {**s, p[0]: f}
+    if p[0] != f[0]:
+        return None
+    t: dict[str, Formula] | None = s
+    for a, b in zip(parts(p), parts(f), strict=True):
+        if t is None:
+            return None
+        t = match(a, b, t)
+    return t
+
+
+def covers(
+    goal: Formula, prems: Sequence[Formula], tgoal: Formula, tprems: Sequence[Formula]
+) -> bool:
+    def go(i: int, s: dict[str, Formula]) -> bool:
+        if i == len(prems):
+            return True
+        for q in dict.fromkeys(tprems):
+            t = match(prems[i], q, s)
+            if t is not None and go(i + 1, t):
+                return True
+        return False
+
+    s = match(goal, tgoal, {})
+    return s is not None and go(0, s)

@@ -81,3 +81,361 @@ Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
 | rule | PREM | ASSUME | REIT | ANDI | ANDE | ORI | IMPE | IFFE | IMPI | NEGI | NEGE | ORE | IFFI | CLOSE |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | lines | 2475 | 1095 | 285 | 198 | 446 | 311 | 262 | 101 | 377 | 145 | 137 | 97 | 121 | 218 |
+
+## Splits
+
+`nd_sandbox/data/splits.py` builds every dataset from seeds, in this order.
+
+1. Held-out buckets. Proofs generated with `LADDER`, the training
+   parameters with `max_nesting=3` and `max_lines=16` and nothing else
+   changed, are labelled by `search`: `n2` and `n3` hold the theorems with
+   N\* of 2 and 3 and L\* within `K_TRAIN`, `n2-long` and `n3-long` those
+   beyond it, `long` those with N\* at most 1 and L\* beyond `K_TRAIN`; a
+   theorem with N\* of 4 would get `n4` or `n4-long`. Proofs generated with
+   `TRAIN` that use `NEGE` give `rule`: the theorems `needs_negelim` marks,
+   with N\* at most 1 and L\* within `K_TRAIN`. A theorem the oracle does
+   not label, or whose N\* passes `NEST_CAP`, goes to `unknown`, outside
+   every ladder. Each bucket is split into RL-train and RL-test by a seeded
+   hash of the key. L\* is the oracle's upper bound, so a theorem in a
+   bucket beyond `K_TRAIN` can have a proof within it. The L\* audit card
+   counts, in a sample of each bucket, the theorems with any shorter
+   candidate proof; no theorem moves bucket.
+2. Controls. Every theorem of `n2`, `n3` and `rule` gets at most one
+   control: a theorem from the training distribution (`RULE` for `rule`)
+   with the same L\*, premises, distinct atoms, goal depth, premise depth
+   and length in tokens, whose key no training stream holds. Training
+   proofs are not cover-checked against controls, so one can cover a
+   control; the comparison is with theorems of the training distribution,
+   not with theorems training never covers. A theorem without one is counted
+   in the card; the card gives the standardized mean difference of every
+   size statistic and connective share between the theorems and their
+   controls, and the build stops when a size statistic reaches `TOL`.
+3. Validation. A key whose hash falls in one of a hundred classes belongs
+   to validation; training never holds it. Validation drops a proof that
+   covers a held-out theorem of the main experiment, and counts it.
+4. Training. `train.jsonl` is one stream from `TRAIN`, and the scaling sizes
+   are its prefixes; `rule-train.jsonl` is one stream from `RULE`, without
+   `NEGE`. A stream drops a proof that covers a held-out theorem of its
+   experiment, holds a validation or control key, and stops the build when
+   a proof nests less than its sequent's N\*. The drop counts stop at a
+   stream's last written line; a scaling prefix has no count of its own.
+
+A proof covers a theorem when the sequent of one of its closed segments
+does, as `docs/measures.md` defines both; this catches a renaming, a
+substitution instance, a sub-derivation and an unused premise. The
+held-out theorems are indexed by every pattern their goals and premises
+are instances of, so each segment's sequent looks up only the theorems it
+can cover.
+
+## The exercise set
+
+`data/halbach/exercises.jsonl` holds the propositional exercise
+statements of the textbook whose system `rules.md` implements, as written,
+one per line with its source and item; no solution is kept.
+`nd_sandbox/data/exercises.py` parses each with the textbook's binding (¬
+tightest, then ∧ and ∨, then → and ↔, no unbracketed chain at one level)
+and names its sentence letters by atoms: P, Q, R and S become p, q, r and
+s, and other letters take the free atoms in order of appearance. A
+statement with more letters than `ATOMS` or a formula deeper than
+`MAX_DEPTH` is out of the bounds; it is listed in the card and gets no
+label. Every other statement is valid by truth table and is labelled by
+the oracle; one with L\* `unknown` stays in the card and out of every
+ladder. Some items are the same theorem, so the card counts both the
+exercises and the distinct theorems. None is ever removed for being
+covered: each gets the first line of `train.jsonl` whose proof covers it,
+as the training stream defines cover, or none, so whether it is covered
+follows for every training size, and results are reported both ways.
+
+## The build
+
+Three commands build every set and print the cards of this section:
+`python -m nd_sandbox.data.splits --out data` writes the files in `data/`
+and prints the splits card (each bucket, its controls, the drops, and the
+SHA-256 of every file and every scaling prefix);
+`python -m nd_sandbox.data.exercises --train data/train.jsonl` labels the
+exercise set and marks each statement's first covering line in the built
+training stream; and `python -m nd_sandbox.eval.audit --data data` runs the
+L\* audit on the built buckets. The cards do not depend on the number of
+processes, so a rebuild on any machine prints them unchanged.
+
+### long
+
+7694 theorems, 3830 in RL-test.
+
+| L* | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|
+| count | 4004 | 2113 | 1091 | 486 |
+
+| N* | 1 |
+|---|---|
+| count | 7694 |
+
+| tokens | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 140 | 141 | 142 | 143 | 144 | 145 | 146 | 147 | 149 | 150 | 155 | 157 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 4 | 2 | 1 | 2 | 47 | 28 | 6 | 14 | 38 | 36 | 110 | 88 | 181 | 129 | 217 | 184 | 304 | 212 | 241 | 229 | 253 | 300 | 336 | 263 | 243 | 294 | 246 | 300 | 216 | 233 | 237 | 263 | 176 | 221 | 202 | 182 | 139 | 142 | 145 | 157 | 127 | 109 | 120 | 89 | 80 | 82 | 59 | 48 | 41 | 42 | 41 | 35 | 37 | 24 | 23 | 15 | 21 | 19 | 12 | 8 | 3 | 8 | 5 | 4 | 5 | 1 | 1 | 5 | 2 | 1 | 2 | 2 | 1 | 1 |
+
+### n2
+
+22183 theorems, 11162 in RL-test.
+
+| L* | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|
+| count | 2 | 555 | 2324 | 3607 | 3971 | 3929 | 3415 | 2638 | 1742 |
+
+| N* | 2 |
+|---|---|
+| count | 22183 |
+
+| tokens | 36 | 38 | 39 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 123 | 124 | 125 | 126 | 127 | 129 | 130 | 131 | 138 | 142 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 2 | 2 | 1 | 5 | 2 | 12 | 8 | 40 | 24 | 81 | 60 | 94 | 89 | 199 | 131 | 224 | 188 | 233 | 269 | 370 | 369 | 448 | 421 | 404 | 517 | 623 | 549 | 576 | 645 | 608 | 604 | 543 | 668 | 604 | 599 | 592 | 557 | 663 | 563 | 614 | 554 | 506 | 528 | 576 | 533 | 510 | 506 | 429 | 403 | 441 | 384 | 375 | 322 | 333 | 254 | 282 | 230 | 200 | 198 | 188 | 135 | 137 | 140 | 106 | 107 | 94 | 64 | 67 | 50 | 58 | 39 | 34 | 39 | 30 | 21 | 18 | 18 | 14 | 14 | 9 | 7 | 6 | 5 | 4 | 2 | 3 | 2 | 1 | 1 | 2 | 1 | 1 | 1 |
+
+11675 matched controls; 10508 theorems without one.
+
+| statistic | L* | premises | atoms | goal depth | premise depth | tokens | N | A | O | I | B |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SMD | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.838 | 0.986 | 0.532 | 0.819 | 0.338 |
+
+### n2-long
+
+1910 theorems, 946 in RL-test.
+
+| L* | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|
+| count | 978 | 489 | 306 | 137 |
+
+| N* | 2 |
+|---|---|
+| count | 1910 |
+
+| tokens | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 141 | 142 | 143 | 147 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 2 | 1 | 4 | 3 | 13 | 9 | 19 | 21 | 39 | 29 | 41 | 42 | 78 | 43 | 58 | 53 | 76 | 69 | 71 | 60 | 79 | 54 | 71 | 60 | 72 | 65 | 46 | 58 | 55 | 50 | 61 | 48 | 50 | 42 | 34 | 38 | 34 | 33 | 26 | 24 | 25 | 22 | 14 | 19 | 17 | 11 | 11 | 6 | 7 | 7 | 5 | 5 | 3 | 2 | 5 | 5 | 6 | 2 | 2 | 2 | 3 |
+
+### n3
+
+618 theorems, 296 in RL-test.
+
+| L* | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|
+| count | 11 | 69 | 103 | 127 | 120 | 105 | 83 |
+
+| N* | 3 |
+|---|---|
+| count | 618 |
+
+| tokens | 48 | 49 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 110 | 111 | 112 | 115 | 119 | 120 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 1 | 1 | 1 | 1 | 2 | 2 | 1 | 2 | 3 | 6 | 6 | 11 | 12 | 2 | 16 | 24 | 10 | 11 | 12 | 22 | 12 | 13 | 19 | 21 | 14 | 12 | 23 | 20 | 19 | 16 | 19 | 17 | 15 | 21 | 21 | 21 | 11 | 19 | 22 | 10 | 9 | 9 | 9 | 11 | 12 | 10 | 12 | 7 | 5 | 7 | 6 | 7 | 6 | 2 | 3 | 2 | 1 | 1 | 1 | 2 | 1 | 1 | 1 | 1 | 1 |
+
+60 matched controls; 558 theorems without one.
+
+| statistic | L* | premises | atoms | goal depth | premise depth | tokens | N | A | O | I | B |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SMD | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 2.139 | 1.941 | 1.320 | 1.504 | 0.742 |
+
+### n3-long
+
+93 theorems, 43 in RL-test.
+
+| L* | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|
+| count | 39 | 28 | 18 | 8 |
+
+| N* | 3 |
+|---|---|
+| count | 93 |
+
+| tokens | 87 | 90 | 91 | 92 | 93 | 94 | 95 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 124 | 127 | 129 | 132 | 133 | 136 | 137 | 138 | 139 | 148 | 151 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 1 | 1 | 4 | 3 | 2 | 2 | 1 | 3 | 2 | 4 | 5 | 3 | 1 | 3 | 2 | 5 | 1 | 3 | 1 | 6 | 5 | 2 | 1 | 1 | 3 | 2 | 1 | 2 | 2 | 4 | 1 | 2 | 2 | 1 | 1 | 2 | 1 | 1 | 3 | 1 | 1 | 1 |
+
+### rule
+
+34745 theorems, 17345 in RL-test.
+
+| L* | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| count | 5 | 630 | 4472 | 7149 | 9146 | 7295 | 3560 | 1532 | 687 | 269 |
+
+| N* | 1 |
+|---|---|
+| count | 34745 |
+
+| tokens | 27 | 31 | 33 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 131 | 133 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 1 | 1 | 1 | 3 | 3 | 23 | 2 | 15 | 18 | 83 | 11 | 167 | 38 | 404 | 74 | 366 | 132 | 768 | 296 | 683 | 386 | 784 | 834 | 899 | 803 | 891 | 778 | 917 | 1136 | 823 | 804 | 1060 | 970 | 1163 | 1213 | 1166 | 972 | 1065 | 1281 | 891 | 1210 | 1017 | 959 | 633 | 707 | 515 | 499 | 484 | 477 | 539 | 466 | 627 | 445 | 465 | 408 | 369 | 321 | 238 | 227 | 205 | 178 | 149 | 182 | 142 | 195 | 147 | 102 | 125 | 103 | 82 | 83 | 56 | 55 | 40 | 46 | 38 | 32 | 24 | 32 | 44 | 29 | 25 | 19 | 19 | 15 | 4 | 6 | 3 | 5 | 2 | 2 | 5 | 7 | 2 | 2 | 2 | 4 | 1 | 1 | 1 |
+
+17816 matched controls; 16929 theorems without one.
+
+| statistic | L* | premises | atoms | goal depth | premise depth | tokens | N | A | O | I | B |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| SMD | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 1.692 | 0.288 | 0.029 | 0.671 | 0.494 |
+
+### unknown
+
+738 theorems, 0 in RL-test.
+
+| L* | unknown |
+|---|---|
+| count | 738 |
+
+| N* | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| count | 1 | 545 | 180 | 12 |
+
+### drops
+
+| validation | covers a held-out theorem |
+|---|---|
+| proofs | 0 |
+
+| training | validation key | control key | covers a held-out theorem |
+|---|---|---|---|
+| proofs | 106833 | 144382 | 221 |
+
+| rule training | control key | validation key |
+|---|---|---|
+| proofs | 31200 | 21187 |
+
+### SHA-256
+
+| file | lines | SHA-256 |
+|---|---|---|
+| val.jsonl | 10000 | `6ac9765289b4730a46e06e94ec7dc0f73d770c095e9201ec823a7b4bdb563ca0` |
+| train.jsonl | 100000 | `a5fbf165887355cbe92ec829838cf8a4bcc5144ee3c888232cb8fcf2a6a1dbc6` |
+| train.jsonl | 500000 | `e0576f1c47b2cdaead803ca73b951f5b874ff0a665063752babce40403dafbc9` |
+| train.jsonl | 2000000 | `3e441862ab6a8d3a95f95ce6981d6aea1f21e476e87b62ad8865d2c671ffdf31` |
+| train.jsonl | 10000000 | `0071525565f531095000bfb880fb524a6e941bdafc7bec9c3badd5f85f199d83` |
+| rule-train.jsonl | 2000000 | `adb5dc62a45d8da571d30b8aedfdf286f9f88d42d847491a4608813813fe6d52` |
+| long.jsonl | 7694 | `f020f65c723dc61901d0c0e13736ab4c0239c0d1b58cd8fa6030ded2bdce404e` |
+| n2.jsonl | 22183 | `ea07fa0ce104ad3cd293d9bb129534205aad49c4d7e59f76ce0f89aa4f154e4d` |
+| n2-control.jsonl | 11675 | `f8f38477c4f47aaafce6470874dc9ea2bd3197f43332b6b06da25e4e88e9fddd` |
+| n2-long.jsonl | 1910 | `a30d9f10dafa0756f41220a7aa566b5159e3b8f5d030cd48be15181c9b8fa9d3` |
+| n3.jsonl | 618 | `f5f7912d6803a835365f0f04a0392a61753309dae29bc45548e61c8e066452a2` |
+| n3-control.jsonl | 60 | `a3683cdae3f1290dc6ae8fa32933a945f81b889aed46c079cf1441c1769fe82f` |
+| n3-long.jsonl | 93 | `9cc40d9919ee69e49cae6cb61469d7ea8cea2daaa67e75d1896d4a415d28e5ba` |
+| rule.jsonl | 34745 | `f8911664ccc654b55870708ec8854d28783888899c983333f4a28ec6af5c63c6` |
+| rule-control.jsonl | 17816 | `0ccff5831f21e3c8ad3125ea77f5238f7ce605b13e6265f4313133974915bec5` |
+| unknown.jsonl | 738 | `182f852a2588e1c3ab2614fdf003f59730b2f2c8280254c64c6b2439521a6ad2` |
+
+### Exercises
+
+`data/halbach/exercises.jsonl`, SHA-256 `fcdc0885ee77453daa7c1c76477a78ce3ae77a3639fd790a4540c21a2bd4d138`: 98 statements; 94 within the bounds, 88 distinct theorems; 6 exercises with L\* `unknown`.
+
+| item | source | L* | N* | needs_negelim | first covering line |
+|---|---|---|---|---|---|
+| 4.1.1 | pack | 5 | 1 | False | 139642 |
+| 4.1.4 | pack | 5 | 1 | False | 73236 |
+| 4.1.5 | pack | 9 | 3 | True | none |
+| 4.1.7 | pack | 10 | 1 | False | none |
+| 4.1.11 | pack | 8 | 2 | True | none |
+| 4.1.12 | pack | 9 | 3 | True | none |
+| 4.2.1 | pack | 3 | 0 | False | 7 |
+| 4.2.2 | pack | 3 | 0 | False | 168 |
+| 4.2.3 | pack | 4 | 0 | False | 1237 |
+| 4.2.4 | pack | 6 | 0 | False | 136329 |
+| 4.2.5 | pack | out of bounds: 5 letters | | | |
+| 4.2.6 | pack | 7 | 0 | False | none |
+| 4.3.1 | pack | 2 | 1 | False | 3 |
+| 4.3.2 | pack | 5 | 2 | False | none |
+| 4.3.3 | pack | 6 | 1 | False | 66080 |
+| 4.3.4 | pack | 5 | 2 | False | none |
+| 4.3.5 | pack | 7 | 2 | False | none |
+| 4.3.6 | pack | 7 | 2 | False | none |
+| 4.3.7 | pack | 7 | 2 | False | none |
+| 4.3.8 | pack | 7 | 1 | False | 9525 |
+| 4.3.9 | pack | 7 | 1 | False | none |
+| 4.3.10 | pack | 9 | 3 | False | none |
+| 4.3.11 | pack | 4 | 1 | False | 515 |
+| 4.3.12 | pack | 3 | 1 | False | 100 |
+| 4.3.13 | pack | 5 | 1 | False | 6097 |
+| 4.3.14 | pack | 5 | 1 | False | 10291 |
+| 4.3.15 | pack | 7 | 2 | False | none |
+| 4.3.16 | pack | 8 | 1 | False | none |
+| 4.3.17 | pack | 10 | 1 | False | none |
+| 4.3.bonus | pack | out of bounds: 5 letters | | | |
+| 4.4.1 | pack | 7 | 1 | False | 117421 |
+| 4.4.2 | pack | 8 | 1 | False | 7726273 |
+| 4.4.3 | pack | 14 | 2 | False | none |
+| 4.4.4 | pack | unknown | 2 | False | none |
+| 4.4.5 | pack | 11 | 1 | False | none |
+| 4.4.6 | pack | unknown | 2 | False | none |
+| 4.4.7 | pack | 13 | 1 | False | none |
+| 4.4.8 | pack | 13 | 1 | False | none |
+| 4.4.9 | pack | 8 | 2 | False | none |
+| 4.4.10 | pack | 8 | 2 | False | none |
+| 4.4.11 | pack | 14 | 3 | False | none |
+| 4.4.12 | pack | 11 | 2 | False | none |
+| 4.4.13 | pack | 12 | 2 | False | none |
+| 4.4.14 | pack | 12 | 1 | False | none |
+| 4.4.15 | pack | 12 | 2 | False | none |
+| 4.5.1 | pack | 7 | 1 | False | 622568 |
+| 4.5.2 | pack | 15 | 2 | False | none |
+| 4.5.3 | pack | 16 | 2 | False | none |
+| 4.5.4 | pack | 5 | 1 | False | 89096 |
+| 4.5.5 | pack | 5 | 1 | False | 10351 |
+| 4.5.6 | pack | 11 | 2 | False | none |
+| 4.5.7 | pack | 8 | 1 | False | 1680 |
+| 4.5.8 | pack | 9 | 1 | False | none |
+| 4.5.9 | pack | 5 | 2 | False | none |
+| 4.5.10 | pack | 12 | 2 | False | none |
+| 4.5.11 | pack | unknown | 2 | False | none |
+| 4.5.12 | pack | 15 | 1 | False | none |
+| 4.5.13 | pack | unknown | 3 | False | none |
+| 4.6.1 | pack | 3 | 1 | False | 16 |
+| 4.6.2 | pack | 4 | 1 | False | 2761 |
+| 4.6.3 | pack | 4 | 1 | False | 1375 |
+| 4.6.4 | pack | 6 | 2 | False | none |
+| 4.6.5 | pack | 6 | 2 | False | none |
+| 4.6.6 | pack | 6 | 2 | False | none |
+| 4.6.7 | pack | out of bounds: depth 4 | | | |
+| 4.6.8 | pack | 8 | 1 | False | none |
+| 4.6.9 | pack | 11 | 2 | False | none |
+| 4.6.10 | pack | 5 | 2 | True | none |
+| 4.6.11 | pack | 5 | 1 | True | 17963 |
+| 4.6.12 | pack | 9 | 3 | True | none |
+| 4.6.13 | pack | 7 | 1 | True | 6079812 |
+| 4.6.14 | pack | 12 | 1 | True | none |
+| 4.6.15 | pack | 3 | 1 | True | 61 |
+| 4.6.16 | pack | 6 | 2 | True | none |
+| 4.6.17 | pack | 8 | 1 | True | none |
+| 4.6.18 | pack | 10 | 2 | True | none |
+| 4.6.19 | pack | 7 | 3 | True | none |
+| 4.6.20 | pack | 8 | 3 | True | none |
+| 4.6.21 | pack | 11 | 2 | True | none |
+| 4.6.22 | pack | 11 | 3 | True | none |
+| 4.6.23 | pack | 15 | 3 | False | none |
+| 4.6.24 | pack | 8 | 3 | True | none |
+| 4.6.25 | pack | 11 | 3 | True | none |
+| 4.6.26 | pack | out of bounds: 5 letters | | | |
+| 4.6.27 | pack | unknown | 4 | True | none |
+| 4.6.28 | pack | unknown | 3 | True | none |
+| 4.6.bonus.1 | pack | 3 | 1 | False | 61 |
+| 4.6.bonus.2 | pack | 3 | 1 | False | 16 |
+| 4.6.bonus.3 | pack | 8 | 1 | True | none |
+| 4.10.1 | pack | 6 | 2 | False | none |
+| 4.10.2 | pack | 4 | 1 | False | 186088 |
+| 6.1(i) | booklet | 3 | 1 | False | 376 |
+| 6.1(ii) | booklet | 4 | 0 | False | 1237 |
+| 6.1(iii) | booklet | 6 | 2 | False | none |
+| 6.1(iv) | booklet | 5 | 2 | False | none |
+| 6.1(v) | booklet | 5 | 1 | False | 10101 |
+| 6.1(vi) | booklet | 7 | 2 | False | none |
+| 6.1(vii) | booklet | 7 | 3 | True | none |
+
+| training lines | 100000 | 500000 | 2000000 | 10000000 |
+|---|---|---|---|---|
+| exercises covered | 24 | 28 | 29 | 31 |
+| theorems covered | 22 | 26 | 27 | 29 |
+
+### L\* audit
+
+| bucket | audited | none shorter | shorter proof | unsettled | largest gap |
+|---|---|---|---|---|---|
+| n2 | 30 | 26 | 0 | 4 | 0 |
+| n3 | 30 | 24 | 0 | 6 | 0 |
+| n2-long | 30 | 0 | 0 | 30 | 0 |
+| n3-long | 30 | 0 | 3 | 27 | 4 |
+| long | 30 | 0 | 0 | 30 | 0 |
+| rule | 30 | 30 | 0 | 0 | 0 |

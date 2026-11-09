@@ -1,0 +1,98 @@
+{"source": "pack", "item": "4.1.1", "text": "(P → P) ↔ Q ⊢ Q ∨ R"}
+{"source": "pack", "item": "4.1.4", "text": "¬P1 ⊢ ¬((P1 ∧ P2) ∧ P3)"}
+{"source": "pack", "item": "4.1.5", "text": "¬P ∨ Q ⊢ P → Q"}
+{"source": "pack", "item": "4.1.7", "text": "⊢ (P ∧ Q) ↔ (Q ∧ P)"}
+{"source": "pack", "item": "4.1.11", "text": "¬P → Q ⊢ P ∨ Q"}
+{"source": "pack", "item": "4.1.12", "text": "⊢ ((Q → R) → Q) → Q"}
+{"source": "pack", "item": "4.2.1", "text": "P, Q ⊢ P ∧ Q"}
+{"source": "pack", "item": "4.2.2", "text": "(P1 ∧ P2) ∧ P3 ⊢ P2"}
+{"source": "pack", "item": "4.2.3", "text": "P ∧ Q ⊢ Q ∧ P"}
+{"source": "pack", "item": "4.2.4", "text": "Q ∧ P, R ⊢ P ∧ (R ∧ Q)"}
+{"source": "pack", "item": "4.2.5", "text": "P1 ∧ P2, (Q1 ∧ Q2) ∧ R ⊢ (P1 ∧ Q2) ∧ R"}
+{"source": "pack", "item": "4.2.6", "text": "P ∧ (Q ∧ R) ⊢ (R ∧ P) ∧ Q"}
+{"source": "pack", "item": "4.3.1", "text": "⊢ P → P"}
+{"source": "pack", "item": "4.3.2", "text": "⊢ P → (Q → P)"}
+{"source": "pack", "item": "4.3.3", "text": "P → Q, Q → R ⊢ P → R"}
+{"source": "pack", "item": "4.3.4", "text": "⊢ P → ((P → Q) → Q)"}
+{"source": "pack", "item": "4.3.5", "text": "(P → Q) → (P → R) ⊢ Q → (P → R)"}
+{"source": "pack", "item": "4.3.6", "text": "(P → Q) → P ⊢ Q → P"}
+{"source": "pack", "item": "4.3.7", "text": "P → (Q → R) ⊢ Q → (P → R)"}
+{"source": "pack", "item": "4.3.8", "text": "P → (Q → R), P → Q ⊢ P → R"}
+{"source": "pack", "item": "4.3.9", "text": "(P → P) → Q ⊢ (Q → R) → R"}
+{"source": "pack", "item": "4.3.10", "text": "⊢ (P → (Q → R)) → ((P → Q) → (P → R))"}
+{"source": "pack", "item": "4.3.11", "text": "P ∧ Q ⊢ P → Q"}
+{"source": "pack", "item": "4.3.12", "text": "⊢ P ∧ Q → P"}
+{"source": "pack", "item": "4.3.13", "text": "P → (Q ∧ R) ⊢ P → Q"}
+{"source": "pack", "item": "4.3.14", "text": "((P ∧ Q) → Q) → (Q → P) ⊢ Q → P"}
+{"source": "pack", "item": "4.3.15", "text": "(P ∧ Q) → R ⊢ P → (Q → R)"}
+{"source": "pack", "item": "4.3.16", "text": "(P → Q) ∧ (P → R) ⊢ P → (Q ∧ R)"}
+{"source": "pack", "item": "4.3.17", "text": "P → (Q ∧ R) ⊢ (P → Q) ∧ (P → R)"}
+{"source": "pack", "item": "4.3.bonus", "text": "(((P1 ∧ P2) ∧ P3) ∧ P4) ∧ P5 ⊢ P1 ∧ P1"}
+{"source": "pack", "item": "4.4.1", "text": "P ∨ Q ⊢ Q ∨ P"}
+{"source": "pack", "item": "4.4.2", "text": "P ∨ Q ⊢ P ∨ (Q ∨ R)"}
+{"source": "pack", "item": "4.4.3", "text": "(P ∨ Q) ∨ R ⊢ P ∨ (Q ∨ R)"}
+{"source": "pack", "item": "4.4.4", "text": "(P ∨ Q) ∨ (R ∨ P1) ⊢ (P ∨ P1) ∨ (R ∨ Q)"}
+{"source": "pack", "item": "4.4.5", "text": "P ∧ (Q ∨ R) ⊢ (P ∧ Q) ∨ (P ∧ R)"}
+{"source": "pack", "item": "4.4.6", "text": "(P ∨ Q) ∧ (P ∨ R) ⊢ P ∨ (Q ∧ R)"}
+{"source": "pack", "item": "4.4.7", "text": "(P ∧ Q) ∨ (P ∧ R) ⊢ P ∧ (Q ∨ R)"}
+{"source": "pack", "item": "4.4.8", "text": "P ∨ (Q ∧ R) ⊢ (P ∨ Q) ∧ (P ∨ R)"}
+{"source": "pack", "item": "4.4.9", "text": "(P → Q) ∨ Q ⊢ P → Q"}
+{"source": "pack", "item": "4.4.10", "text": "P ∨ Q ⊢ (P → Q) → Q"}
+{"source": "pack", "item": "4.4.11", "text": "(P → Q) → (P → R) ⊢ (P ∨ R) → (Q → R)"}
+{"source": "pack", "item": "4.4.12", "text": "(P → Q) ∨ (P → R) ⊢ P → (Q ∨ R)"}
+{"source": "pack", "item": "4.4.13", "text": "(P → Q) ∧ (Q → P) ⊢ (P ∨ Q) → (P ∧ Q)"}
+{"source": "pack", "item": "4.4.14", "text": "(P ∨ Q) → (P ∧ Q) ⊢ (P → Q) ∧ (Q → P)"}
+{"source": "pack", "item": "4.4.15", "text": "(Q → R) ∧ (Q ∨ P) ⊢ (P → Q) → (R ∧ Q)"}
+{"source": "pack", "item": "4.5.1", "text": "P ↔ Q ⊢ Q ↔ P"}
+{"source": "pack", "item": "4.5.2", "text": "P, (P ↔ Q) ↔ R ⊢ Q ↔ R"}
+{"source": "pack", "item": "4.5.3", "text": "⊢ (P ↔ Q) ↔ (Q ↔ P)"}
+{"source": "pack", "item": "4.5.4", "text": "(P ∨ Q) ↔ Q ⊢ P → Q"}
+{"source": "pack", "item": "4.5.5", "text": "(P ∧ Q) ↔ P ⊢ P → Q"}
+{"source": "pack", "item": "4.5.6", "text": "P → Q ⊢ (P ∨ Q) ↔ Q"}
+{"source": "pack", "item": "4.5.7", "text": "P → Q ⊢ (P ∧ Q) ↔ P"}
+{"source": "pack", "item": "4.5.8", "text": "(P → Q) ∧ (Q → P) ⊢ P ↔ Q"}
+{"source": "pack", "item": "4.5.9", "text": "⊢ (P ∧ Q) → ((P → Q) → P)"}
+{"source": "pack", "item": "4.5.10", "text": "⊢ ((P → Q) ↔ P) → (P ↔ Q)"}
+{"source": "pack", "item": "4.5.11", "text": "((P ∨ Q) ↔ Q) ↔ P ⊢ P ↔ Q"}
+{"source": "pack", "item": "4.5.12", "text": "P → (Q ↔ R) ⊢ (P ∧ Q) ↔ (P ∧ R)"}
+{"source": "pack", "item": "4.5.13", "text": "⊢ (P ∨ (Q ∧ R)) ↔ ((P ∨ Q) ∧ (P ∨ R))"}
+{"source": "pack", "item": "4.6.1", "text": "P ⊢ ¬¬P"}
+{"source": "pack", "item": "4.6.2", "text": "¬P ⊢ ¬(P ∧ Q)"}
+{"source": "pack", "item": "4.6.3", "text": "P → ¬P ⊢ ¬P"}
+{"source": "pack", "item": "4.6.4", "text": "¬(P → Q) ⊢ ¬Q"}
+{"source": "pack", "item": "4.6.5", "text": "¬(P ∧ Q) ⊢ P → ¬Q"}
+{"source": "pack", "item": "4.6.6", "text": "P → Q ⊢ ¬Q → ¬P"}
+{"source": "pack", "item": "4.6.7", "text": "⊢ ¬((P ∧ ¬P) ∨ (Q ∧ ¬Q))"}
+{"source": "pack", "item": "4.6.8", "text": "¬(P ∨ Q) ⊢ ¬P ∧ ¬Q"}
+{"source": "pack", "item": "4.6.9", "text": "¬P ∨ ¬Q ⊢ ¬(P ∧ Q)"}
+{"source": "pack", "item": "4.6.10", "text": "¬P ⊢ P → Q"}
+{"source": "pack", "item": "4.6.11", "text": "P ∧ ¬P ⊢ Q"}
+{"source": "pack", "item": "4.6.12", "text": "P ∨ Q ⊢ ¬P → Q"}
+{"source": "pack", "item": "4.6.13", "text": "P → Q, P ∧ ¬Q ⊢ R"}
+{"source": "pack", "item": "4.6.14", "text": "P ∨ Q, P ↔ Q, ¬(P ∧ Q) ⊢ R"}
+{"source": "pack", "item": "4.6.15", "text": "¬¬P ⊢ P"}
+{"source": "pack", "item": "4.6.16", "text": "⊢ P ∨ ¬P"}
+{"source": "pack", "item": "4.6.17", "text": "¬(¬P ∨ ¬Q) ⊢ P ∧ Q"}
+{"source": "pack", "item": "4.6.18", "text": "¬(P ∧ Q) ⊢ ¬P ∨ ¬Q"}
+{"source": "pack", "item": "4.6.19", "text": "¬(P → Q) ⊢ P"}
+{"source": "pack", "item": "4.6.20", "text": "(P → Q) → P ⊢ P"}
+{"source": "pack", "item": "4.6.21", "text": "P ↔ ¬¬Q ⊢ P ↔ Q"}
+{"source": "pack", "item": "4.6.22", "text": "(P → Q) → Q ⊢ ¬Q → P"}
+{"source": "pack", "item": "4.6.23", "text": "¬P ∧ ¬Q ⊢ ¬(P ∨ Q)"}
+{"source": "pack", "item": "4.6.24", "text": "⊢ P ∨ (P → Q)"}
+{"source": "pack", "item": "4.6.25", "text": "⊢ (P → Q) ∨ (Q → R)"}
+{"source": "pack", "item": "4.6.26", "text": "¬P → Q, R ∨ ¬Q, P → (Q1 ∨ Q2), ¬R ∧ ¬Q2 ⊢ Q1"}
+{"source": "pack", "item": "4.6.27", "text": "P → (Q ∨ R) ⊢ (P → Q) ∨ (P → R)"}
+{"source": "pack", "item": "4.6.28", "text": "⊢ ¬(P ∧ Q) ↔ (¬P ∨ ¬Q)"}
+{"source": "pack", "item": "4.6.bonus.1", "text": "¬¬¬P ⊢ ¬P"}
+{"source": "pack", "item": "4.6.bonus.2", "text": "P ⊢ ¬¬P"}
+{"source": "pack", "item": "4.6.bonus.3", "text": "¬¬P ∧ ¬¬Q ⊢ P ∧ Q"}
+{"source": "pack", "item": "4.10.1", "text": "¬(Q → P) ⊢ ¬P"}
+{"source": "pack", "item": "4.10.2", "text": "⊢ ¬(P ∧ ¬P)"}
+{"source": "booklet", "item": "6.1(i)", "text": "⊢ P → (R ∨ P)"}
+{"source": "booklet", "item": "6.1(ii)", "text": "R ∧ Q ⊢ Q ∧ R"}
+{"source": "booklet", "item": "6.1(iii)", "text": "P → Q ⊢ ¬Q → ¬P"}
+{"source": "booklet", "item": "6.1(iv)", "text": "⊢ (P → ¬P) → ¬P"}
+{"source": "booklet", "item": "6.1(v)", "text": "P ↔ Q, ¬Q ⊢ ¬P"}
+{"source": "booklet", "item": "6.1(vi)", "text": "P ∧ Q → R ⊢ P → (Q → R)"}
+{"source": "booklet", "item": "6.1(vii)", "text": "¬(P → Q) ⊢ P"}

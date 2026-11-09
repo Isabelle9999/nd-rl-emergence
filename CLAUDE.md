@@ -118,7 +118,7 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   now caught, a line without a reason or listed twice, a mutant the run
   left unfinished, or a score below the minimum. Skipped while `logic/`
   has no source files; on a branch where no file a mutation run reads
-  (`nd_sandbox/`, `docs/`, `tests/`, `pyproject.toml`,
+  (`nd_sandbox/`, `docs/`, `data/halbach/`, `tests/`, `pyproject.toml`,
   `requirements-dev.txt`, `.python-version`, `check.py`) differs from
   where the branch left `origin/main`, committed, uncommitted or new, since
   the result there stands; and on Windows, where mutmut does not run (CI

@@ -19,6 +19,7 @@ SURVIVORS = Path("tests/survivors.txt")
 MUT_READS = (
     "nd_sandbox/",
     "docs/",
+    "data/halbach/",
     "tests/",
     "pyproject.toml",
     "requirements-dev.txt",

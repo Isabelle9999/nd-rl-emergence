@@ -1,4 +1,4 @@
-"""the parser accepts exactly one prefix formula, the printer inverts it, depth and keys"""
+"""the parser accepts exactly one prefix formula, the printer inverts it, keys, subsumption"""
 
 import itertools
 import random
@@ -6,7 +6,7 @@ import random
 import pytest
 
 from nd_sandbox.bounds import ATOMS, MAX_DEPTH
-from nd_sandbox.logic.formulas import depth, end, key, parse, parts, show
+from nd_sandbox.logic.formulas import covers, depth, end, key, match, parse, parts, show
 from nd_sandbox.logic.verifier import header
 
 
@@ -87,3 +87,35 @@ def test_key_invariant(sample: list[tuple[str, ...]]):
     assert all(
         key(g, []) != key(h, []) for g, h in itertools.pairwise(sample) if depth(g) != depth(h)
     )
+
+
+def test_covers():
+    s = parse
+    assert covers(s("A p q"), [s("p"), s("q")], s("A I r s r"), [s("r"), s("I r s"), s("s")])
+    assert covers(s("A p q"), [s("p"), s("q")], s("A r r"), [s("r")])
+    assert covers(s("I p p"), [], s("I A r s A r s"), [s("q")])
+    assert not covers(s("A p q"), [s("p"), s("q")], s("A r s"), [s("r")])
+    assert not covers(s("I p p"), [], s("I r s"), [])
+    assert not covers(s("A p q"), [], s("O p q"), [])
+    assert not covers(s("p"), [s("q")], s("r"), [])
+    assert not covers(s("A p p"), [s("p")], s("A q r"), [s("q"), s("r")])
+    assert match(s("N p"), s("N A q r"), {"p": s("q")}) is None
+    assert match(s("I p q"), s("I r N s"), {}) == {"p": s("r"), "q": s("N s")}
+    assert match(s("I p q"), s("A r s"), {}) is None
+
+
+def test_covers_instances(sample: list[tuple[str, ...]]):
+    rng = random.Random(2)
+    for g, p, q in zip(sample[::3], sample[1::3], sample[2::3], strict=False):
+        sub = {a: rng.choice(sample) for a in ATOMS}
+
+        def inst(f: tuple[str, ...], sub: dict[str, tuple[str, ...]] = sub) -> tuple[str, ...]:
+            return tuple(x for t in f for x in sub.get(t, (t,)))
+
+        assert covers(g, [p, q], inst(g), [rng.choice(sample), inst(q), inst(p)])
+        assert covers(g, [p, q], inst(g), [inst(p), inst(q)])
+        assert not covers(g, [p], inst(g), [])
+        m: dict[str, str] = dict(zip(ATOMS, ATOMS[::-1], strict=True))
+        r = [tuple(m.get(t, t) for t in f) for f in (g, p, q)]
+        assert covers(g, [p, q], r[0], r[1:])
+        assert covers(r[0], r[1:], g, [p, q])

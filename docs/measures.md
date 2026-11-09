@@ -25,7 +25,8 @@ search (`nd_sandbox/logic/search`), which is the only authority on them.
 
 When the oracle finds no proof, within its line bound or its budget, L\* is
 `unknown`, the sequent is excluded from every ladder, and the count of
-such sequents is reported with the dataset.
+such sequents is reported with the dataset; so is a sequent whose N\* is
+−1, past `NEST_CAP`.
 
 ## The oracle
 
@@ -73,6 +74,27 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
+An audit measures that gap over candidate proofs
+(`nd_sandbox/eval/audit.py`). It writes the rules of `format.md` as an
+answer set program whose formulas are the candidates, and asks `clingo`
+for a proof of exactly k lines, for k from the number of premises up to
+L\* − 1: the first k with a proof is the fewest lines of any candidate
+proof, and when none has one, no candidate proof is shorter than L\*; a
+proof through formulas outside the candidates is not searched, so the
+audit does not show L\* to be the true minimum. Each sequent gets `LIMIT`
+solver conflicts in all, a count rather than a time, so every machine
+settles the same sequents; one the solver does not settle within them is
+counted as unsettled. Every proof the solver returns passes `check`; on
+four small sequents every model of the program is a proof `check`
+accepts; and on the corpus and a generated sample, the first three proofs
+the oracle returns for each sequent are models of the program
+(`tests/test_audit.py`). The audit draws `N` sequents per held-out bucket
+with a seed; the card in `data.md` gives, per bucket, how many have no
+shorter candidate proof, how many have a shorter one, how many are
+unsettled, and the largest gap. In a bucket beyond `K_TRAIN` a shorter
+candidate proof can fall within it; the audit only reports and moves no
+theorem, so membership there rests on the oracle's bound.
+
 These checks hold the oracle to the full system. Every proof it returns is
 accepted by `check`. On the corpus and the valid sequents of the shared
 sample, N\* is checked from both sides (`test_witness`,
@@ -104,16 +126,64 @@ into the other.
 
 ## Leakage rules
 
-A held-out set is disjoint from the training set, from substitution
-instances of training sequents (uniform replacement of atoms by formulas
-within the frozen bounds), and from sub-derivations of training proofs (the
-sequent proved by any contiguous closed segment of a training proof, with
-the lines it cites as premises), all by canonical key. Two facts make the
-structural split leak-free by construction and are checked by tests that
-plant a leak and expect it to be caught:
+A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for
+atoms turns φ into the theorem's goal and every formula of Γ into one of
+its premises (`nd_sandbox/logic/formulas.py`, `covers`). Lines a to k of a
+proof form a closed segment when every subproof one of them closes or ends
+was opened at line a or later; the segment proves the formula of line k
+from the earlier lines, premises and assumptions that line depends on
+(`nd_sandbox/logic/verifier.py`, `derived` from line a). From line 1 this
+is each line from the premises and assumptions it rests on. A proof covers
+a theorem when the sequent of one of its closed segments does: one test
+for a renaming, a substitution instance, a sub-derivation and an unused
+premise. A training stream drops every proof that covers a held-out
+theorem of its experiment and counts the drops.
 
-- a proof of nesting at most 1 contains no sub-derivation of nesting 2;
-- a substitution instance has a proof no longer than the original's
-  (instantiate the original proof), and a sub-derivation has a proof no
-  longer than the segment it comes from, so neither can have L\* above the
-  training bound.
+The lines of a closed segment, with the earlier lines it cites written as
+premises, prove its sequent in no more lines than the proof it comes from
+and nest no deeper, with no other rules; so does any substitution
+instance, line by line, and each of the covered theorem's other premises
+adds one line. Such a proof bounds the theorem's labels only when the
+labels range over it: N\* counts candidate proofs only, and L\* is the
+length of the shortest proofs the oracle finds. So:
+
+- a proof of nesting at most 1 covers a theorem whose N\* is 2 or more
+  only through formulas outside the theorem's candidates, the open case
+  of the oracle section;
+- no proof without `NEGE` covers a theorem that `needs_negelim` marks,
+  since that tag is decided over every proof, so nothing in the rule
+  split's training set covers its held-out bucket;
+- a proof of at most `K_TRAIN` lines covers a theorem whose L\* exceeds
+  `K_TRAIN` only when the theorem has premises outside the image of the
+  covering sequent's premises, or when the instance uses formulas outside
+  the candidates or is shorter than every proof the oracle finds.
+
+The stream drops every covering proof in each case, so none of them is a
+leak, and the card's drop count shows how often they occur. Tests plant
+each kind of cover and expect it caught, and a test compares every
+segment's sequent with the oracle's labels.
+
+## The frozen contract
+
+`nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,
+fixed before any model is trained. For a theorem and a model, P is the
+probability that one proof sampled from the model is accepted by `check`;
+B is the number of checker calls RL spends; N is the number of proofs
+sampled from the supervised model per theorem.
+
+- Reach: N ≥ `SAMPLES_PER_CALL` × B samples with no accepted proof bound P
+  below `RULE_OF_THREE` / N at confidence `CONFIDENCE`.
+- Solved: P after RL is at least `SOLVED`.
+- Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
+  `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
+- Runs: every condition runs `SEEDS` seeds, and results are the fraction
+  of seeds.
+- RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
+  theorems, and controls within `SMD_MAX` on every size statistic. The
+  buckets beyond `K_TRAIN` are not rungs and have no minimum.
+- `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
+  and `NEGE`, `ORE` and `IFFI`, nested subproofs.
+
+A test pins the file's SHA-256, so a change to it fails the check until the
+test is changed with it; another ties the rule of three to its confidence,
+and another the splits' bucket minimum and tolerance to the contract.

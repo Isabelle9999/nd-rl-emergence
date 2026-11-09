@@ -220,14 +220,21 @@ def test_pass_summary():
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi", "impe")]
-    # two buckets; impe past the first theorem of its bucket
-    rs = [
-        {**row(t), "text": t, "bucket": b}
-        for t, b in ((texts[0], "a"), (texts[1], "b"), (swap(texts[0]), "a"), (texts[1], "b"))
-    ]
-    rs.append({**row(texts[2]), "text": texts[2], "bucket": "a"})
     ka, kb, ke = (row(t)["key"] for t in texts)
     assert len({ka, kb, ke}) == 3
+    # two buckets; bucket a's first key in the file not its smallest hash
+    lo, hi = sorted((ka, ke), key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    t = {ka: texts[0], ke: texts[2]}
+    rs = [
+        {**row(x), "text": x, "bucket": b}
+        for x, b in (
+            (t[hi], "a"),
+            (texts[1], "b"),
+            (swap(texts[0]), "a"),
+            (texts[1], "b"),
+            (t[lo], "a"),
+        )
+    ]
     raw = "".join(json.dumps(x) + "\n" for x in rs).encode()
     for f in ("train.jsonl", "val.jsonl", "rows.jsonl"):
         (tmp_path / f).write_bytes(raw)
@@ -309,18 +316,19 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "numpy": np.__version__,
     }
     res = a["result"]
-    assert res["items"] == 4
+    # the rows of the smallest key hash in each bucket, in file order
+    assert res["items"] == sum(r["key"] in (lo, kb) for r in rs)
     assert res["theorems"] == 2
     assert [v["n"] for v in res["theorem"].values()] == [8, 8]
     assert set(res["pass"]) == {"pass@1", "pass@8"}
     # one theorem per bucket, the bucket's values its theorem's
     per = res["theorem"]
-    assert list(per) == [ka, kb]
+    assert list(per) == [kb, lo]
     for v in per.values():
         assert v["upper"] == upper(v["n"], v["c"])
     assert res["bucket"] == {
         x: {"theorems": 1, "reached": int(per[k]["c"] > 0), "upper": per[k]["upper"]}
-        for x, k in (("a", ka), ("b", kb))
+        for x, k in (("a", lo), ("b", kb))
     }
     # the sampling of each scored theorem timed
     assert set(a["seconds"]) == set(per)
@@ -331,8 +339,8 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # every theorem at take 0
     d = main([*args[:-1], f"--out_dir={tmp_path / 'd'}"])["result"]
     assert d["items"] == 5
-    assert list(d["theorem"]) == [ka, kb, ke]
-    assert d["theorem"][ka] == per[ka]
+    assert list(d["theorem"]) == [hi, kb, lo]
+    assert d["theorem"][lo] == per[lo]
     assert d["bucket"]["a"] == {
         "theorems": 2,
         "reached": sum(d["theorem"][k]["c"] > 0 for k in (ka, ke)),

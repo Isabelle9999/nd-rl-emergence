@@ -143,7 +143,7 @@ def parser(prog: str) -> argparse.ArgumentParser:
     a.add_argument("rows", type=Path, help="jsonl rows: key, goal, prems, and bucket, proof")
     a.add_argument("--out_dir", type=Path, required=True)
     a.add_argument("--seed", type=int, default=0)
-    a.add_argument("--take", type=int, default=0, help="theorems per bucket in file order, 0 all")
+    a.add_argument("--take", type=int, default=0, help="theorems per bucket by key hash, 0 all")
     a.add_argument("--device", default="cuda")
     return a
 
@@ -191,16 +191,17 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
         },
         "result": None,
     }
-    # the first take keys of each bucket, by the first row's bucket
+    # take keys of each bucket, by the first row's bucket
     bs: dict[str, str] = {}
+    for r in rows:
+        bs.setdefault(r["key"], r.get("bucket", ""))
     kept: Counter[str] = Counter()
     keep: set[str] = set()
-    for r in rows:
-        if r["key"] not in bs:
-            b = bs[r["key"]] = r.get("bucket", "")
-            if not args.take or kept[b] < args.take:
-                keep.add(r["key"])
-                kept[b] += 1
+    # by the sha-256 of the key, not file order
+    for k in sorted(bs, key=lambda k: hashlib.sha256(k.encode()).hexdigest()):
+        if not args.take or kept[bs[k]] < args.take:
+            keep.add(k)
+            kept[bs[k]] += 1
     return model, [r for r in rows if r["key"] in keep], run
 
 

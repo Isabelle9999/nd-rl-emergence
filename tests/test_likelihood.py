@@ -1,6 +1,7 @@
 """exact likelihood on cpu: the training loss, the per-line profile, the mass of a set, the run
 file of checked proofs from a checkpoint"""
 
+import hashlib
 import json
 import math
 import os
@@ -101,8 +102,14 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f.write_text("".join(json.dumps(x) + "\n" for x in rs), encoding="utf-8")
         return main([str(ck), str(f), f"--out_dir={tmp_path / name}", "--device=cpu", *extra])
 
-    # a row without a proof skipped, a repeated key scored once
-    rs = [row(a, "x", a), row(s, "x", s), row(n, "y", ""), row(e, "y", e)]
+    # a row without a proof skipped, a repeated key scored once; bucket y's first key in the file
+    # not its smallest hash
+    ys = sorted(
+        [row(n, "y", ""), row(e, "y", e)],
+        key=lambda x: hashlib.sha256(x["key"].encode()).hexdigest(),
+        reverse=True,
+    )
+    rs = [row(a, "x", a), row(s, "x", s), *ys]
     assert rs[0]["key"] == rs[1]["key"]
     run = go("all", rs)
     assert json.loads((tmp_path / "all" / "run.json").read_text(encoding="utf-8")) == run
@@ -113,11 +120,12 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (la, pa), (le, pe) = logprob(m, a), logprob(m, e)
     want = {
         rs[0]["key"]: {"logprob": la, "profile": pa},
-        rs[3]["key"]: {"logprob": le, "profile": pe},
+        row(e, "y", e)["key"]: {"logprob": le, "profile": pe},
     }
     assert run["result"] == want
-    # the first theorem of each bucket
-    assert go("take", rs, "--take=1")["result"] == {rs[0]["key"]: want[rs[0]["key"]]}
+    # the theorem of the smallest key hash in each bucket
+    low = {rs[0]["key"], ys[-1]["key"]}
+    assert go("take", rs, "--take=1")["result"] == {k: v for k, v in want.items() if k in low}
     with pytest.raises(ValueError, match=r"run\.json exists"):
         go("all", rs)
     bad = proof("neg/rule-impe-swapped.txt")

@@ -1,5 +1,5 @@
 """supervised training on cpu: the masked targets, the schedule, overfitting, seeds, the run file,
-the overrides, the block limit"""
+the dataset card, the overrides, the block limit"""
 
 import hashlib
 import json
@@ -15,9 +15,10 @@ import pytest
 import torch
 
 from nd_sandbox.bounds import BLOCK_SIZE
+from nd_sandbox.data.splits import SIZES, VAL
 from nd_sandbox.data.tokenizer import IDS, PAD, encode
 from nd_sandbox.model import sft
-from nd_sandbox.model.sft import CONFIG, batch, configure, get_lr, load, train
+from nd_sandbox.model.sft import CONFIG, batch, card, configure, get_lr, load, train
 
 CONFIGS = Path(__file__).parent.parent / "configs"
 POS = sorted((Path(__file__).parent / "corpus" / "pos").glob("*.txt"))
@@ -199,11 +200,13 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["data"]["train"]["sha256"] == hashlib.sha256(b"".join(lines[:5])).hexdigest()
     assert run["data"]["train"]["sha256"] != hashlib.sha256(raw).hexdigest()
     assert run["data"]["train"]["rows"] == 5
+    assert run["data"]["train"]["carded"] is False
     val = (tmp_path / "val.jsonl").read_bytes()
     assert run["data"]["val"] == {
         "path": str(tmp_path / "val.jsonl"),
         "rows": 8,
         "sha256": hashlib.sha256(val).hexdigest(),
+        "carded": False,
     }
     assert run["seed"] == c["seed"] == 0
     assert run["device"] == "cpu"
@@ -239,10 +242,39 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "path": str(tmp_path / "train.jsonl"),
         "rows": 8,
         "sha256": hashlib.sha256(raw).hexdigest(),
+        "carded": False,
     }
     assert early["data"]["val"] == run["data"]["val"]
     with pytest.raises(ValueError, match="8 rows, fewer than 9"):
         train(cfg(tmp_path, "--train_size=9", f"--out_dir={tmp_path / 'short'}"))
+
+
+def test_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # every built training prefix and the validation file
+    cards = card(sft.CARD)
+    assert {("train.jsonl", n) for n in SIZES} | {("val.jsonl", VAL)} <= set(cards)
+    assert len(cards) == 16
+    assert all(len(d) == 64 for d in cards.values())
+    setup(tmp_path)
+    tr = hashlib.sha256((tmp_path / "train.jsonl").read_bytes()).hexdigest()
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+
+    def listed(*rows: tuple[str, int, str]) -> None:
+        md.write_text("".join(f"| {f} | {n} | `{d}` |\n" for f, n, d in rows), encoding="utf-8")
+
+    listed(("train.jsonl", 8, tr), ("train.jsonl", 5, "0" * 64))
+    run = train(cfg(tmp_path, "--max_iters=0"))
+    assert run["data"]["train"]["carded"] is True
+    assert run["data"]["val"]["carded"] is False
+    # listed with this row count, another digest
+    for name, n in (("train.jsonl", 5), ("val.jsonl", 8)):
+        listed(("train.jsonl", 8, tr), (name, n, "0" * 64))
+        out = tmp_path / f"stale-{n}"
+        bad = f"{n} rows, sha256 [0-9a-f]{{64}}, the card has 0{{64}}"
+        with pytest.raises(ValueError, match=bad):
+            train(cfg(tmp_path, "--max_iters=0", f"--train_size={n}", f"--out_dir={out}"))
+        assert not (out / "run.json").exists()
 
 
 def test_one_run_per_dir(tmp_path: Path):

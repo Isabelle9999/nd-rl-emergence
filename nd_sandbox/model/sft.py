@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import platform
+import re
 import subprocess
 import sys
 from array import array
@@ -59,6 +60,7 @@ CONFIG = {
     if k.islower() and not k.startswith("_") and isinstance(v, int | float | bool | str)
 }
 DTYPES = {"float32": torch.float32, "bfloat16": torch.bfloat16}
+CARD = Path("docs/data.md")
 
 Rows = tuple[np.ndarray, np.ndarray]
 
@@ -120,6 +122,21 @@ def load(path: Path, n: int | None = None) -> tuple[Rows, str]:
     return (np.frombuffer(toks, dtype=np.uint8), np.frombuffer(offs, dtype=np.int64)), h.hexdigest()
 
 
+def card(path: Path) -> dict[tuple[str, int], str]:
+    # the sha-256 table: (file, lines) to digest
+    text = path.read_text(encoding="utf-8")
+    rows = re.findall(r"^\| (\S+\.jsonl) \| (\d+) \| `([0-9a-f]{64})` \|$", text, re.M)
+    return {(f, int(n)): d for f, n, d in rows}
+
+
+def carded(path: Path, rows: int, digest: str, cards: dict[tuple[str, int], str]) -> bool:
+    # listed with this row count: the digest must match
+    want = cards.get((path.name, rows))
+    if want is not None and want != digest:
+        raise ValueError(f"{path}: {rows} rows, sha256 {digest}, the card has {want}")
+    return want is not None
+
+
 def batch(rows: Rows, ix: Tensor, device: str = "cpu") -> tuple[Tensor, Tensor]:
     # padded to the longest row; targets -1 up to and including START and at padding
     toks, offs = rows
@@ -176,6 +193,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     data = Path(c["data_dir"])
     tr, tr_sum = load(data / "train.jsonl", c["train_size"])
     va, va_sum = load(data / "val.jsonl")
+    # against the dataset card
+    cards = card(CARD)
+    tr_card = carded(data / "train.jsonl", c["train_size"], tr_sum, cards)
+    va_card = carded(data / "val.jsonl", len(va[1]) - 1, va_sum, cards)
     torch.manual_seed(c["seed"])
     model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
     model.to(c["device"])
@@ -188,8 +209,18 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "commit": git("rev-parse", "HEAD"),
         "clean": git("status", "--porcelain") == "",
         "data": {
-            "train": {"path": str(data / "train.jsonl"), "rows": c["train_size"], "sha256": tr_sum},
-            "val": {"path": str(data / "val.jsonl"), "rows": len(va[1]) - 1, "sha256": va_sum},
+            "train": {
+                "path": str(data / "train.jsonl"),
+                "rows": c["train_size"],
+                "sha256": tr_sum,
+                "carded": tr_card,
+            },
+            "val": {
+                "path": str(data / "val.jsonl"),
+                "rows": len(va[1]) - 1,
+                "sha256": va_sum,
+                "carded": va_card,
+            },
         },
         "seed": c["seed"],
         "device": c["device"],

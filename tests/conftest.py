@@ -17,7 +17,7 @@ def pytest_configure() -> None:
     if sys.platform != "win32" and "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", ""):
         import resource
 
-        resource.setrlimit(resource.RLIMIT_AS, (CAP, CAP))
+        resource.setrlimit(resource.RLIMIT_DATA, (CAP, CAP))
 
 
 def rand(rng: random.Random, depth: int) -> tuple[str, ...]:

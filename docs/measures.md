@@ -173,7 +173,12 @@ sampled from the supervised model per theorem.
 
 - Reach: N ≥ `SAMPLES_PER_CALL` × B samples with no accepted proof bound P
   below `RULE_OF_THREE` / N at confidence `CONFIDENCE`.
-- Solved: P after RL is at least `SOLVED`.
+- Solved: P after RL is at least `SOLVED`. P is estimated as the accepted
+  fraction c / `P_SAMPLES` of `P_SAMPLES` proofs sampled per theorem at
+  temperature `P_TEMPERATURE`, the model's own sampling distribution, as
+  RL samples it; a proof counts only when `check` accepts it and its header
+  is the theorem's sequent. Its standard error is at most
+  0.5 / √`P_SAMPLES`, reached at P = 0.5.
 - Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
   `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction

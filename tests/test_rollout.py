@@ -1,7 +1,10 @@
 """rollouts on cpu: the prompt passk samples from, the stop at qed, the length limits, one generate
 call per prompt length, seeds, log-probabilities against exact likelihood, entropies"""
 
+import hashlib
+import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +20,11 @@ from nd_sandbox.eval.passk import sample
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import header
 from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.rl import rollout as rl
 from nd_sandbox.rl.rollout import logps, pack, prompt, rollout
 
 CORPUS = Path(__file__).parent / "corpus"
+CARD = Path(__file__).parent.parent / "docs" / "data.md"
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
 # no gpu, so no autograd device threads for a forked mutant run
@@ -175,3 +180,77 @@ def test_entropy():
     # padding and the prompt off the mask
     assert bool((~b.mask).any(1).all())
     assert bool((ent[b.mask] > 0).all())
+
+
+def test_buckets_match_card():
+    card = CARD.read_text(encoding="utf-8")
+    got = re.findall(r"^### (\S+)\n\n\d+ theorems, (\d+) in RL-test\.$", card, re.M)
+    assert len(got) == 7
+    assert tuple(k for k, m in got if int(m) > 0) == rl.BUCKETS
+
+
+def fake(prefix: str, n: int, split: str, **kw: Any) -> list[dict[str, Any]]:
+    r = {"goal": "p", "prems": ["p"], "split": split, **kw}
+    return [{"key": f"{prefix}{i}", **r} for i in range(n)]
+
+
+def test_heldout_keys(tmp_path: Path):
+    want: set[str] = set()
+    for name in rl.BUCKETS:
+        rs = fake(f"{name}-a", 3, "rl-train") + fake(f"{name}-b", 2, "rl-test")
+        want |= {r["key"] for r in rs[3:]}
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rs))
+    # not a bucket with a split, never read
+    (tmp_path / "unknown.jsonl").write_text(json.dumps(fake("u", 1, "rl-test")[0]) + "\n")
+    got, sums, test = rl.heldout(tmp_path)
+    assert test == want
+    assert list(got) == list(sums) == list(rl.BUCKETS)
+    for name in rl.BUCKETS:
+        raw = (tmp_path / f"{name}.jsonl").read_bytes()
+        assert sums[name] == hashlib.sha256(raw).hexdigest()
+        assert [r["key"] for r in got[name]] == [json.loads(x)["key"] for x in raw.splitlines()]
+    (tmp_path / "n3-long.jsonl").unlink()
+    with pytest.raises(FileNotFoundError, match="n3-long"):
+        rl.heldout(tmp_path)
+
+
+def test_mixture_ratio():
+    front, base = fake("f", 10, "rl-train", bucket="n2"), fake("b", 40, "")
+    m = rl.Mixture(front, base, 0.25, {"x"}, 0)
+    fk = {r["key"] for r in front}
+    seen: set[str] = set()
+    draws: list[list[str]] = []
+    for _ in range(1000):
+        ks = [r["key"] for r in m.draw(16)]
+        assert len(set(ks)) == 16
+        assert set(ks[:4]) <= fk
+        assert not set(ks[4:]) & fk
+        seen |= set(ks[:4])
+        draws.append(ks)
+    assert seen == fk
+    again = rl.Mixture(front, base, 0.25, set(), 0)
+    assert [[r["key"] for r in again.draw(16)] for _ in range(1000)] == draws
+    other = rl.Mixture(front, base, 0.25, set(), 1)
+    assert [[r["key"] for r in other.draw(16)] for _ in range(1000)] != draws
+    # one pool, the other may be empty
+    assert all(r in base for r in rl.Mixture([], base, 0, set(), 0).draw(16))
+    assert all(r in front for r in rl.Mixture(front, [], 1, set(), 0).draw(10))
+    with pytest.raises(ValueError, match="11 rows from a pool of 10"):
+        rl.Mixture(front, base, 1, set(), 0).draw(11)
+    with pytest.raises(ValueError, match=re.escape("rho 1.5")):
+        rl.Mixture(front, base, 1.5, set(), 0)
+
+
+def test_mixture_trips_on_rl_test():
+    front, base = fake("f", 4, "rl-train"), fake("b", 4, "")
+    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: b2"):
+        rl.Mixture(front, base, 0.5, {"b2"}, 0)
+    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: f1"):
+        rl.Mixture(front, base, 0.5, {"f1"}, 0)
+    with pytest.raises(RuntimeError, match="a frontier row not in rl-train: t0"):
+        rl.Mixture([*front, *fake("t", 1, "rl-test")], base, 0.5, set(), 0)
+    m = rl.Mixture(front, base, 0, {"t0"}, 0)
+    m.base.append(fake("t", 1, "rl-test")[0])
+    # all five base rows drawn
+    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: t0"):
+        m.draw(5)

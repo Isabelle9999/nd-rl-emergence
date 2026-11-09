@@ -1,6 +1,6 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
 sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
-clip ranges, the reference penalty off by default"""
+clip ranges, the reference penalty off by default; what a step logs, and first successes"""
 
 from collections.abc import Sequence
 from typing import Any
@@ -9,10 +9,14 @@ import torch
 from torch import Tensor
 
 from nd_sandbox.data.splits import Row, seq
+from nd_sandbox.data.tokenizer import IDS
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import check, header
+from nd_sandbox.logic.verifier import REFS, check, header, step
 from nd_sandbox.model.gpt import GPT
 from nd_sandbox.rl.rollout import Batch, logps
+
+# rule tokens past the premises and assumptions
+RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
 
 
 def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
@@ -103,3 +107,61 @@ def update(
         opt.zero_grad(set_to_none=True)
         total += x.item()
     return total / m
+
+
+def nesting(text: str) -> int:
+    # an accepted proof only; the most subproofs open at once
+    t = text.split()
+    h = header(t)
+    assert h is not None
+    s, i = h
+    top = 0
+    while t[i:] != ["QED"]:
+        e = t.index(".", i)
+        r = step(s, t[i:e])
+        assert not isinstance(r, str)
+        s, i = r, e + 1
+        top = max(top, len(s.stack))
+    return top
+
+
+def mean(x: Tensor) -> float | None:
+    return float(x.float().mean()) if x.numel() else None
+
+
+def stats(b: Batch, rew: Tensor, ent: Tensor, rows: Sequence[Row]) -> dict[str, Any]:
+    # reward per bucket, entropy at sampled rule and assume tokens, lengths
+    bs = [rows[int(i)].get("bucket", "train") for i in b.row]
+    y = b.ids[:, 1:]
+    rule = b.mask & torch.isin(y, torch.tensor(RULES, device=y.device))
+    assume = b.mask & (y == IDS["ASSUME"])
+    ok = [i for i in range(len(bs)) if rew[i] > 0]
+    by = {k: [i for i, x in enumerate(bs) if x == k] for k in dict.fromkeys(bs)}
+    return {
+        "reward": {k: mean(rew[ix]) for k, ix in by.items()},
+        "entropy": {"rule": mean(ent[rule]), "ASSUME": mean(ent[assume])},
+        "tokens": mean(b.mask.sum(1)),
+        "lines": mean(torch.tensor([b.texts[i].split().count(".") for i in ok])),
+        "rollouts": len(bs),
+    }
+
+
+def first(
+    events: dict[str, dict[str, Any]],
+    b: Batch,
+    rew: Tensor,
+    rows: Sequence[Row],
+    step: int,
+    spent: int,
+) -> None:
+    # the first rewarded rollout per key, in batch order; never overwritten
+    for i, text in enumerate(b.texts):
+        r = rows[int(b.row[i])]
+        if rew[i] > 0 and r["key"] not in events:
+            events[r["key"]] = {
+                "step": step,
+                "B": spent,
+                "bucket": r.get("bucket", "train"),
+                "rules": sorted({x for x in text.split() if x in REFS}),
+                "nesting": nesting(text),
+            }

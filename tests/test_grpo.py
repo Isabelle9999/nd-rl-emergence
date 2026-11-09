@@ -201,3 +201,69 @@ def test_zero_advantage_no_update():
     update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), tiny())
     for k, v in m.state_dict().items():
         assert torch.equal(v, keep[k]), k
+
+
+def test_stats_by_bucket():
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    cut = pos.removesuffix(" QED")
+    rows = [{**row(pos), "bucket": "n2"}, row(other)]
+    b = batch([pos, cut, other, other, cut], [0, 0, 1, 1, 0])
+    rew = torch.tensor([1.0, 0, 1, 1, 0])
+    got = grpo.stats(b, rew, torch.zeros(b.mask.shape), rows)
+    # training rows carry no bucket
+    assert got["reward"] == {"n2": pytest.approx(1 / 3), "train": 1.0}
+    assert list(got["reward"]) == ["n2", "train"]
+    n = [len(x.split("START")[1].split()) for x in b.texts]
+    assert got["tokens"] == pytest.approx(sum(n) / 5)
+    # six lines and three, twice; the cut ones not counted
+    assert got["lines"] == pytest.approx(4.0)
+    assert got["rollouts"] == 5
+    none = grpo.stats(b, torch.zeros(5), torch.zeros(b.mask.shape), rows)
+    assert none["lines"] is None
+    assert none["reward"] == {"n2": 0.0, "train": 0.0}
+
+
+def test_entropy_positions():
+    pos, bare = proof("pos/impi.txt"), proof("pos/goal-is-premise.txt")
+    b = batch([pos, bare], [0, 1])
+    ent = torch.full(b.mask.shape, 100.0)
+    rules: list[str] = []
+    k = 0
+    for j in range(b.mask.size(1)):
+        t = int(b.ids[0, j + 1])
+        if b.mask[0, j] and t in (IDS["IMPE"], IDS["IMPI"]):
+            k += 1
+            ent[0, j] = 2.0 * k
+            rules.append("IMPE" if t == IDS["IMPE"] else "IMPI")
+        elif b.mask[0, j] and t == IDS["ASSUME"]:
+            ent[0, j] = 7.0
+    assert rules == ["IMPE", "IMPE", "IMPI"]
+    rows = [row(pos), row(bare)]
+    got = grpo.stats(b, torch.ones(2), ent, rows)
+    assert got["entropy"] == {"rule": pytest.approx(4.0), "ASSUME": pytest.approx(7.0)}
+    # premises only: no rule and no assume position
+    one = batch([bare], [0])
+    got = grpo.stats(one, torch.ones(1), torch.full(one.mask.shape, 100.0), [row(bare)])
+    assert got["entropy"] == {"rule": None, "ASSUME": None}
+
+
+def test_first_success():
+    pos, deep = proof("pos/impi.txt"), proof("pos/nesting-three.txt")
+    cut = pos.removesuffix(" QED")
+    rows = [{**row(pos), "bucket": "n2"}, row(deep)]
+    b = batch([cut, pos, pos, deep], [0, 0, 0, 1])
+    events: dict[str, dict[str, Any]] = {}
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 3, 100)
+    k0, k1 = rows[0]["key"], rows[1]["key"]
+    one = {"step": 3, "B": 100, "bucket": "n2", "rules": ["ASSUME", "IMPE", "IMPI", "PREM"]}
+    assert events == {k0: {**one, "nesting": 1}}
+    # a later success leaves it
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 1]), rows, 5, 200)
+    two = {"step": 5, "B": 200, "bucket": "train", "rules": ["ASSUME", "IMPI", "REIT"]}
+    assert events == {k0: {**one, "nesting": 1}, k1: {**two, "nesting": 3}}
+    assert list(events) == [k0, k1]
+
+
+def test_nesting():
+    for name, n in (("nesting-three", 3), ("impi", 1), ("andi", 0)):
+        assert grpo.nesting(proof(f"pos/{name}.txt")) == n

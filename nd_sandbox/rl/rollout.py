@@ -1,7 +1,11 @@
 """rollouts: a group of sampled proofs per prompt, each cut after its qed or at the length limit,
-and the log-probability and entropy of every sampled token"""
+and the log-probability and entropy of every sampled token; the prompt mixture, which never draws
+an rl-test theorem"""
 
+import hashlib
+import json
 from collections.abc import Sequence
+from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -11,6 +15,55 @@ from torch.nn import functional
 from nd_sandbox.data.splits import Row
 from nd_sandbox.data.tokenizer import IDS, PAD, decode, encode
 from nd_sandbox.model.gpt import GPT
+
+# the held-out buckets with an rl split
+BUCKETS = ("long", "n2", "n2-long", "n3", "n3-long", "rule")
+
+
+def heldout(data_dir: Path) -> tuple[dict[str, list[Row]], dict[str, str], set[str]]:
+    # rows and sha-256 per bucket file, and every rl-test key
+    rows: dict[str, list[Row]] = {}
+    sums: dict[str, str] = {}
+    for name in BUCKETS:
+        raw = (data_dir / f"{name}.jsonl").read_bytes()
+        rows[name] = [json.loads(x) for x in raw.splitlines()]
+        sums[name] = hashlib.sha256(raw).hexdigest()
+    test = {r["key"] for rs in rows.values() for r in rs if r.get("split") == "rl-test"}
+    return rows, sums, test
+
+
+class Mixture:
+    """frontier rows at ratio rho, the rest base rows, none of them banned"""
+
+    def __init__(
+        self, frontier: Sequence[Row], base: Sequence[Row], rho: float, banned: set[str], seed: int
+    ) -> None:
+        if not 0 <= rho <= 1:
+            raise ValueError(f"rho {rho} outside 0 to 1")
+        for r in frontier:
+            if r.get("split") != "rl-train":
+                raise RuntimeError(f"a frontier row not in rl-train: {r['key']}")
+        self.frontier, self.base = list(frontier), list(base)
+        self.rho, self.banned = rho, banned
+        self.gen = torch.Generator().manual_seed(seed)
+        self.guard(self.frontier + self.base)
+
+    def guard(self, rows: Sequence[Row]) -> None:
+        # a raise, kept under python -O
+        for r in rows:
+            if r["key"] in self.banned:
+                raise RuntimeError(f"an rl-test theorem in an rl prompt: {r['key']}")
+
+    def draw(self, n: int) -> list[Row]:
+        # frontier rows then base rows, each without replacement
+        k = round(self.rho * n)
+        out: list[Row] = []
+        for pool, m in ((self.frontier, k), (self.base, n - k)):
+            if len(pool) < m:
+                raise ValueError(f"{m} rows from a pool of {len(pool)}")
+            out += [pool[i] for i in torch.randperm(len(pool), generator=self.gen)[:m].tolist()]
+        self.guard(out)
+        return out
 
 
 class Batch(NamedTuple):

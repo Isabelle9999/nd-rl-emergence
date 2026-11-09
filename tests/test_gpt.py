@@ -1,6 +1,9 @@
 """the gpt on cpu: shapes, tied weights, the masked loss, the cache, the block limit, stops,
 the size configs"""
 
+import os
+import signal
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +15,8 @@ from nd_sandbox.data.tokenizer import IDS, PAD, VOCAB
 from nd_sandbox.model.gpt import GPT, GPTConfig
 
 CONFIGS = Path(__file__).parent.parent / "configs"
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
 KEYS = {
     "out_dir",
     "train_size",
@@ -185,3 +190,17 @@ def test_configs():
         assert m.wte.weight.shape == (len(VOCAB), c["n_embd"])
         sizes[name] = m.get_num_params(non_embedding=False)
     assert sizes["s"] < sizes["m"] < sizes["l"] < 20_000_000
+
+
+def test_fork_after_matmul():
+    # a forked mutant run reuses this process
+    x = torch.ones(512, 512)
+    want = (x @ x).sum().item()
+    assert torch.get_num_threads() == 1
+    if sys.platform == "win32":
+        return
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(60)
+        os._exit(int((x @ x).sum().item() != want))
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0

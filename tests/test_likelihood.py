@@ -20,6 +20,8 @@ from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import batch
 
 CORPUS = Path(__file__).parent / "corpus"
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
 
 
 def proof(name: str) -> str:

@@ -26,6 +26,8 @@ from nd_sandbox.model.sft import configure, train
 
 CORPUS = Path(__file__).parent / "corpus"
 CONFIGS = Path(__file__).parent.parent / "configs"
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
 
 
 def proof(name: str) -> str:

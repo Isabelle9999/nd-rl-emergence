@@ -22,6 +22,8 @@ from nd_sandbox.model.sft import CONFIG, batch, card, configure, get_lr, load, t
 
 CONFIGS = Path(__file__).parent.parent / "configs"
 POS = sorted((Path(__file__).parent / "corpus" / "pos").glob("*.txt"))
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
 TINY = (
     "--n_layer=1",
     "--n_head=2",

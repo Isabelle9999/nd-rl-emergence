@@ -18,6 +18,7 @@ from nd_sandbox.data.tokenizer import IDS, PAD, decode
 from nd_sandbox.eval import passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.eval.passk import estimate, main, rule_at, sample, score
+from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import Result, check, header
 from nd_sandbox.model.gpt import GPT, GPTConfig
@@ -72,8 +73,16 @@ def test_score_uses_check():
     assert r == Result(False, 3, "rule")
     out = score([a, b], {a["key"]: [pos], b["key"]: [neg, neg]})
     assert out["items"] == out["theorems"] == 2
-    assert out["theorem"][a["key"]] == {"n": 1, "c": 1, "p": 1.0, "pass@1": 1.0}
-    assert out["theorem"][b["key"]] == {"n": 2, "c": 0, "p": 0.0, "pass@1": 0.0}
+    assert out["theorem"][a["key"]] == {"n": 1, "c": 1, "p": 1.0, "upper": 1.0, "pass@1": 1.0}
+    assert out["theorem"][b["key"]] == {
+        "n": 2,
+        "c": 0,
+        "p": 0.0,
+        "upper": upper(2, 0),
+        "pass@1": 0.0,
+    }
+    # no bucket field, one bucket; its largest bound
+    assert out["bucket"] == {"": {"theorems": 2, "reached": 1, "upper": 1.0}}
     assert out["failures"] == {"reason": {r.reason: 2}, "rule": {"IMPE": 2}}
     assert out["rule"]["IMPE"] == {"n": 3, "c": 1, "acc": 1 / 3}
     assert out["rule"]["ASSUME"] == {"n": 1, "c": 1, "acc": 1.0}
@@ -115,7 +124,13 @@ def test_wrong_header_rejected():
     a = row(pos)
     assert row(renamed)["key"] == a["key"]
     out = score([a], {a["key"]: [pos, other, renamed]})
-    assert out["theorem"][a["key"]] == {"n": 3, "c": 1, "p": 1 / 3, "pass@1": pytest.approx(1 / 3)}
+    assert out["theorem"][a["key"]] == {
+        "n": 3,
+        "c": 1,
+        "p": 1 / 3,
+        "upper": upper(3, 1),
+        "pass@1": pytest.approx(1 / 3),
+    }
     assert out["failures"] == {"reason": {"header": 2}, "rule": {"none": 2}}
 
 
@@ -130,7 +145,14 @@ def test_distinct_keys():
     assert out["items"] == 3
     assert out["theorems"] == 1
     assert list(out["theorem"]) == [a["key"]]
-    assert out["theorem"][a["key"]] == {"n": 8, "c": 8, "p": 1.0, "pass@1": 1.0, "pass@8": 1.0}
+    assert out["theorem"][a["key"]] == {
+        "n": 8,
+        "c": 8,
+        "p": 1.0,
+        "upper": 1.0,
+        "pass@1": 1.0,
+        "pass@8": 1.0,
+    }
     assert out["rule"]["IMPI"] == {"n": 8, "c": 8, "acc": 1.0}
     assert out["failures"] == {"reason": {}, "rule": {}}
 
@@ -191,8 +213,15 @@ def test_pass_summary():
 
 
 def test_main(tmp_path: Path):
-    texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi")]
-    rs = [{**row(t), "text": t} for t in [*texts, swap(texts[0]), texts[1]]]
+    texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi", "impe")]
+    # two buckets; impe past the first theorem of its bucket
+    rs = [
+        {**row(t), "text": t, "bucket": b}
+        for t, b in ((texts[0], "a"), (texts[1], "b"), (swap(texts[0]), "a"), (texts[1], "b"))
+    ]
+    rs.append({**row(texts[2]), "text": texts[2], "bucket": "a"})
+    ka, kb, ke = (row(t)["key"] for t in texts)
+    assert len({ka, kb, ke}) == 3
     raw = "".join(json.dumps(x) + "\n" for x in rs).encode()
     for f in ("train.jsonl", "val.jsonl", "rows.jsonl"):
         (tmp_path / f).write_bytes(raw)
@@ -222,7 +251,7 @@ def test_main(tmp_path: Path):
         )["checkpoint"]
     )
     rows = tmp_path / "rows.jsonl"
-    args = [str(ck), str(rows), "--device=cpu", "--n=8", "--chunk=5"]
+    args = [str(ck), str(rows), "--device=cpu", "--n=8", "--chunk=5", "--take=1"]
     a = main([*args, f"--out_dir={tmp_path / 'a'}"])
     b = main([*args, f"--out_dir={tmp_path / 'b'}"])
     c = main([*args, f"--out_dir={tmp_path / 'c'}", "--seed=1"])
@@ -236,7 +265,10 @@ def test_main(tmp_path: Path):
         "data",
         "seed",
         "device",
+        "gpu",
+        "dtype",
         "versions",
+        "seconds",
         "result",
     }
     assert a["args"] == {
@@ -244,9 +276,10 @@ def test_main(tmp_path: Path):
         "rows": str(rows),
         "out_dir": str(tmp_path / "a"),
         "seed": 0,
+        "take": 1,
+        "device": "cpu",
         "n": 8,
         "chunk": 5,
-        "device": "cpu",
     }
     here = Path(__file__).parent
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
@@ -257,10 +290,12 @@ def test_main(tmp_path: Path):
         "path": str(ck),
         "sha256": hashlib.sha256(ck.read_bytes()).hexdigest(),
     }
-    assert a["data"] == {"path": str(rows), "rows": 4, "sha256": hashlib.sha256(raw).hexdigest()}
+    assert a["data"] == {"path": str(rows), "rows": 5, "sha256": hashlib.sha256(raw).hexdigest()}
     assert a["seed"] == 0
     assert c["seed"] == 1
     assert a["device"] == "cpu"
+    assert a["gpu"] is None
+    assert a["dtype"] == "float32"
     assert a["versions"] == {
         "python": platform.python_version(),
         "torch": torch.__version__,
@@ -271,9 +306,33 @@ def test_main(tmp_path: Path):
     assert res["theorems"] == 2
     assert [v["n"] for v in res["theorem"].values()] == [8, 8]
     assert set(res["pass"]) == {"pass@1", "pass@8"}
+    # one theorem per bucket, the bucket's values its theorem's
+    per = res["theorem"]
+    assert list(per) == [ka, kb]
+    for v in per.values():
+        assert v["upper"] == upper(v["n"], v["c"])
+    assert res["bucket"] == {
+        x: {"theorems": 1, "reached": int(per[k]["c"] > 0), "upper": per[k]["upper"]}
+        for x, k in (("a", ka), ("b", kb))
+    }
+    # the sampling of each scored theorem timed
+    assert set(a["seconds"]) == set(per)
+    assert all(v > 0 for v in a["seconds"].values())
     # the seed decides the samples
     assert a["result"] == b["result"]
     assert a["result"] != c["result"]
+    # every theorem at take 0
+    d = main([*args[:-1], f"--out_dir={tmp_path / 'd'}"])["result"]
+    assert d["items"] == 5
+    assert list(d["theorem"]) == [ka, kb, ke]
+    assert d["theorem"][ka] == per[ka]
+    assert d["bucket"]["a"] == {
+        "theorems": 2,
+        "reached": sum(d["theorem"][k]["c"] > 0 for k in (ka, ke)),
+        "upper": max(d["theorem"][k]["upper"] for k in (ka, ke)),
+    }
+    with pytest.raises(ValueError, match="negative"):
+        main([*args[:-1], f"--out_dir={tmp_path / 'e'}", "--take=-1"])
     with pytest.raises(ValueError, match=r"run\.json exists"):
         main([*args, f"--out_dir={tmp_path / 'a'}"])
     assert (tmp_path / "a" / "run.json").read_bytes() == disk

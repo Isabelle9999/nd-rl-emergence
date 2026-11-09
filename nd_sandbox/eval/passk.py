@@ -1,12 +1,14 @@
-"""pass@k by check alone: per theorem, per rule, and failures by the checker's first failing line;
-the seeded samples it scores, and a run file per scored checkpoint
+"""pass@k by check alone: per theorem, per rule, per bucket, and failures by the checker's first
+failing line; the seeded samples it scores, timed, and a run file per scored checkpoint
 
-python -m nd_sandbox.eval.passk <ckpt> <rows.jsonl> --out_dir=<dir> [--seed= --n= --chunk=]"""
+python -m nd_sandbox.eval.passk <ckpt> <rows.jsonl> --out_dir=<dir> [--seed= --take= --n= --chunk=]
+"""
 
 import argparse
 import hashlib
 import json
 import platform
+import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -18,6 +20,7 @@ import torch
 from nd_sandbox.data.splits import Row, Seq, seq
 from nd_sandbox.data.tokenizer import IDS, decode, encode
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
+from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header
 from nd_sandbox.model.gpt import GPT, GPTConfig
@@ -83,8 +86,11 @@ def rule_at(text: str, line: int) -> str:
 def score(rows: Sequence[Row], samples: Mapping[str, Iterable[str]]) -> dict[str, Any]:
     # each distinct key once, its samples read once; a proof must state one of its key's sequents
     seqs: dict[str, set[Seq]] = {}
+    # the first row's bucket
+    bs: dict[str, str] = {}
     for r in rows:
         seqs.setdefault(r["key"], set()).add(seq(r))
+        bs.setdefault(r["key"], r.get("bucket", ""))
     per: dict[str, dict[str, Any]] = {}
     used: Counter[str] = Counter()
     good: Counter[str] = Counter()
@@ -108,30 +114,43 @@ def score(rows: Sequence[Row], samples: Mapping[str, Iterable[str]]) -> dict[str
                 # accepted for another sequent
                 reasons[r.reason if not r.ok else "header"] += 1
                 lines[rule_at(text, r.line)] += 1
-        per[k] = {"n": n, "c": c, "p": c / n}
+        per[k] = {"n": n, "c": c, "p": c / n, "upper": upper(n, c)}
         per[k].update({f"pass@{j}": estimate(n, c, j) for j in KS if j <= n})
     # the mean over theorems, for each k every theorem reaches
     js = [j for j in KS if per and all(j <= v["n"] for v in per.values())]
+    bucket: dict[str, dict[str, Any]] = {}
+    for k, v in per.items():
+        b = bucket.setdefault(bs[k], {"theorems": 0, "reached": 0, "upper": 0.0})
+        b["theorems"] += 1
+        b["reached"] += v["c"] > 0
+        b["upper"] = max(b["upper"], v["upper"])
     return {
         "items": len(rows),
         "theorems": len(seqs),
         "pass": {f"pass@{j}": sum(v[f"pass@{j}"] for v in per.values()) / len(per) for j in js},
         "theorem": per,
+        "bucket": bucket,
         "rule": {x: {"n": used[x], "c": good[x], "acc": good[x] / used[x]} for x in used},
         "failures": {"reason": dict(reasons), "rule": dict(lines)},
     }
 
 
-def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
-    a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.passk")
+def parser(prog: str) -> argparse.ArgumentParser:
+    # the arguments every scoring run takes
+    a = argparse.ArgumentParser(prog=prog)
     a.add_argument("ckpt", type=Path, help="a checkpoint from sft")
-    a.add_argument("rows", type=Path, help="jsonl rows: key, goal, prems")
+    a.add_argument("rows", type=Path, help="jsonl rows: key, goal, prems, and bucket, proof")
     a.add_argument("--out_dir", type=Path, required=True)
     a.add_argument("--seed", type=int, default=0)
-    a.add_argument("--n", type=int, default=P_SAMPLES, help="samples per theorem")
-    a.add_argument("--chunk", type=int, default=P_SAMPLES, help="rows per generate call")
+    a.add_argument("--take", type=int, default=0, help="theorems per bucket in file order, 0 all")
     a.add_argument("--device", default="cuda")
-    args = a.parse_args(argv)
+    return a
+
+
+def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
+    # the model, the rows taken, the run file before its result
+    if args.take < 0:
+        raise ValueError(f"--take {args.take} is negative")
     out: Path = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory
@@ -158,6 +177,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         },
         "seed": args.seed,
         "device": args.device,
+        "gpu": torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else None,
+        "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),
         "versions": {
             "python": platform.python_version(),
             "torch": str(torch.__version__),
@@ -165,18 +186,41 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         },
         "result": None,
     }
-    save(out / "run.json", run)
+    # the first take keys of each bucket, by the first row's bucket
+    bs: dict[str, str] = {}
+    kept: Counter[str] = Counter()
+    keep: set[str] = set()
+    for r in rows:
+        if r["key"] not in bs:
+            b = bs[r["key"]] = r.get("bucket", "")
+            if not args.take or kept[b] < args.take:
+                keep.add(r["key"])
+                kept[b] += 1
+    return model, [r for r in rows if r["key"] in keep], run
+
+
+def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
+    a = parser("python -m nd_sandbox.eval.passk")
+    a.add_argument("--n", type=int, default=P_SAMPLES, help="samples per theorem")
+    a.add_argument("--chunk", type=int, default=P_SAMPLES, help="rows per generate call")
+    args = a.parse_args(argv)
+    model, rows, run = begin(args)
+    run["seconds"] = {}
+    save(args.out_dir / "run.json", run)
     first: dict[str, Row] = {}
     for r in rows:
         first.setdefault(r["key"], r)
 
     def texts(r: Row) -> Iterator[str]:
-        # a seed per theorem, sampled only when scored
+        # a seed per theorem, sampled only when scored; wall-clock of the sampling alone
         h = hashlib.sha256(f"{args.seed} {r['key']}".encode()).digest()
-        yield from sample(model, r, int.from_bytes(h[:8], "big"), args.n, args.chunk)
+        t = time.perf_counter()
+        out = sample(model, r, int.from_bytes(h[:8], "big"), args.n, args.chunk)
+        run["seconds"][r["key"]] = time.perf_counter() - t
+        yield from out
 
     run["result"] = score(rows, {k: texts(r) for k, r in first.items()})
-    save(out / "run.json", run)
+    save(args.out_dir / "run.json", run)
     return run
 
 

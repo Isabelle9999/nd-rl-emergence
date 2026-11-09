@@ -5,6 +5,7 @@ import hashlib
 import json
 import platform
 import subprocess
+import sys
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,11 @@ TINY = (
     "--batch_size=8",
     "--eval_iters=2",
     "--warmup_iters=0",
+)
+NOPROBE = (
+    "import torch\ndef boom():\n    raise RuntimeError('cuda probed')\n"
+    "torch.cuda.is_available = boom\nfrom nd_sandbox.model import sft\n"
+    "print(sft.CONFIG['device'], sft.CONFIG['dtype'])"
 )
 
 
@@ -300,3 +306,9 @@ def test_block_size(tmp_path: Path):
     setup(tmp_path, train_rows=[*(proof(p) for p in POS[:7]), long])
     with pytest.raises(ValueError, match=f"train.jsonl:8: {BLOCK_SIZE + 1} tokens, block size"):
         train(cfg(tmp_path))
+
+
+def test_import_no_cuda_probe():
+    # a forked mutant run inherits what the import set up
+    r = subprocess.run([sys.executable, "-c", NOPROBE], capture_output=True, text=True, check=True)
+    assert r.stdout.split() == ["cuda", "bfloat16"]

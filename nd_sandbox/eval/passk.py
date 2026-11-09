@@ -130,7 +130,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--n", type=int, default=P_SAMPLES, help="samples per theorem")
     a.add_argument("--chunk", type=int, default=P_SAMPLES, help="rows per generate call")
-    a.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    a.add_argument("--device", default="cuda")
     args = a.parse_args(argv)
     out: Path = args.out_dir
     out.mkdir(parents=True, exist_ok=True)

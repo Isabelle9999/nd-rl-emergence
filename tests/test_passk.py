@@ -277,3 +277,15 @@ def test_main(tmp_path: Path):
     with pytest.raises(ValueError, match=r"run\.json exists"):
         main([*args, f"--out_dir={tmp_path / 'a'}"])
     assert (tmp_path / "a" / "run.json").read_bytes() == disk
+
+
+def test_main_no_cuda_probe(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    def boom() -> bool:
+        raise RuntimeError("cuda probed")
+
+    monkeypatch.setattr(torch.cuda, "is_available", boom)
+    # the defaults, built without a probe
+    with pytest.raises(SystemExit) as e:
+        main(["--help"])
+    assert e.value.code == 0
+    assert "--device" in capsys.readouterr().out

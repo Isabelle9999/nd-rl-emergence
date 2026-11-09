@@ -49,9 +49,9 @@ grad_clip = 1.0
 warmup_iters = 500
 lr_decay_iters = 31_250
 min_lr = 1e-4
-# system
-device = "cuda" if torch.cuda.is_available() else "cpu"
-dtype = "bfloat16" if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else "float32"
+# system, no cuda probe on import
+device = "cuda"
+dtype = "bfloat16"
 
 CONFIG = {
     k: v

@@ -203,7 +203,26 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
     assert early["data"]["val"] == run["data"]["val"]
     with pytest.raises(ValueError, match="8 rows, fewer than 9"):
-        train(cfg(tmp_path, "--train_size=9"))
+        train(cfg(tmp_path, "--train_size=9", f"--out_dir={tmp_path / 'short'}"))
+
+
+def test_one_run_per_dir(tmp_path: Path):
+    setup(tmp_path)
+    c = cfg(tmp_path, "--max_iters=1", "--eval_interval=1")
+    out = Path(c["out_dir"])
+    train(c)
+    first = (out / "run.json").read_bytes()
+    ck = (out / "ckpt.pt").read_bytes()
+    with pytest.raises(ValueError, match=r"run\.json exists"):
+        train(cfg(tmp_path, "--max_iters=1", "--eval_interval=1", "--seed=1"))
+    assert (out / "run.json").read_bytes() == first
+    assert (out / "ckpt.pt").read_bytes() == ck
+    # a checkpoint alone
+    (tmp_path / "lone").mkdir()
+    (tmp_path / "lone" / "ckpt.pt").write_bytes(ck)
+    with pytest.raises(ValueError, match=r"ckpt\.pt exists"):
+        train(cfg(tmp_path, f"--out_dir={tmp_path / 'lone'}"))
+    assert not (tmp_path / "lone" / "run.json").exists()
 
 
 def test_overrides(tmp_path: Path):

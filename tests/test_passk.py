@@ -7,11 +7,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
+from nd_sandbox.data.tokenizer import IDS, PAD, decode
 from nd_sandbox.eval import passk
-from nd_sandbox.eval.passk import estimate, rule_at, score
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
+from nd_sandbox.eval.passk import estimate, rule_at, sample, score
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import Result, check, header
+from nd_sandbox.model.gpt import GPT, GPTConfig
 
 CORPUS = Path(__file__).parent / "corpus"
 
@@ -122,3 +126,37 @@ def test_distinct_keys():
     assert out["theorem"][a["key"]] == {"n": 8, "c": 8, "p": 1.0, "pass@1": 1.0, "pass@8": 1.0}
     assert out["rule"]["IMPI"] == {"n": 8, "c": 8, "acc": 1.0}
     assert out["failures"] == {"reason": {}, "rule": {}}
+
+
+def test_sample():
+    torch.manual_seed(0)
+    # six free tokens after the prompt
+    m = GPT(GPTConfig(n_layer=2, n_head=2, n_embd=32, block_size=16)).eval()
+    r = row(proof("pos/impe.txt"))
+    head = f"GOAL {r['goal']} PREMS {' '.join(f'{p} ;' for p in r['prems'])} START"
+    s = len(head.split())
+    assert s == 10
+    texts = sample(m, r, torch.Generator().manual_seed(0))
+    assert texts == sample(m, r, torch.Generator().manual_seed(0))
+    assert texts != sample(m, r, torch.Generator().manual_seed(1))
+    assert len(sample(m, r, torch.Generator().manual_seed(0), 3)) == 3
+    assert len(texts) == P_SAMPLES
+    x = torch.tensor([[IDS[t] for t in head.split()]] * P_SAMPLES)
+    g = torch.Generator().manual_seed(0)
+    raw = m.generate(x, 16, temperature=P_TEMPERATURE, stop=IDS["QED"], generator=g).tolist()
+    cut = 0
+    for text, ids in zip(texts, raw, strict=True):
+        assert text.startswith(head + " ")
+        t = text.split()
+        if "QED" in t[s:]:
+            # the stop, then only padding dropped
+            assert t.index("QED", s) == len(t) - 1
+            assert set(ids[len(t) :]) <= {IDS[PAD]}
+            cut += len(ids) > len(t)
+        else:
+            assert len(t) == 16
+        assert text == decode(ids[: len(t)])
+    assert 0 < cut < P_SAMPLES
+    # every sample scored
+    out = score([r], {r["key"]: texts})
+    assert out["theorem"][r["key"]]["n"] == P_SAMPLES

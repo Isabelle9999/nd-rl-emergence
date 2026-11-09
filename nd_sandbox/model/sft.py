@@ -161,6 +161,10 @@ def save(path: Path, run: dict[str, Any]) -> None:
 def train(c: dict[str, Any]) -> dict[str, Any]:
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
+    # one run per directory
+    for f in ("run.json", "ckpt.pt"):
+        if (out / f).exists():
+            raise ValueError(f"{out}: {f} exists")
     device_type = "cuda" if "cuda" in c["device"] else "cpu"
     # float32 on cpu
     dt = c["dtype"] if device_type == "cuda" else "float32"

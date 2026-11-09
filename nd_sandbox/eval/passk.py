@@ -1,14 +1,41 @@
-"""pass@k by check alone: per theorem, per rule, and failures by the checker's first failing line"""
+"""pass@k by check alone: per theorem, per rule, and failures by the checker's first failing line;
+the seeded samples it scores"""
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import torch
+
 from nd_sandbox.data.splits import Row, Seq, seq
+from nd_sandbox.data.tokenizer import IDS, decode, encode
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header
+from nd_sandbox.model.gpt import GPT
 
 KS = (1, 8, 64)
+
+
+@torch.no_grad()
+def sample(model: GPT, r: Row, generator: torch.Generator, n: int = P_SAMPLES) -> list[str]:
+    # n proofs of the row's sequent, each cut after its qed; a row without one kept whole
+    head = " ".join(["GOAL", r["goal"], "PREMS", *(f"{p} ;" for p in r["prems"]), "START"])
+    x = torch.tensor([encode(head)] * n, device=next(model.parameters()).device)
+    out = model.generate(
+        x,
+        model.config.block_size,
+        temperature=P_TEMPERATURE,
+        stop=IDS["QED"],
+        generator=generator,
+    )
+    s, q = x.size(1), IDS["QED"]
+    texts: list[str] = []
+    for ids in out.tolist():
+        if q in ids[s:]:
+            ids = ids[: ids.index(q, s) + 1]
+        texts.append(decode(ids))
+    return texts
 
 
 def estimate(n: int, c: int, k: int) -> float:

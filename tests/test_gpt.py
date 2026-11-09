@@ -103,6 +103,25 @@ def test_cache_matches():
         torch.testing.assert_close(chunk, full, atol=1e-5, rtol=0)
 
 
+def test_generator():
+    torch.manual_seed(0)
+    m = tiny()
+    x = prompt(3, 4)
+
+    def run(seed: int, cache: bool = True) -> torch.Tensor:
+        return m.generate(x, 20, cache=cache, generator=torch.Generator().manual_seed(seed))
+
+    state = torch.get_rng_state()
+    a = run(0)
+    # the global rng untouched
+    assert torch.equal(torch.get_rng_state(), state)
+    torch.manual_seed(5)
+    assert torch.equal(a, run(0))
+    assert torch.equal(a, run(0, cache=False))
+    assert not torch.equal(a, run(1))
+    assert a.shape == (3, 24)
+
+
 def test_block_limit():
     torch.manual_seed(0)
     m = tiny(block_size=16)

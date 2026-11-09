@@ -180,6 +180,7 @@ class GPT(nn.Module):
         top_k: int | None = None,
         stop: int | None = None,
         cache: bool = True,
+        generator: torch.Generator | None = None,
     ) -> Tensor:
         if idx.size(1) > self.config.block_size:
             raise ValueError(
@@ -198,7 +199,7 @@ class GPT(nn.Module):
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                 logits[logits < v[:, [-1]]] = -float("Inf")
             probs = functional.softmax(logits, dim=-1)
-            idx_next = torch.multinomial(probs, num_samples=1)
+            idx_next = torch.multinomial(probs, num_samples=1, generator=generator)
             # stopped rows pad
             idx_next = idx_next.masked_fill(done, IDS[PAD])
             idx = torch.cat((idx, idx_next), dim=1)

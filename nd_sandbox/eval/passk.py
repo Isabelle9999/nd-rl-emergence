@@ -23,6 +23,7 @@ from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header
+from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
 
@@ -162,6 +163,9 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
     model.to(args.device).eval()
     raw = args.rows.read_bytes()
     rows: list[Row] = [json.loads(x) for x in raw.splitlines()]
+    digest = hashlib.sha256(raw).hexdigest()
+    # against the dataset card
+    card = sft.carded(args.rows, len(rows), digest, sft.card(sft.CARD))
     run: dict[str, Any] = {
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "commit": git("rev-parse", "HEAD"),
@@ -173,7 +177,8 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
         "data": {
             "path": str(args.rows),
             "rows": len(rows),
-            "sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": digest,
+            "carded": card,
         },
         "seed": args.seed,
         "device": args.device,

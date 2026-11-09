@@ -22,6 +22,7 @@ from nd_sandbox.eval.passk import estimate, main, rule_at, sample, score
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import Result, check, header
+from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import configure, train
 
@@ -217,7 +218,7 @@ def test_pass_summary():
     assert score([], {})["pass"] == {}
 
 
-def test_main(tmp_path: Path):
+def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi", "impe")]
     # two buckets; impe past the first theorem of its bucket
     rs = [
@@ -295,7 +296,8 @@ def test_main(tmp_path: Path):
         "path": str(ck),
         "sha256": hashlib.sha256(ck.read_bytes()).hexdigest(),
     }
-    assert a["data"] == {"path": str(rows), "rows": 5, "sha256": hashlib.sha256(raw).hexdigest()}
+    digest = hashlib.sha256(raw).hexdigest()
+    assert a["data"] == {"path": str(rows), "rows": 5, "sha256": digest, "carded": False}
     assert a["seed"] == 0
     assert c["seed"] == 1
     assert a["device"] == "cpu"
@@ -341,6 +343,16 @@ def test_main(tmp_path: Path):
     with pytest.raises(ValueError, match=r"run\.json exists"):
         main([*args, f"--out_dir={tmp_path / 'a'}"])
     assert (tmp_path / "a" / "run.json").read_bytes() == disk
+    # against the dataset card
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+    md.write_text(f"| rows.jsonl | 5 | `{digest}` |\n", encoding="utf-8")
+    assert main([*args, f"--out_dir={tmp_path / 'f'}"])["data"]["carded"] is True
+    # listed with this row count, another digest
+    md.write_text(f"| rows.jsonl | 5 | `{'0' * 64}` |\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"5 rows, sha256 [0-9a-f]{64}, the card has 0{64}"):
+        main([*args, f"--out_dir={tmp_path / 'g'}"])
+    assert not (tmp_path / "g" / "run.json").exists()
 
 
 def test_main_no_cuda_probe(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):

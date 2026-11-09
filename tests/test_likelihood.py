@@ -108,6 +108,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert json.loads((tmp_path / "all" / "run.json").read_text(encoding="utf-8")) == run
     assert set(run["args"]) == {"ckpt", "rows", "out_dir", "seed", "take", "device"}
     assert run["data"]["rows"] == 4
+    assert run["data"]["carded"] is False
     assert "seconds" not in run
     (la, pa), (le, pe) = logprob(m, a), logprob(m, e)
     want = {

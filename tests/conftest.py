@@ -1,5 +1,5 @@
 """seeded random formulas within the frozen bounds, shared by the property tests;
-a memory cap on mutant runs"""
+a memory cap on mutant runs, counted from the data segment the process already holds"""
 
 import os
 import random
@@ -17,7 +17,10 @@ def pytest_configure() -> None:
     if sys.platform != "win32" and "__mutmut_" in os.environ.get("MUTANT_UNDER_TEST", ""):
         import resource
 
-        resource.setrlimit(resource.RLIMIT_DATA, (CAP, CAP))
+        # held by the fork parent
+        with open("/proc/self/status") as f:
+            held = next(int(s.split()[1]) for s in f if s.startswith("VmData:")) << 10
+        resource.setrlimit(resource.RLIMIT_DATA, (held + CAP, held + CAP))
 
 
 def rand(rng: random.Random, depth: int) -> tuple[str, ...]:

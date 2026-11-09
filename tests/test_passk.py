@@ -4,6 +4,7 @@ unsound acceptance, wrong headers, distinct keys, the summary, the run file from
 import hashlib
 import json
 import math
+import os
 import platform
 import re
 import subprocess
@@ -28,6 +29,8 @@ CORPUS = Path(__file__).parent / "corpus"
 CONFIGS = Path(__file__).parent.parent / "configs"
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
 def proof(name: str) -> str:

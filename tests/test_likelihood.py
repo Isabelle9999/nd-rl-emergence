@@ -3,6 +3,7 @@ file of checked proofs from a checkpoint"""
 
 import json
 import math
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ from nd_sandbox.model.sft import batch
 CORPUS = Path(__file__).parent / "corpus"
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
 def proof(name: str) -> str:

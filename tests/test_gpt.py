@@ -17,6 +17,8 @@ from nd_sandbox.model.gpt import GPT, GPTConfig
 CONFIGS = Path(__file__).parent.parent / "configs"
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
 KEYS = {
     "out_dir",
     "train_size",
@@ -203,4 +205,26 @@ def test_fork_after_matmul():
     if pid == 0:
         signal.alarm(60)
         os._exit(int((x @ x).sum().item() != want))
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def test_fork_after_backward():
+    # a forked mutant run trains after this process has
+    def grad() -> float:
+        w = torch.ones(4, requires_grad=True)
+        (w * w).sum().backward()
+        assert w.grad is not None
+        return w.grad.sum().item()
+
+    want = grad()
+    assert torch.cuda.device_count() == 0
+    if sys.platform == "win32":
+        return
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(60)
+        try:
+            os._exit(int(grad() != want))
+        finally:
+            os._exit(2)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0

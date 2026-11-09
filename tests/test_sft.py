@@ -3,6 +3,7 @@ the dataset card, the overrides, the block limit"""
 
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -24,6 +25,8 @@ CONFIGS = Path(__file__).parent.parent / "configs"
 POS = sorted((Path(__file__).parent / "corpus" / "pos").glob("*.txt"))
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
 TINY = (
     "--n_layer=1",
     "--n_head=2",

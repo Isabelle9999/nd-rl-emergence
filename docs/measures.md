@@ -92,8 +92,8 @@ the oracle returns for each sequent are models of the program
 with a seed; the card in `data.md` gives, per bucket, how many have no
 shorter candidate proof, how many have a shorter one, how many are
 unsettled, and the largest gap. In a bucket beyond `K_TRAIN` a shorter
-candidate proof can fall within it, so membership there rests on the
-oracle's bound wherever the audit does not settle it.
+candidate proof can fall within it; the audit only reports and moves no
+theorem, so membership there rests on the oracle's bound.
 
 These checks hold the oracle to the full system. Every proof it returns is
 accepted by `check`. On the corpus and the valid sequents of the shared

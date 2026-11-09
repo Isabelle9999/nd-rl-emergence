@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 from collections import Counter
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -174,27 +175,52 @@ def test_planted(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize(
-    ("name", "value", "error"),
-    [("rl_min", 10**6, "RL-test theorems"), ("BLOCK_SIZE", 1, "tokens"), ("TOL", -1, "controls")],
+    ("block", "tol", "rl_min", "error"),
+    [
+        (7, 1.0, 10**6, "RL-test theorems"),
+        (6, 1.0, 0, "tokens"),
+        (7, 0.05, 0, "controls"),
+        (7, 1.0, 0, None),
+    ],
 )
-def test_build_stops(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: int, error: str
+def test_build_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block: int,
+    tol: float,
+    rl_min: int,
+    error: str | None,
 ):
+    # every proof 7 tokens, every smd 0.05
     monkeypatch.setattr(splits, "SHARD", 300)
-    kw = {"rl_min": 0}
-    if name == "rl_min":
-        kw["rl_min"] = value
-    else:
-        monkeypatch.setattr(splits, name, value)
-    with pytest.raises(RuntimeError, match=error):
-        splits.build(
-            tmp_path, samples=1500, sizes=(100,), rule_size=10, val=10, ctrl=900, procs=1, **kw
+    monkeypatch.setattr(splits, "encode", lambda s: [0] * 7)
+    monkeypatch.setattr(splits, "smd", lambda a, b: 0.05)
+    monkeypatch.setattr(splits, "BLOCK_SIZE", block)
+    monkeypatch.setattr(splits, "TOL", tol)
+
+    def go() -> str:
+        return splits.build(
+            tmp_path,
+            samples=1500,
+            sizes=(100,),
+            rule_size=10,
+            val=10,
+            ctrl=900,
+            procs=1,
+            rl_min=rl_min,
         )
 
+    if error is None:
+        go()
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            go()
 
-def test_nests_less(monkeypatch: pytest.MonkeyPatch):
+
+@pytest.mark.parametrize("n", [9, -1])
+def test_nests_less(monkeypatch: pytest.MonkeyPatch, n: int):
     init(Index([]), set())
-    monkeypatch.setattr(splits, "nesting", lambda *a: 9)
+    monkeypatch.setattr(splits, "nesting", lambda *a: n)
     with pytest.raises(RuntimeError, match="nests less"):
         train_shard((TRAIN, 0, 0))
 
@@ -222,14 +248,17 @@ def test_drops_stop_at_the_last_line(monkeypatch: pytest.MonkeyPatch):
 
 def test_label_routes(monkeypatch: pytest.MonkeyPatch):
     x = next(iter(generate(Params(), 1, 0)))
-    for n, lines, rule, want in [
-        (-1, 5, False, "unknown"),
-        (-1, 5, True, "unknown"),
-        (4, 5, False, "n4"),
-        (4, K_TRAIN + 1, False, "n4-long"),
+    for known, n, lines, rule, want in [
+        (True, -1, 5, False, "unknown"),
+        (True, -1, 5, True, "unknown"),
+        (False, 2, 5, False, "unknown"),
+        (True, 4, 5, False, "n4"),
+        (True, 4, K_TRAIN + 1, False, "n4-long"),
     ]:
         monkeypatch.setattr(
-            splits, "search", lambda *a, n=n, lines=lines: Labels(True, lines, n, ("x",))
+            splits,
+            "search",
+            lambda *a, known=known, n=n, lines=lines: Labels(known, lines, n, ("x",)),
         )
         monkeypatch.setattr(splits, "needs_negelim", lambda *a: True)
         r = label(x, rule)
@@ -259,4 +288,13 @@ def test_validation_drops_covers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     val = [json.loads(x) for x in (tmp_path / "val.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(val) == 30
     assert not any(odd(r["key"]) for r in val)
-    assert "| validation | covers a held-out theorem |" in card
+    want = kept = 0
+    for k in count():
+        for x in generate(TRAIN, 300, 4 * 1_000_003 + k):
+            if kept < 30 and hashed(x.key) == 0:
+                want += odd(x.key)
+                kept += not odd(x.key)
+        if kept == 30:
+            break
+    assert want > 0
+    assert f"| validation | covers a held-out theorem |\n|---|---|\n| proofs | {want} |" in card

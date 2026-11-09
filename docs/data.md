@@ -97,8 +97,9 @@ Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
    not label, or whose N\* passes `NEST_CAP`, goes to `unknown`, outside
    every ladder. Each bucket is split into RL-train and RL-test by a seeded
    hash of the key. L\* is the oracle's upper bound, so a theorem in a
-   bucket beyond `K_TRAIN` can have a proof within it: the L\* audit card
-   counts the ones it finds.
+   bucket beyond `K_TRAIN` can have a proof within it. The L\* audit card
+   counts, in a sample of each bucket, the theorems with any shorter
+   candidate proof; no theorem moves bucket.
 2. Controls. Every theorem of `n2`, `n3` and `rule` gets at most one
    control: a theorem from the training distribution (`RULE` for `rule`)
    with the same L\*, premises, distinct atoms, goal depth, premise depth

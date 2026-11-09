@@ -15,6 +15,7 @@ import torch
 
 from nd_sandbox.bounds import BLOCK_SIZE
 from nd_sandbox.data.tokenizer import IDS, PAD, encode
+from nd_sandbox.model import sft
 from nd_sandbox.model.sft import CONFIG, batch, configure, get_lr, load, train
 
 CONFIGS = Path(__file__).parent.parent / "configs"
@@ -127,6 +128,38 @@ def test_seed_repeats(tmp_path: Path):
     assert a["evals"] == b["evals"]
     assert a["evals"] != c["evals"]
     assert a["evals"][0]["train"] != c["evals"][0]["train"]
+
+
+def test_seed_init_and_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    setup(tmp_path)
+    seen: list[list[int]] = []
+
+    def wrap(rows: Any, ix: torch.Tensor, device: str = "cpu") -> Any:
+        # training batches only, evals run without grad
+        if torch.is_grad_enabled():
+            seen.append(ix.tolist())
+        return batch(rows, ix, device)
+
+    monkeypatch.setattr(sft, "batch", wrap)
+    init: list[dict[str, torch.Tensor]] = []
+    order: list[list[list[int]]] = []
+    for d, s in (("a", 0), ("b", 0), ("c", 1)):
+        # no step: the initial weights
+        run = train(cfg(tmp_path, "--max_iters=0", f"--seed={s}", f"--out_dir={tmp_path / d}"))
+        init.append(torch.load(run["checkpoint"])["model"])
+        assert seen == []
+        over = ("--max_iters=3", "--gradient_accumulation_steps=2", f"--seed={s}")
+        train(cfg(tmp_path, *over, f"--out_dir={tmp_path / (d + 'x')}"))
+        order.append(seen[:])
+        seen.clear()
+    a, b, c = init
+    mats = [k for k in a if a[k].dim() == 2]
+    assert mats
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert not any(torch.equal(a[k], c[k]) for k in mats)
+    assert len(order[0]) == 6
+    assert order[0] == order[1]
+    assert order[0] != order[2]
 
 
 def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

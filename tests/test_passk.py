@@ -1,23 +1,30 @@
 """pass@k: the estimator against the direct formula, check as the only judge, the halt on an
-unsound acceptance, wrong headers, distinct keys"""
+unsound acceptance, wrong headers, distinct keys, the summary, the run file from a checkpoint"""
 
+import hashlib
+import json
 import math
+import platform
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 
 from nd_sandbox.data.tokenizer import IDS, PAD, decode
 from nd_sandbox.eval import passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
-from nd_sandbox.eval.passk import estimate, rule_at, sample, score
+from nd_sandbox.eval.passk import estimate, main, rule_at, sample, score
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import Result, check, header
 from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.model.sft import configure, train
 
 CORPUS = Path(__file__).parent / "corpus"
+CONFIGS = Path(__file__).parent.parent / "configs"
 
 
 def proof(name: str) -> str:
@@ -136,11 +143,17 @@ def test_sample():
     head = f"GOAL {r['goal']} PREMS {' '.join(f'{p} ;' for p in r['prems'])} START"
     s = len(head.split())
     assert s == 10
-    texts = sample(m, r, torch.Generator().manual_seed(0))
-    assert texts == sample(m, r, torch.Generator().manual_seed(0))
-    assert texts != sample(m, r, torch.Generator().manual_seed(1))
-    assert len(sample(m, r, torch.Generator().manual_seed(0), 3)) == 3
+    texts = sample(m, r, 0)
+    assert texts == sample(m, r, 0)
+    assert texts != sample(m, r, 1)
+    assert len(sample(m, r, 0, 3)) == 3
     assert len(texts) == P_SAMPLES
+    # chunks continue one stream
+    parts = sample(m, r, 0, 7, 3)
+    assert len(parts) == 7
+    assert parts[:3] == sample(m, r, 0, 3)
+    assert parts[3:6] != parts[:3]
+    assert parts == sample(m, r, 0, 7, 3)
     x = torch.tensor([[IDS[t] for t in head.split()]] * P_SAMPLES)
     g = torch.Generator().manual_seed(0)
     raw = m.generate(x, 16, temperature=P_TEMPERATURE, stop=IDS["QED"], generator=g).tolist()
@@ -160,3 +173,107 @@ def test_sample():
     # every sample scored
     out = score([r], {r["key"]: texts})
     assert out["theorem"][r["key"]]["n"] == P_SAMPLES
+
+
+def test_pass_summary():
+    pos, neg = proof("pos/impi.txt"), proof("neg/rule-impe-swapped.txt")
+    a, b = row(pos), row(neg)
+    # read once, counted as read
+    out = score([a, b], {a["key"]: iter([pos, neg] * 4), b["key"]: iter([neg] * 8)})
+    assert out["theorem"][a["key"]]["n"] == 8
+    assert out["theorem"][a["key"]]["pass@8"] == 1.0
+    assert out["pass"] == {"pass@1": pytest.approx(0.25), "pass@8": 0.5}
+    # only the k every theorem reaches
+    out = score([a, b], {a["key"]: [pos] * 8, b["key"]: [neg]})
+    assert out["pass"] == {"pass@1": 0.5}
+    assert score([a], {a["key"]: [pos] * 8})["pass"] == {"pass@1": 1.0, "pass@8": 1.0}
+    assert score([], {})["pass"] == {}
+
+
+def test_main(tmp_path: Path):
+    texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi")]
+    rs = [{**row(t), "text": t} for t in [*texts, swap(texts[0]), texts[1]]]
+    raw = "".join(json.dumps(x) + "\n" for x in rs).encode()
+    for f in ("train.jsonl", "val.jsonl", "rows.jsonl"):
+        (tmp_path / f).write_bytes(raw)
+    ck = Path(
+        train(
+            configure(
+                [
+                    str(CONFIGS / "sft_s.py"),
+                    "--n_layer=1",
+                    "--n_head=2",
+                    "--n_embd=32",
+                    "--device=cpu",
+                    "--batch_size=4",
+                    "--eval_iters=1",
+                    "--warmup_iters=0",
+                    # trained enough to stop early
+                    "--max_iters=30",
+                    "--eval_interval=30",
+                    "--learning_rate=0.01",
+                    "--lr_decay_iters=30",
+                    "--min_lr=0.001",
+                    "--train_size=4",
+                    f"--data_dir={tmp_path}",
+                    f"--out_dir={tmp_path / 'sft'}",
+                ]
+            )
+        )["checkpoint"]
+    )
+    rows = tmp_path / "rows.jsonl"
+    args = [str(ck), str(rows), "--device=cpu", "--n=8", "--chunk=5"]
+    a = main([*args, f"--out_dir={tmp_path / 'a'}"])
+    b = main([*args, f"--out_dir={tmp_path / 'b'}"])
+    c = main([*args, f"--out_dir={tmp_path / 'c'}", "--seed=1"])
+    disk = (tmp_path / "a" / "run.json").read_bytes()
+    assert json.loads(disk) == a
+    assert set(a) == {
+        "args",
+        "commit",
+        "clean",
+        "checkpoint",
+        "data",
+        "seed",
+        "device",
+        "versions",
+        "result",
+    }
+    assert a["args"] == {
+        "ckpt": str(ck),
+        "rows": str(rows),
+        "out_dir": str(tmp_path / "a"),
+        "seed": 0,
+        "n": 8,
+        "chunk": 5,
+        "device": "cpu",
+    }
+    here = Path(__file__).parent
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
+    assert a["commit"] == head.stdout.strip()
+    st = subprocess.run(["git", "status", "--porcelain"], cwd=here, capture_output=True, text=True)
+    assert a["clean"] == (st.stdout.strip() == "")
+    assert a["checkpoint"] == {
+        "path": str(ck),
+        "sha256": hashlib.sha256(ck.read_bytes()).hexdigest(),
+    }
+    assert a["data"] == {"path": str(rows), "rows": 4, "sha256": hashlib.sha256(raw).hexdigest()}
+    assert a["seed"] == 0
+    assert c["seed"] == 1
+    assert a["device"] == "cpu"
+    assert a["versions"] == {
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "numpy": np.__version__,
+    }
+    res = a["result"]
+    assert res["items"] == 4
+    assert res["theorems"] == 2
+    assert [v["n"] for v in res["theorem"].values()] == [8, 8]
+    assert set(res["pass"]) == {"pass@1", "pass@8"}
+    # the seed decides the samples
+    assert a["result"] == b["result"]
+    assert a["result"] != c["result"]
+    with pytest.raises(ValueError, match=r"run\.json exists"):
+        main([*args, f"--out_dir={tmp_path / 'a'}"])
+    assert (tmp_path / "a" / "run.json").read_bytes() == disk

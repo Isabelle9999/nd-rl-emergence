@@ -2,26 +2,45 @@
 normalizer, the reference penalty, reward from check alone, the halt on an unsound acceptance,
 one update against the advantages"""
 
+import hashlib
+import json
 import math
 import os
+import platform
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from torch import Tensor
 
 from nd_sandbox.data.tokenizer import IDS, encode
+from nd_sandbox.eval import passk
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import Result, check, header
+from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.rl import grpo
+from nd_sandbox.rl import rollout as rl
 from nd_sandbox.rl.grpo import advantages, loss, reward, update
 from nd_sandbox.rl.rollout import Batch, logps, pack
 
 CORPUS = Path(__file__).parent / "corpus"
+CONFIGS = Path(__file__).parent.parent / "configs"
+RUNGS = ("rl_n2.py", "rl_n3.py", "rl_rule.py")
+ABLATIONS = ("abl_group.py", "abl_temp.py", "abl_kl.py", "abl_rho.py", "abl_clip.py", "abl_std.py")
+NOPROBE = (
+    "import torch\ndef boom():\n    raise RuntimeError('cuda probed')\n"
+    "torch.cuda.is_available = boom\nfrom nd_sandbox.rl import grpo\n"
+    "print(grpo.CONFIG['device'], grpo.CONFIG['dtype'])"
+)
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
 # no gpu, so no autograd device threads for a forked mutant run
@@ -267,3 +286,259 @@ def test_first_success():
 def test_nesting():
     for name, n in (("nesting-three", 3), ("impi", 1), ("andi", 0)):
         assert grpo.nesting(proof(f"pos/{name}.txt")) == n
+
+
+def lines(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_bytes("".join(json.dumps(r) + "\n" for r in rows).encode())
+
+
+def read(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in path.read_bytes().splitlines()]
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture(scope="module")
+def home(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    # each bucket file: twelve corpus theorems, every other one rl-test; the rest train
+    data = tmp_path_factory.mktemp("data")
+    rs: dict[str, dict[str, Any]] = {}
+    for p in sorted((CORPUS / "pos").glob("*.txt")):
+        t = proof(f"pos/{p.name}")
+        rs.setdefault(row(t)["key"], {**row(t), "text": t})
+    rows = list(rs.values())
+    split = ["rl-test" if i % 2 else "rl-train" for i in range(12)]
+    held = [{**row(r["text"]), "split": s} for r, s in zip(rows, split, strict=False)]
+    for name in rl.BUCKETS:
+        lines(data / f"{name}.jsonl", [{**r, "bucket": name} for r in held])
+    tr = [r for r, h in zip(rows, held, strict=False) if h["split"] == "rl-train"] + rows[12:]
+    lines(data / "train.jsonl", tr)
+    lines(data / "val.jsonl", tr)
+    c = sft.configure(
+        [
+            str(CONFIGS / "sft_s.py"),
+            "--n_layer=1",
+            "--n_head=2",
+            "--n_embd=32",
+            "--device=cpu",
+            "--batch_size=8",
+            "--eval_iters=1",
+            "--warmup_iters=0",
+            # trained enough to reach some theorems
+            "--max_iters=400",
+            "--eval_interval=400",
+            "--learning_rate=0.01",
+            "--lr_decay_iters=400",
+            "--min_lr=0.001",
+            f"--train_size={len(tr)}",
+            f"--data_dir={data}",
+            f"--out_dir={tmp_path_factory.mktemp('sft')}",
+        ]
+    )
+    return data, Path(sft.train(c)["checkpoint"])
+
+
+SMOKE = (
+    "--device=cpu",
+    "--n_prompts=4",
+    "--group=4",
+    "--max_new=64",
+    "--max_steps=3",
+    "--eval_interval=1",
+    "--eval_take=4",
+    "--p_samples=8",
+    "--eval_chunk=3",
+    "--rho=0.5",
+    "--mix_size=8",
+)
+
+
+def config(data: Path, ck: Path, out: Path, *over: str) -> dict[str, Any]:
+    args = [str(CONFIGS / "rl_n2.py"), *SMOKE, f"--init={ck}", f"--data_dir={data}"]
+    return sft.configure([*args, f"--out_dir={out}", *over], grpo.CONFIG)
+
+
+def test_smoke(home: tuple[Path, Path], tmp_path: Path):
+    data, ck = home
+    c = config(data, ck, tmp_path / "a")
+    run = grpo.train(c)
+    assert json.loads((tmp_path / "a" / "run.json").read_text(encoding="utf-8")) == run
+    assert set(run) == {
+        "config",
+        "commit",
+        "clean",
+        "init",
+        "data",
+        "seed",
+        "device",
+        "gpu",
+        "dtype",
+        "versions",
+        "B",
+        "steps",
+        "evals",
+        "first",
+    }
+    assert run["config"] == c
+    assert set(c) == set(grpo.CONFIG)
+    here = Path(__file__).parent
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
+    assert run["commit"] == head.stdout.strip()
+    assert isinstance(run["clean"], bool)
+    assert run["init"] == {"path": str(ck), "sha256": sha(ck)}
+    files = {k: data / f"{k}.jsonl" for k in rl.BUCKETS} | {"mix": data / "train.jsonl"}
+    assert run["data"] == {
+        k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p), "carded": False}
+        for k, p in files.items()
+    }
+    assert run["seed"] == 0
+    assert run["device"] == "cpu"
+    assert run["gpu"] is None
+    assert run["dtype"] == "float32"
+    assert run["versions"] == {
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "numpy": np.__version__,
+    }
+    # one checker call per training rollout
+    assert run["B"] == grpo.budget(c) == 48
+    assert [s["step"] for s in run["steps"]] == [0, 1, 2]
+    assert [s["B"] for s in run["steps"]] == [16, 32, 48]
+    for s in run["steps"]:
+        assert set(s) == {"step", "B", "loss", "reward", "entropy", "tokens", "lines", "rollouts"}
+        assert isinstance(s["loss"], float)
+        # two frontier prompts, then two base ones
+        assert list(s["reward"]) == ["n2", "train"]
+        assert set(s["entropy"]) == {"rule", "ASSUME"}
+        assert 0 < s["tokens"] <= 64
+        assert s["rollouts"] == 16
+    # both splits of the bucket, every interval and the last step
+    split = {r["key"]: r["split"] for r in read(data / "n2.jsonl")}
+    assert [e["step"] for e in run["evals"]] == [0, 1, 2, 3]
+    assert [e["B"] for e in run["evals"]] == [0, 16, 32, 48]
+    keys = list(run["evals"][0]["theorem"])
+    assert len(keys) == 4
+    for e in run["evals"]:
+        assert e["seconds"] > 0
+        assert list(e["theorem"]) == keys
+        for k, v in e["theorem"].items():
+            assert v["split"] == split[k]
+            assert v["n"] == 8
+            assert 0 <= v["c"] <= 8
+    assert run["first"]
+    for k, v in run["first"].items():
+        assert set(v) == {"step", "B", "bucket", "rules", "nesting"}
+        assert v["B"] == 16 * (v["step"] + 1)
+        # an rl-train theorem is in train.jsonl too
+        if v["bucket"] != "train":
+            assert (v["bucket"], split[k]) == ("n2", "rl-train")
+        assert v["nesting"] >= 0
+    last = torch.load(tmp_path / "a" / "ckpt.pt")
+    assert (last["step"], last["B"], last["config"]) == (3, 48, c)
+    # the seed decides the run
+    again = grpo.train(config(data, ck, tmp_path / "b"))
+    other = grpo.train(config(data, ck, tmp_path / "c", "--seed=1"))
+
+    def timeless(r: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{**e, "seconds": 0} for e in r["evals"]]
+
+    assert again["steps"] == run["steps"]
+    assert timeless(again) == timeless(run)
+    assert again["first"] == run["first"]
+    assert other["steps"] != run["steps"]
+    # one run per directory
+    disk = (tmp_path / "a" / "run.json").read_bytes()
+    with pytest.raises(ValueError, match=r"run\.json exists"):
+        grpo.train(c)
+    assert (tmp_path / "a" / "run.json").read_bytes() == disk
+
+
+def test_driver_halts_unsound(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # q from p, the only frontier row
+    bad = {"key": key(("q",), (("p",),)), "goal": "q", "prems": ["p"]}
+    lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}])
+    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
+    out = tmp_path / "out"
+    halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
+    with pytest.raises(RuntimeError, match=halt):
+        grpo.train(config(d, ck, out, "--rho=1.0", "--n_prompts=1"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (run["steps"], run["evals"], run["first"], run["B"]) == ([], [], {}, 0)
+    assert not (out / "ckpt.pt").exists()
+
+
+def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    t = next(r for r in read(d / "n3.jsonl") if r["split"] == "rl-test")
+    lines(d / "train.jsonl", [t, *read(d / "train.jsonl")])
+    out = tmp_path / "out"
+    trip = re.escape(f"an rl-test theorem in an rl prompt: {t['key']}")
+    with pytest.raises(RuntimeError, match=trip):
+        grpo.train(config(d, ck, out))
+    assert not (out / "run.json").exists()
+    assert not (out / "ckpt.pt").exists()
+
+
+def test_eval_matches_passk_take(home: tuple[Path, Path], tmp_path: Path):
+    data, ck = home
+    rows = data / "n2.jsonl"
+    for take in (4, 0):
+        over = ("--max_steps=0", "--p_samples=1", f"--eval_take={take}")
+        run = grpo.train(config(data, ck, tmp_path / f"rl-{take}", *over))
+        # no step: the model as loaded, scored once
+        assert (run["steps"], run["B"]) == ([], 0)
+        assert [e["step"] for e in run["evals"]] == [0]
+        got = list(run["evals"][0]["theorem"])
+        args = [str(ck), str(rows), f"--out_dir={tmp_path / f'pk-{take}'}", f"--take={take}"]
+        _, taken, _ = passk.begin(passk.parser("passk").parse_args([*args, "--device=cpu"]))
+        assert set(got) == {r["key"] for r in taken}
+        assert len(got) == (take or len(read(rows)))
+        assert got == sorted(got, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+
+
+def test_configs():
+    cfg = grpo.CONFIG
+    base = {r: sft.configure([str(CONFIGS / r)], cfg) for r in RUNGS}
+    for r, c in base.items():
+        # the contract's estimate at every interval
+        assert c["p_samples"] == P_SAMPLES
+        assert c["p_temperature"] == P_TEMPERATURE
+        assert c["out_dir"].startswith("runs/")
+        n = sft.configure([str(CONFIGS / r), str(CONFIGS / "baseline.py")], cfg)
+        assert (n["max_steps"], grpo.budget(n)) == (0, 0)
+        assert grpo.budget(c) <= n["p_samples"]
+        # out_dir and seed on the command line
+        assert (n["out_dir"], n["seed"]) == (c["out_dir"], c["seed"])
+        for a in ABLATIONS:
+            x = sft.configure([str(CONFIGS / r), str(CONFIGS / a)], cfg)
+            assert x != c
+            assert (x["out_dir"], x["seed"]) == (c["out_dir"], c["seed"])
+            assert grpo.budget(x) <= n["p_samples"]
+    # larger groups, the same budget
+    g = sft.configure([str(CONFIGS / "rl_n2.py"), str(CONFIGS / "abl_group.py")], cfg)
+    assert grpo.budget(g) == grpo.budget(base["rl_n2.py"])
+    m = sft.configure([str(CONFIGS / "sft_m.py")])
+    s = sft.configure([str(CONFIGS / "sft_m.py"), str(CONFIGS / "sft_rule.py")])
+    assert (s["train_file"], s["train_size"]) == ("rule-train.jsonl", 2_000_000)
+    assert ("rule-train.jsonl", 2_000_000) in sft.card(sft.CARD)
+    assert s["out_dir"].startswith("runs/")
+    assert s["out_dir"] != m["out_dir"]
+    rule = base["rl_rule.py"]
+    assert rule["init"] == f"{s['out_dir']}/ckpt.pt"
+    assert rule["mix_file"] == s["train_file"]
+    assert base["rl_n2.py"]["init"] == base["rl_n3.py"]["init"] == f"{m['out_dir']}/ckpt.pt"
+
+
+def test_import_no_cuda_probe():
+    # a forked mutant run inherits what the import set up
+    r = subprocess.run([sys.executable, "-c", NOPROBE], capture_output=True, text=True, check=True)
+    assert r.stdout.split() == ["cuda", "bfloat16"]

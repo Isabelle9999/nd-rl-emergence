@@ -32,6 +32,7 @@ eval_iters = 200
 seed = 0
 # data
 data_dir = "data"
+train_file = "train.jsonl"
 train_size = 2_000_000
 batch_size = 64
 gradient_accumulation_steps = 1
@@ -76,9 +77,9 @@ def typed(key: str, val: Any, cfg: dict[str, Any]) -> Any:
     return val
 
 
-def configure(args: Sequence[str]) -> dict[str, Any]:
+def configure(args: Sequence[str], defaults: dict[str, Any] = CONFIG) -> dict[str, Any]:
     # the defaults, then config files and --key=value in order, each type kept
-    cfg = dict(CONFIG)
+    cfg = dict(defaults)
     for arg in args:
         if "=" not in arg:
             if arg.startswith("--"):
@@ -191,11 +192,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("bfloat16 is not supported on this device")
     ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
     data = Path(c["data_dir"])
-    tr, tr_sum = load(data / "train.jsonl", c["train_size"])
+    tf = data / c["train_file"]
+    tr, tr_sum = load(tf, c["train_size"])
     va, va_sum = load(data / "val.jsonl")
     # against the dataset card
     cards = card(CARD)
-    tr_card = carded(data / "train.jsonl", c["train_size"], tr_sum, cards)
+    tr_card = carded(tf, c["train_size"], tr_sum, cards)
     va_card = carded(data / "val.jsonl", len(va[1]) - 1, va_sum, cards)
     torch.manual_seed(c["seed"])
     model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
@@ -210,7 +212,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "clean": git("status", "--porcelain") == "",
         "data": {
             "train": {
-                "path": str(data / "train.jsonl"),
+                "path": str(tf),
                 "rows": c["train_size"],
                 "sha256": tr_sum,
                 "carded": tr_card,

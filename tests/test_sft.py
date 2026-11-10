@@ -282,6 +282,29 @@ def test_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert not (out / "run.json").exists()
 
 
+def test_train_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # eight rows in train.jsonl, ten in the other
+    setup(tmp_path)
+    raw = write(tmp_path / "other.jsonl", [proof(p) for p in POS[8:18]])
+    over = ("--max_iters=0", "--train_size=10", "--train_file=other.jsonl")
+    run = train(cfg(tmp_path, *over))
+    assert run["config"]["train_file"] == "other.jsonl"
+    assert run["data"]["train"] == {
+        "path": str(tmp_path / "other.jsonl"),
+        "rows": 10,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "carded": False,
+    }
+    # listed with this row count, another digest
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+    md.write_text(f"| other.jsonl | 10 | `{'0' * 64}` |\n", encoding="utf-8")
+    out = tmp_path / "stale"
+    with pytest.raises(ValueError, match=r"other\.jsonl: 10 rows, sha256 [0-9a-f]{64}, the card"):
+        train(cfg(tmp_path, *over, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+
+
 def test_one_run_per_dir(tmp_path: Path):
     setup(tmp_path)
     c = cfg(tmp_path, "--max_iters=1", "--eval_interval=1")

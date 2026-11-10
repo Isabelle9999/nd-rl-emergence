@@ -1,10 +1,22 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
 sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
-clip ranges, the reference penalty off by default; what a step logs, and first successes"""
+clip ranges, the reference penalty off by default; what a step logs, and first successes; the run
+driver, rl-train and rl-test theorems scored at fixed intervals, a run file per run
 
+python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
+
+import hashlib
+import json
+import platform
+import sys
+import time
 from collections.abc import Sequence
+from contextlib import nullcontext
+from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from torch import Tensor
 
@@ -12,11 +24,57 @@ from nd_sandbox.data.splits import Row, seq
 from nd_sandbox.data.tokenizer import IDS
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header, step
-from nd_sandbox.model.gpt import GPT
-from nd_sandbox.rl.rollout import Batch, logps
+from nd_sandbox.model import sft
+from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.model.sft import DTYPES, git, save
+from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
+
+# lowercase globals are the config
+out_dir = "runs/rl"
+seed = 0
+init = "runs/sft-m/ckpt.pt"
+# data
+data_dir = "data"
+bucket = "n2"
+mix_file = "train.jsonl"
+mix_size = 100_000
+rho = 0.5
+# rollouts
+n_prompts = 64
+group = 16
+temperature = 1.0
+max_new = 256
+# adamw, constant rate
+learning_rate = 1e-5
+weight_decay = 0.0
+beta1 = 0.9
+beta2 = 0.99
+grad_clip = 1.0
+# the step
+minibatches = 4
+clip_low = 0.2
+clip_high = 0.28
+kl = 0.0
+std = False
+max_steps = 1024
+# eval
+eval_interval = 64
+eval_take = 100
+p_samples = 200
+p_temperature = 1.0
+eval_chunk = 200
+# system, no cuda probe on import
+device = "cuda"
+dtype = "bfloat16"
+
+CONFIG = {
+    k: v
+    for k, v in globals().items()
+    if k.islower() and not k.startswith("_") and isinstance(v, int | float | bool | str)
+}
 
 
 def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
@@ -165,3 +223,163 @@ def first(
                 "rules": sorted({x for x in text.split() if x in REFS}),
                 "nesting": nesting(text),
             }
+
+
+def budget(c: dict[str, Any]) -> int:
+    # checker calls in training, one per rollout
+    return c["max_steps"] * c["n_prompts"] * c["group"]
+
+
+def pool(path: Path, n: int) -> tuple[list[Row], int, str]:
+    # the first n rows; the line count and sha-256 of the whole file
+    h = hashlib.sha256()
+    rows: list[Row] = []
+    lines = 0
+    with path.open("rb") as f:
+        for line in f:
+            h.update(line)
+            lines += 1
+            if lines <= n:
+                rows.append(json.loads(line))
+    if lines < n:
+        raise ValueError(f"{path}: {lines} rows, fewer than {n}")
+    return rows, lines, h.hexdigest()
+
+
+def train(c: dict[str, Any]) -> dict[str, Any]:
+    out = Path(c["out_dir"])
+    out.mkdir(parents=True, exist_ok=True)
+    # one run per directory
+    for f in ("run.json", "ckpt.pt"):
+        if (out / f).exists():
+            raise ValueError(f"{out}: {f} exists")
+    device_type = "cuda" if "cuda" in c["device"] else "cpu"
+    # float32 on cpu
+    dt = c["dtype"] if device_type == "cuda" else "float32"
+    if dt not in DTYPES:
+        raise ValueError(f"dtype {dt}, not one of {', '.join(DTYPES)}")
+    if dt == "bfloat16" and not torch.cuda.is_bf16_supported():
+        raise ValueError("bfloat16 is not supported on this device")
+    ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
+    # data before anything is written, so a tripped assertion leaves no run file
+    data = Path(c["data_dir"])
+    held, sums, banned = heldout(data)
+    base, lines, digest = pool(data / c["mix_file"], c["mix_size"])
+    files = {k: (data / f"{k}.jsonl", len(rs), sums[k]) for k, rs in held.items()}
+    files["mix"] = (data / c["mix_file"], lines, digest)
+    # against the dataset card
+    cards = sft.card(sft.CARD)
+    info = {
+        k: {"path": str(p), "rows": n, "sha256": d, "carded": sft.carded(p, n, d, cards)}
+        for k, (p, n, d) in files.items()
+    }
+    rows = held[c["bucket"]]
+    front = [r for r in rows if r["split"] == "rl-train"]
+    mix = Mixture(front, base, c["rho"], banned, c["seed"])
+    # the take rule of passk: the first row per key, keys by sha-256
+    keys: dict[str, Row] = {}
+    for r in rows:
+        keys.setdefault(r["key"], r)
+    order = sorted(keys, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    ev = [keys[k] for k in order[: c["eval_take"] or None]]
+    torch.manual_seed(c["seed"])
+    ck = torch.load(c["init"], map_location=c["device"])
+
+    def net() -> GPT:
+        m = GPT(GPTConfig(**ck["model_args"]))
+        m.load_state_dict(ck["model"])
+        return m.to(c["device"])
+
+    model = net()
+    # frozen, only with the penalty on
+    ref = net().eval().requires_grad_(False) if c["kl"] > 0 else None
+    opt = model.configure_optimizers(
+        c["weight_decay"], c["learning_rate"], (c["beta1"], c["beta2"]), device_type
+    )
+    run: dict[str, Any] = {
+        "config": c,
+        "commit": git("rev-parse", "HEAD"),
+        "clean": git("status", "--porcelain") == "",
+        "init": {
+            "path": c["init"],
+            "sha256": hashlib.sha256(Path(c["init"]).read_bytes()).hexdigest(),
+        },
+        "data": info,
+        "seed": c["seed"],
+        "device": c["device"],
+        "gpu": torch.cuda.get_device_name(c["device"]) if device_type == "cuda" else None,
+        "dtype": dt,
+        "versions": {
+            "python": platform.python_version(),
+            "torch": str(torch.__version__),
+            "numpy": np.__version__,
+        },
+        "B": 0,
+        "steps": [],
+        "evals": [],
+        "first": {},
+    }
+    save(out / "run.json", run)
+    dev = next(model.parameters()).device
+    g = torch.Generator(device=dev).manual_seed(c["seed"])
+    gm = torch.Generator().manual_seed(c["seed"])
+
+    def evaluate(it: int) -> dict[str, dict[str, Any]]:
+        # a stream per theorem and step; accepted proofs counted, texts not kept
+        per: dict[str, dict[str, Any]] = {}
+        for r in ev:
+            h = hashlib.sha256(f"{c['seed']} {it} {r['key']}".encode()).digest()
+            ge = torch.Generator(device=dev).manual_seed(int.from_bytes(h[:8], "big"))
+            n = k = 0
+            while n < c["p_samples"]:
+                m = min(c["eval_chunk"], c["p_samples"] - n)
+                # the block, as passk samples
+                with ctx:
+                    b = rollout(model, [r], m, c["p_temperature"], model.config.block_size, ge)
+                n += m
+                k += int(reward(b, [r]).sum())
+            per[r["key"]] = {"split": r["split"], "n": n, "c": k}
+        return per
+
+    for it in range(c["max_steps"] + 1):
+        if it % c["eval_interval"] == 0 or it == c["max_steps"]:
+            t = time.perf_counter()
+            per = evaluate(it)
+            run["evals"].append(
+                {"step": it, "B": run["B"], "seconds": time.perf_counter() - t, "theorem": per}
+            )
+            got = sum(v["c"] > 0 for v in per.values())
+            print(f"step {it}: B {run['B']}, {got} of {len(per)} theorems reached")
+            torch.save(
+                {
+                    "model": model.state_dict(),
+                    "optimizer": opt.state_dict(),
+                    "model_args": asdict(model.config),
+                    "step": it,
+                    "B": run["B"],
+                    "config": c,
+                },
+                out / "ckpt.pt",
+            )
+            save(out / "run.json", run)
+        if it == c["max_steps"]:
+            break
+        prompts = mix.draw(c["n_prompts"])
+        with ctx:
+            b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
+        # the guard halts here, nothing scored after it
+        rew = reward(b, prompts)
+        # one checker call per rollout
+        run["B"] += len(b.texts)
+        first(run["first"], b, rew, prompts, it, run["B"])
+        with torch.no_grad(), ctx:
+            ent = logps(model, b, c["temperature"])[1]
+        # float32, no backward under autocast
+        x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
+        run["steps"].append({"step": it, "B": run["B"], "loss": x, **stats(b, rew, ent, prompts)})
+    save(out / "run.json", run)
+    return run
+
+
+if __name__ == "__main__":
+    train(sft.configure(sys.argv[1:], CONFIG))

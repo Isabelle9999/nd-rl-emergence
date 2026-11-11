@@ -1,6 +1,6 @@
 """the table from run files: real training and pass@k runs joined per seed, the fraction of seeds
 bounded, and every run set it refuses: dirty, two commits, a repeated seed, a changed checkpoint,
-unfinished training, other data, other sampling, a file that is not a pass@k run"""
+unfinished training, other data, other config, other sampling, a file that is not a pass@k run"""
 
 import hashlib
 import json
@@ -203,6 +203,19 @@ def test_refused(runs: list[Path], tmp_path: Path):
     q, tr = copy(tmp_path, p1, "data")
     put(tr, lambda r: r["data"]["val"].update(sha256="0" * 64))
     refused([p0, q], "other training data")
+    # other hyperparameters in one condition
+    for name, f in (
+        ("lr", lambda r: r["config"].update(learning_rate=0.5)),
+        ("iters", lambda r: r["config"].update(max_iters=1)),
+        ("device", lambda r: r["config"].update(device="cuda")),
+    ):
+        q, tr = copy(tmp_path, p1, name)
+        put(tr, f)
+        refused([p0, q], re.escape(f"{tr.parent}: other training config"))
+    # its own seed and output directory differ
+    q, tr = copy(tmp_path, p1, "config")
+    put(tr, lambda r: r["config"].update(out_dir="elsewhere"))
+    assert [r["seeds"] for r in table.table([p0, q], 4)] == [[0, 1], [0, 1]]
     # one file scored two ways
     for name, f in (
         ("rows", lambda r: r["data"].update(sha256="0" * 64)),

@@ -29,8 +29,9 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         raise ValueError(f"budget {b} is not positive")
     commits: set[str] = set()
     sums: dict[Path, str] = {}
-    # per condition: the training digests, each seed's training directory
+    # per condition: the training digests and config, each seed's training directory
     digests: dict[tuple[int, ...], tuple[str, str]] = {}
+    cfgs: dict[tuple[int, ...], dict[str, Any]] = {}
     dirs: dict[tuple[int, ...], dict[int, Path]] = {}
     # per scored file and split: its digest, samples and take
     specs: dict[tuple[str, str], tuple[str, int, int]] = {}
@@ -54,6 +55,10 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         d = (t["data"]["train"]["sha256"], t["data"]["val"]["sha256"])
         if digests.setdefault(cond, d) != d:
             raise ValueError(f"{ck.parent}: other training data than its condition's")
+        # all but seed and output directory
+        same = {k: v for k, v in c.items() if k not in ("seed", "out_dir")}
+        if cfgs.setdefault(cond, same) != same:
+            raise ValueError(f"{ck.parent}: other training config than its condition's")
         seed = t["seed"]
         # distinct seeds
         if dirs.setdefault(cond, {}).setdefault(seed, ck.parent) != ck.parent:

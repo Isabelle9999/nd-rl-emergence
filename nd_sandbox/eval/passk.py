@@ -1,7 +1,8 @@
 """pass@k by check alone: per theorem, per rule, per bucket, and failures by the checker's first
 failing line; the seeded samples it scores, timed, and a run file per scored checkpoint
 
-python -m nd_sandbox.eval.passk <ckpt> <rows.jsonl> --out_dir=<dir> [--seed= --take= --n= --chunk=]
+python -m nd_sandbox.eval.passk <ckpt> <rows.jsonl> --out_dir=<dir>
+    [--seed= --take= --split= --n= --chunk=]
 """
 
 import argparse
@@ -141,6 +142,9 @@ def parser(prog: str) -> argparse.ArgumentParser:
     a.add_argument("rows", type=Path, help="jsonl rows: key, goal, prems, and bucket, proof")
     a.add_argument("--out_dir", type=Path, required=True)
     a.add_argument("--take", type=int, default=0, help="theorems per bucket by key hash, 0 all")
+    a.add_argument(
+        "--split", default="", choices=("", "rl-train", "rl-test"), help="rows of one split, '' all"
+    )
     a.add_argument("--device", default="cuda")
     return a
 
@@ -182,6 +186,10 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
         **env,
         "result": None,
     }
+    # the split's rows before the take
+    rows = [r for r in rows if not args.split or r.get("split") == args.split]
+    if not rows:
+        raise ValueError(f"{args.rows}: no row of split {args.split!r}")
     # take keys of each bucket, by the first row's bucket
     bs: dict[str, str] = {}
     for r in rows:

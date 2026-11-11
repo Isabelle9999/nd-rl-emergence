@@ -182,7 +182,11 @@ sampled from the supervised model per theorem.
 - Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
   `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction
-  of seeds.
+  of seeds. `nd_sandbox/eval/table.py` builds them from run files: per
+  size, training rows, scored file and bucket, every seed's values and the
+  seeds whose bucket is bounded. It refuses run files from a dirty tree or
+  from more than one commit, a seed trained or scored twice, a checkpoint
+  changed since scoring, and a file scored two ways.
 - RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not rungs and have no minimum.

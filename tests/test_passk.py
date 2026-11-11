@@ -226,8 +226,10 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # two buckets; bucket a's smallest key hash between its others in the file
     lo, mid, hi = sorted((ka, ke, kl), key=lambda k: hashlib.sha256(k.encode()).hexdigest())
     t = {ka: texts[0], ke: texts[2], kl: texts[3]}
+    # by key, as the splits assign them
+    sp = {lo: "rl-train", kb: "rl-train", mid: "rl-test", hi: "rl-test"}
     rs = [
-        {**row(x), "text": x, "bucket": b}
+        {**row(x), "text": x, "bucket": b, "split": sp[row(x)["key"]]}
         for x, b in (
             (t[hi], "a"),
             (texts[1], "b"),
@@ -300,6 +302,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "out_dir": str(tmp_path / "a"),
         "seed": 0,
         "take": 1,
+        "split": "",
         "device": "cpu",
         "n": 8,
         "chunk": 5,
@@ -359,6 +362,18 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "reached": sum(d["theorem"][k]["c"] > 0 for k in (ka, ke, kl)),
         "upper": max(d["theorem"][k]["upper"] for k in (ka, ke, kl)),
     }
+    # only the split's keys, taken by key hash among them
+    s = main([*args, f"--out_dir={tmp_path / 's'}", "--split=rl-test"])
+    assert s["args"]["split"] == "rl-test"
+    assert s["data"]["rows"] == 6
+    assert list(s["result"]["theorem"]) == [mid]
+    assert s["result"]["items"] == sum(r["key"] == mid for r in rs)
+    assert set(s["result"]["bucket"]) == {"a"}
+    u = main([*args[:-1], f"--out_dir={tmp_path / 'u'}", "--split=rl-train"])["result"]
+    assert list(u["theorem"]) == [kb, lo]
+    assert u["items"] == sum(r["split"] == "rl-train" for r in rs)
+    with pytest.raises(SystemExit):
+        main([*args, f"--out_dir={tmp_path / 'v'}", "--split=test"])
     with pytest.raises(ValueError, match="negative"):
         main([*args[:-1], f"--out_dir={tmp_path / 'e'}", "--take=-1"])
     with pytest.raises(ValueError, match=r"run\.json exists"):

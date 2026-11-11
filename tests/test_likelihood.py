@@ -122,7 +122,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     run = go("all", rs)
     assert json.loads((tmp_path / "all" / "run.json").read_text(encoding="utf-8")) == run
     # no seed: nothing is sampled
-    assert set(run["args"]) == {"ckpt", "rows", "out_dir", "take", "device"}
+    assert set(run["args"]) == {"ckpt", "rows", "out_dir", "take", "split", "device"}
     assert "seed" not in run
     assert run["data"]["rows"] == 5
     assert "seconds" not in run
@@ -138,6 +138,14 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert go("take", rs, "--take=1")["result"] == {k: v for k, v in want.items() if k in low}
     with pytest.raises(ValueError, match=r"run\.json exists"):
         go("all", rs)
+    # rows of one split only
+    one = go(
+        "split", [{**rs[0], "split": "rl-test"}, {**lo, "split": "rl-train"}], "--split=rl-test"
+    )
+    assert one["result"] == {rs[0]["key"]: want[rs[0]["key"]]}
+    with pytest.raises(ValueError, match="no row of split 'rl-test'"):
+        go("nosplit", rs, "--split=rl-test")
+    assert not (tmp_path / "nosplit" / "run.json").exists()
     # a row to score without a proof
     with pytest.raises(ValueError, match=f"{re.escape(lo['key'])}: no proof"):
         go("noproof", [row(a, "x", a), {**lo, "proof": ""}])

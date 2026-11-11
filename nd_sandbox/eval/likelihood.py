@@ -1,7 +1,7 @@
 """exact log-probabilities of given proofs by teacher forcing: the total, the per-line profile,
 the mass of a set; a run file of the oracle's proofs, each checked, per scored checkpoint
 
-python -m nd_sandbox.eval.likelihood <ckpt> <rows.jsonl> --out_dir=<dir> [--take=]"""
+python -m nd_sandbox.eval.likelihood <ckpt> <rows.jsonl> --out_dir=<dir> [--take= --split=]"""
 
 from collections.abc import Sequence
 from typing import Any

@@ -1,7 +1,7 @@
 """the h1 table, the ladder and the discovery order, from the run files of the rl driver: per rung
-and seed, rl-test theorems the baseline's samples bound below the rule of three at the run's budget
-and the run solves at its last eval; the solved fraction against budget; the median budget of the
-first success per class of the discovery order
+and seed, rl-test theorems the rung's one baseline bounds below the rule of three at the run's
+budget and the run solves at its last eval; the solved fraction and pass@k per split against
+budget; the median budget of the first success per class of the discovery order
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -15,7 +15,16 @@ from statistics import median
 from typing import Any
 from xml.sax.saxutils import escape
 
-from nd_sandbox.eval.contract import ORDER, P_SAMPLES, RL_TEST_MIN, SAMPLES_PER_CALL, SEEDS, SOLVED
+from nd_sandbox.eval.contract import (
+    ORDER,
+    P_SAMPLES,
+    P_TEMPERATURE,
+    RL_TEST_MIN,
+    SAMPLES_PER_CALL,
+    SEEDS,
+    SOLVED,
+)
+from nd_sandbox.eval.passk import KS, estimate
 
 Run = dict[str, Any]
 Series = tuple[str, int, list[tuple[float, float]], str]
@@ -27,11 +36,12 @@ W, H, L, R, T, D = 640, 400, 60, 140, 20, 50
 NESTED = ORDER.index(("nested",))
 LOCAL = ORDER.index(("local",))
 COLUMNS = ("seed", "B", "N", "evaluated", "bounded", "solved", "both")
+SPLITS = ("rl-train", "rl-test")
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
-    # every run file under root, by relative path; other run files skipped, an unfinished run
-    # refused
+    # every run file under root, by relative path; other run files skipped, an unfinished run or
+    # one sampled off the contract's temperature refused
     if not root.is_dir():
         raise ValueError(f"{root}: not a directory")
     runs: list[tuple[str, Run]] = []
@@ -45,34 +55,42 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
         last = r["evals"][-1]["step"] if r["evals"] else None
         if last != r["config"]["max_steps"]:
             raise ValueError(f"{name}: unfinished, last eval at step {last}")
+        t = r["config"]["p_temperature"]
+        if t != P_TEMPERATURE:
+            raise ValueError(f"{name}: evaluated at temperature {t}, p is at {P_TEMPERATURE}")
         runs.append((name, r))
     return runs, skipped
 
 
 def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
-    # by bucket and init; each rl run with the baseline of its seed; one of each per seed
+    # by bucket and init; one rl run per seed, each with the one baseline of its bucket and init
     rl: dict[tuple[str, str, int], Run] = {}
-    base: dict[tuple[str, str, int], Run] = {}
+    base: dict[tuple[str, str], Run] = {}
     for name, r in runs:
         c = r["config"]
-        k = (c["bucket"], c["init"], r["seed"])
-        d = base if c["max_steps"] == 0 else rl
-        if k in d:
-            raise ValueError(f"{name}: a second run of bucket {k[0]}, init {k[1]}, seed {k[2]}")
-        d[k] = r
+        k = (c["bucket"], c["init"])
+        if c["max_steps"] == 0:
+            if k in base:
+                raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init {k[1]}")
+            base[k] = r
+            continue
+        s = (*k, r["seed"])
+        if s in rl:
+            raise ValueError(f"{name}: a second run of bucket {k[0]}, init {k[1]}, seed {s[2]}")
+        rl[s] = r
     groups: dict[tuple[str, str], list[tuple[Run, Run | None]]] = {}
     for k in sorted(rl):
-        groups.setdefault((k[0], k[1]), []).append((rl[k], base.get(k)))
+        groups.setdefault((k[0], k[1]), []).append((rl[k], base.get((k[0], k[1]))))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]
     return [(b if bs.count(b) == 1 else f"{b} {i}", i, g) for (b, i), g in groups.items()]
 
 
-def tests(e: Run) -> dict[str, Any]:
-    # the rl-test theorems of an eval
-    t = {k: v for k, v in e["theorem"].items() if v["split"] == "rl-test"}
+def tests(e: Run, split: str) -> dict[str, Any]:
+    # the theorems of a split in an eval
+    t = {k: v for k, v in e["theorem"].items() if v["split"] == split}
     if not t:
-        raise ValueError(f"no rl-test theorem in the eval at step {e['step']}")
+        raise ValueError(f"no {split} theorem in the eval at step {e['step']}")
     return t
 
 
@@ -84,6 +102,16 @@ def samples(t: dict[str, Any]) -> int:
     return ns[0]
 
 
+def passes(t: dict[str, Any]) -> dict[str, float]:
+    # the mean over theorems, for each k the samples reach
+    n = samples(t)
+    return {
+        f"pass@{k}": sum(estimate(v["n"], v["c"], k) for v in t.values()) / len(t)
+        for k in KS
+        if k <= n
+    }
+
+
 def solved(v: dict[str, Any]) -> bool:
     if v["n"] != P_SAMPLES:
         raise ValueError(f"{v['n']} samples, p is defined at {P_SAMPLES}")
@@ -92,7 +120,7 @@ def solved(v: dict[str, Any]) -> bool:
 
 def h1(rl: Run, base: Run | None) -> Run:
     # at the run's final budget and last eval; no baseline, no bound
-    last = tests(rl["evals"][-1])
+    last = tests(rl["evals"][-1], "rl-test")
     if len(last) < RL_TEST_MIN:
         raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
     sol = {k for k, v in last.items() if solved(v)}
@@ -137,14 +165,17 @@ def table(groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]]) -> li
 
 
 def ladder(rl: Run, base: Run | None) -> Run:
-    # the solved fraction at each eval; the baseline's reached fraction at its samples
+    # the solved fraction and pass@k per split at each eval; the baseline's reached fraction at
+    # its samples
     pts: list[list[float]] = []
+    pk: list[list[Any]] = []
     for e in rl["evals"]:
-        t = tests(e)
+        t = tests(e, "rl-test")
         pts.append([e["B"], sum(solved(v) for v in t.values()) / len(t)])
-    out: Run = {"seed": rl["seed"], "points": pts, "baseline": None}
+        pk.append([e["B"], {s: passes(tests(e, s)) for s in SPLITS}])
+    out: Run = {"seed": rl["seed"], "points": pts, "passk": pk, "baseline": None}
     if base is not None:
-        t = tests(base["evals"][-1])
+        t = tests(base["evals"][-1], "rl-test")
         out["baseline"] = [samples(t), sum(v["c"] > 0 for v in t.values()) / len(t)]
     return out
 

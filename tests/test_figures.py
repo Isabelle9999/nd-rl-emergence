@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 
 from nd_sandbox.eval import contract, figures
-from nd_sandbox.eval.contract import P_SAMPLES, SEEDS
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
+from nd_sandbox.eval.passk import estimate
 
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
@@ -34,7 +35,7 @@ def make(
     # one eval per step; a single eval is a baseline
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
     return {
-        "config": {**c, "p_samples": P_SAMPLES},
+        "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
         "clean": True,
         "init": {"path": init, "sha256": "0" * 64},
@@ -108,10 +109,11 @@ def test_h1_counts(tmp_path: Path):
     none = make(0, [(BUDGET, {"d": RL["d"]})])
     with pytest.raises(ValueError, match="no rl-test theorem in the eval at step 0"):
         figures.h1(none, None)
-    # seed 1 without its baseline
-    write(tmp_path, "base-0", base(BUDGET))
+    # one baseline of seed 0 for both seeds; the rule rung without one
+    write(tmp_path, "base", base(BUDGET))
     write(tmp_path, "rl-0", rl())
     write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rule-0", rl(0, "rule"))
     f = figures.figures(tmp_path)
     assert f["h1"] == [
         {
@@ -119,20 +121,31 @@ def test_h1_counts(tmp_path: Path):
             "init": INIT,
             "rows": [
                 {**row, "N": BUDGET, "bounded": 2, "both": 1},
-                {**row, "seed": 1, "N": None, "bounded": None, "both": None},
+                {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
             ],
-            "found": 1,
-            "fraction": 0.5,
+            "found": 2,
+            "fraction": 1.0,
             "seeds": 2,
             "required": SEEDS,
-        }
+        },
+        {
+            "rung": "rule",
+            "init": INIT,
+            "rows": [{**row, "N": None, "bounded": None, "both": None}],
+            "found": 0,
+            "fraction": 0.0,
+            "seeds": 1,
+            "required": SEEDS,
+        },
     ]
     text = figures.md(f)
     assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
     assert "| seed | B | N | evaluated | bounded | solved | both |" in text
     assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
-    assert "| 1 | 10000 | missing | 3 | missing | 2 | missing |" in text
-    assert "both bounded and solved: 1 of 2 (0.50); seeds run 2, the contract asks 3" in text
+    assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
+    assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
+    assert "both bounded and solved: 2 of 2 (1.00); seeds run 2, the contract asks 3" in text
+    assert "both bounded and solved: 0 of 1 (0.00); seeds run 1, the contract asks 3" in text
 
 
 def test_rl_test_min(monkeypatch: pytest.MonkeyPatch):
@@ -156,9 +169,32 @@ def test_ladder(tmp_path: Path):
     run = make(0, [(0, t), (5000, mid), (BUDGET, end)])
     b = make(0, [(0, {"a": ("rl-test", BUDGET, 3), "b": ("rl-test", BUDGET, 0)})])
     points = [[0, 0.0], [5000, 0.5], [BUDGET, 1.0]]
-    assert figures.ladder(run, b) == {"seed": 0, "points": points, "baseline": [BUDGET, 0.5]}
+
+    def mean(*cs: int) -> dict[str, float]:
+        return {f"pass@{k}": sum(estimate(200, c, k) for c in cs) / len(cs) for k in (1, 8, 64)}
+
+    # d, the rl-train theorem, accepted in every sample
+    one = {"pass@1": 1.0, "pass@8": 1.0, "pass@64": 1.0}
+    # a and b accepted at each eval
+    acc = [(0, (0, 0)), (5000, (120, 0)), (BUDGET, (120, 150))]
+    pk = [[x, {"rl-train": one, "rl-test": mean(*cs)}] for x, cs in acc]
+    got = figures.ladder(run, b)
+    assert got == {"seed": 0, "points": points, "passk": pk, "baseline": [BUDGET, 0.5]}
+    p1 = [x[1]["rl-test"]["pass@1"] for x in got["passk"]]
+    assert p1 == [0.0, pytest.approx(0.3), pytest.approx(0.675)]
+    # n - c below k at b's 150 of 200
+    assert got["passk"][2][1]["rl-test"]["pass@64"] == pytest.approx(
+        (estimate(200, 120, 64) + 1.0) / 2
+    )
     assert figures.ladder(run, None)["baseline"] is None
-    write(tmp_path, "base-0", base(BUDGET))
+    # only the k the samples reach
+    t = {"a": {"n": 8, "c": 2}, "b": {"n": 8, "c": 0}}
+    assert figures.passes(t) == {"pass@1": pytest.approx(0.125), "pass@8": 0.5}
+    with pytest.raises(ValueError, match=r"samples per theorem differ: \[8, 9\]"):
+        figures.passes({**t, "b": {"n": 9, "c": 0}})
+    with pytest.raises(ValueError, match="no rl-train theorem in the eval at step 0"):
+        figures.ladder(make(0, [(0, {"a": ("rl-test", 200, 0)})]), None)
+    write(tmp_path, "base", base(BUDGET))
     write(tmp_path, "rl-0", rl())
     write(tmp_path, "rl-1", rl(1))
     got = figures.figures(tmp_path)["ladder"]
@@ -166,9 +202,9 @@ def test_ladder(tmp_path: Path):
     for x in got:
         assert [p[0] for p in x["points"]] == [0, BUDGET]
         assert x["points"][-1][1] == pytest.approx(2 / 3)
-    # one of a, b, c reached
-    assert got[0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
-    assert got[1]["baseline"] is None
+        assert x["passk"][-1][1] == {"rl-train": mean(0), "rl-test": mean(120, 120, 99)}
+        # one of a, b, c reached, the same baseline for both seeds
+        assert x["baseline"] == [BUDGET, pytest.approx(1 / 3)]
 
 
 def test_order():
@@ -200,8 +236,8 @@ def tree(root: Path) -> None:
     # two rungs of two seeds, with their baselines and frontier events
     first = {"k1": ev(["ANDI"], 0, 32), "k2": ev(["IMPI"], 1, 64), "k3": ev(["IMPI"], 2, 10_000)}
     for b in ("n2", "rule"):
+        write(root, f"{b}/base", base(BUDGET, 0, b))
         for s in (0, 1):
-            write(root, f"{b}/base-{s}", base(BUDGET, s, b))
             write(root, f"{b}/rl-{s}", rl(s, b, first))
 
 
@@ -252,7 +288,7 @@ def test_main(tmp_path: Path):
     assert got["skipped"] == ["sft"]
     assert [x["rung"] for x in got["h1"]] == ["n2", "rule"]
     for i, b in enumerate(("n2", "rule")):
-        pairs = [(runs[f"{b}/rl-{s}"], runs[f"{b}/base-{s}"]) for s in (0, 1)]
+        pairs = [(runs[f"{b}/rl-{s}"], runs[f"{b}/base"]) for s in (0, 1)]
         assert got["h1"][i]["rows"] == [figures.h1(r, x) for r, x in pairs]
         two = slice(2 * i, 2 * i + 2)
         assert got["ladder"][two] == [{"rung": b, **figures.ladder(*p)} for p in pairs]
@@ -266,6 +302,19 @@ def test_main(tmp_path: Path):
     write(tmp_path / "two", "rl-0b", rl())
     with pytest.raises(ValueError, match=rf"rl-0b: a second run of bucket n2, init {INIT}, seed 0"):
         figures.figures(tmp_path / "two")
+    # a second baseline of a rung, even at another seed
+    write(tmp_path / "bases", "base-0", base(BUDGET))
+    write(tmp_path / "bases", "base-1", base(BUDGET, 1))
+    with pytest.raises(ValueError, match=rf"base-1: a second baseline of bucket n2, init {INIT}"):
+        figures.figures(tmp_path / "bases")
+    # off the contract's temperature, an rl run or a baseline
+    for t in (0.1, 3.0):
+        for name, r in (("rl-0", rl()), ("base", base(BUDGET))):
+            r["config"]["p_temperature"] = t
+            write(tmp_path / f"t{t}-{name}", name, r)
+            msg = rf"{name}: evaluated at temperature {t}, p is at 1"
+            with pytest.raises(ValueError, match=msg):
+                figures.figures(tmp_path / f"t{t}-{name}")
     write(tmp_path / "inits", "a", rl())
     write(tmp_path / "inits", "b", make(0, [(0, RL), (BUDGET, RL)], init="x"))
     assert [x["rung"] for x in figures.figures(tmp_path / "inits")["h1"]] == [

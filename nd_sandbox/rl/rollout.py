@@ -12,23 +12,24 @@ import torch
 from torch import Tensor
 from torch.nn import functional
 
-from nd_sandbox.data.splits import Row
+from nd_sandbox.data.splits import Row, seq
 from nd_sandbox.data.tokenizer import IDS, PAD, decode, encode
+from nd_sandbox.logic.formulas import key
 from nd_sandbox.model.gpt import GPT
 
 # the held-out buckets with an rl split
 BUCKETS = ("long", "n2", "n2-long", "n3", "n3-long", "rule")
 
 
-def heldout(data_dir: Path) -> tuple[dict[str, list[Row]], dict[str, str], set[str]]:
-    # rows and sha-256 per bucket file, and every rl-test key
+def heldout(data_dir: Path) -> tuple[dict[str, list[Row]], dict[str, str], dict[str, set[str]]]:
+    # rows and sha-256 per bucket file, and the keys of its rl-test sequents, not their labels
     rows: dict[str, list[Row]] = {}
     sums: dict[str, str] = {}
     for name in BUCKETS:
         raw = (data_dir / f"{name}.jsonl").read_bytes()
         rows[name] = [json.loads(x) for x in raw.splitlines()]
         sums[name] = hashlib.sha256(raw).hexdigest()
-    test = {r["key"] for rs in rows.values() for r in rs if r.get("split") == "rl-test"}
+    test = {k: {key(*seq(r)) for r in rs if r.get("split") == "rl-test"} for k, rs in rows.items()}
     return rows, sums, test
 
 
@@ -49,10 +50,11 @@ class Mixture:
         self.guard(self.frontier + self.base)
 
     def guard(self, rows: Sequence[Row]) -> None:
-        # a raise, kept under python -O
+        # the prompted sequent, not its label; a raise, kept under python -O
         for r in rows:
-            if r["key"] in self.banned:
-                raise RuntimeError(f"an rl-test theorem in an rl prompt: {r['key']}")
+            k = key(*seq(r))
+            if k in self.banned:
+                raise RuntimeError(f"an rl-test theorem in an rl prompt: {k}")
 
     def draw(self, n: int) -> list[Row]:
         # frontier rows then base rows, each without replacement

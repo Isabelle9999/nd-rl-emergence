@@ -15,8 +15,7 @@ from statistics import median
 from typing import Any
 from xml.sax.saxutils import escape
 
-from nd_sandbox.eval.contract import ORDER, P_SAMPLES, SEEDS, SOLVED
-from nd_sandbox.eval.reach import bounded
+from nd_sandbox.eval.contract import ORDER, P_SAMPLES, RL_TEST_MIN, SAMPLES_PER_CALL, SEEDS, SOLVED
 
 Run = dict[str, Any]
 Series = tuple[str, int, list[tuple[float, float]], str]
@@ -94,6 +93,8 @@ def solved(v: dict[str, Any]) -> bool:
 def h1(rl: Run, base: Run | None) -> Run:
     # at the run's final budget and last eval; no baseline, no bound
     last = tests(rl["evals"][-1])
+    if len(last) < RL_TEST_MIN:
+        raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
     sol = {k for k, v in last.items() if solved(v)}
     row = {
         "seed": rl["seed"],
@@ -111,7 +112,8 @@ def h1(rl: Run, base: Run | None) -> Run:
     if miss:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
     n = samples({k: bt[k] for k in last})
-    bnd = {k for k in last if bounded(n, bt[k]["c"], rl["B"])}
+    # no accepted proof in at least the budget's samples, as the contract defines reach
+    bnd = {k for k in last if bt[k]["c"] == 0 and n >= SAMPLES_PER_CALL * rl["B"]}
     return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
 
 

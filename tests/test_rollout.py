@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from torch import Tensor
 from torch.nn import functional
 
 from nd_sandbox.bounds import BLOCK_SIZE
+from nd_sandbox.data.splits import seq
 from nd_sandbox.data.tokenizer import IDS, PAD, decode, encode
 from nd_sandbox.eval.likelihood import logprob
 from nd_sandbox.eval.passk import sample
@@ -25,6 +27,8 @@ from nd_sandbox.rl.rollout import logps, pack, prompt, rollout
 
 CORPUS = Path(__file__).parent / "corpus"
 CARD = Path(__file__).parent.parent / "docs" / "data.md"
+# one sequent per fake row
+FRESH = count(1)
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
 # no gpu, so no autograd device threads for a forked mutant run
@@ -189,22 +193,32 @@ def test_buckets_match_card():
     assert tuple(k for k, m in got if int(m) > 0) == rl.BUCKETS
 
 
-def fake(prefix: str, n: int, split: str, **kw: Any) -> list[dict[str, Any]]:
-    r = {"goal": "p", "prems": ["p"], "split": split, **kw}
-    return [{"key": f"{prefix}{i}", **r} for i in range(n)]
+def fake(n: int, split: str, **kw: Any) -> list[dict[str, Any]]:
+    # a fresh sequent per row, labelled with its key
+    out: list[dict[str, Any]] = []
+    for _ in range(n):
+        g = " ".join([f"{'A' if b == '1' else 'O'} p" for b in bin(next(FRESH))[2:]] + ["p"])
+        r = {"goal": g, "prems": [], "split": split, **kw}
+        out.append({"key": key(*seq(r)), **r})
+    return out
 
 
 def test_heldout_keys(tmp_path: Path):
-    want: set[str] = set()
+    want: dict[str, set[str]] = {}
     for name in rl.BUCKETS:
-        rs = fake(f"{name}-a", 3, "rl-train") + fake(f"{name}-b", 2, "rl-test")
-        want |= {r["key"] for r in rs[3:]}
+        rs = fake(3, "rl-train") + fake(2, "rl-test")
+        want[name] = {r["key"] for r in rs[3:]}
         (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rs))
+    # an rl-test sequent under a wrong label: its own key
+    hide = fake(1, "rl-test")[0]
+    with (tmp_path / "rule.jsonl").open("a") as f:
+        f.write(json.dumps({**hide, "key": "wrong"}) + "\n")
+    want["rule"].add(hide["key"])
     # not a bucket with a split, never read
-    (tmp_path / "unknown.jsonl").write_text(json.dumps(fake("u", 1, "rl-test")[0]) + "\n")
+    (tmp_path / "unknown.jsonl").write_text(json.dumps(fake(1, "rl-test")[0]) + "\n")
     got, sums, test = rl.heldout(tmp_path)
     assert test == want
-    assert list(got) == list(sums) == list(rl.BUCKETS)
+    assert list(got) == list(sums) == list(test) == list(rl.BUCKETS)
     for name in rl.BUCKETS:
         raw = (tmp_path / f"{name}.jsonl").read_bytes()
         assert sums[name] == hashlib.sha256(raw).hexdigest()
@@ -215,7 +229,7 @@ def test_heldout_keys(tmp_path: Path):
 
 
 def test_mixture_ratio():
-    front, base = fake("f", 10, "rl-train", bucket="n2"), fake("b", 40, "")
+    front, base = fake(10, "rl-train", bucket="n2"), fake(40, "")
     m = rl.Mixture(front, base, 0.25, {"x"}, 0)
     fk = {r["key"] for r in front}
     seen: set[str] = set()
@@ -242,15 +256,31 @@ def test_mixture_ratio():
 
 
 def test_mixture_trips_on_rl_test():
-    front, base = fake("f", 4, "rl-train"), fake("b", 4, "")
-    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: b2"):
-        rl.Mixture(front, base, 0.5, {"b2"}, 0)
-    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: f1"):
-        rl.Mixture(front, base, 0.5, {"f1"}, 0)
-    with pytest.raises(RuntimeError, match="a frontier row not in rl-train: t0"):
-        rl.Mixture([*front, *fake("t", 1, "rl-test")], base, 0.5, set(), 0)
-    m = rl.Mixture(front, base, 0, {"t0"}, 0)
-    m.base.append(fake("t", 1, "rl-test")[0])
+    front, base = fake(4, "rl-train"), fake(4, "")
+
+    def trip(k: str) -> Any:
+        msg = f"an rl-test theorem in an rl prompt: {k}"
+        return pytest.raises(RuntimeError, match=re.escape(msg))
+
+    for r in (base[2], front[1]):
+        with trip(r["key"]):
+            rl.Mixture(front, base, 0.5, {r["key"]}, 0)
+    t = fake(1, "rl-test")[0]
+    msg = f"a frontier row not in rl-train: {t['key']}"
+    with pytest.raises(RuntimeError, match=re.escape(msg)):
+        rl.Mixture([*front, t], base, 0.5, set(), 0)
+    m = rl.Mixture(front, base, 0, {t["key"]}, 0)
+    m.base.append(t)
     # all five base rows drawn
-    with pytest.raises(RuntimeError, match="an rl-test theorem in an rl prompt: t0"):
+    with trip(t["key"]):
+        m.draw(5)
+    # the probe's rl-test sequent under another row's label: the sequent decides
+    r = {"goal": "I N s A p s", "prems": ["q", "s", "B q s"]}
+    k = key(*seq(r))
+    hide = {**r, "key": base[0]["key"], "split": ""}
+    with trip(k):
+        rl.Mixture(front, [*base, hide], 0.5, {k}, 0)
+    m = rl.Mixture(front, base, 0, {k}, 0)
+    m.base.append(hide)
+    with trip(k):
         m.draw(5)

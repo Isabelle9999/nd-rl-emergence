@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from nd_sandbox.eval import figures
+from nd_sandbox.eval import contract, figures
 from nd_sandbox.eval.contract import P_SAMPLES, SEEDS
 
 INIT = "runs/sft-m/ckpt.pt"
@@ -69,6 +69,12 @@ def rl(seed: int = 0, bucket: str = "n2", first: dict[str, Any] | None = None) -
     return make(seed, [(0, zero), (BUDGET, RL)], bucket, first=first)
 
 
+@pytest.fixture(autouse=True)
+def few(monkeypatch: pytest.MonkeyPatch) -> None:
+    # three rl-test theorems per run file here; the contract's minimum in test_rl_test_min
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+
+
 def write(root: Path, name: str, r: dict[str, Any]) -> None:
     (root / name).mkdir(parents=True)
     (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
@@ -84,6 +90,9 @@ def test_h1_counts(tmp_path: Path):
     # fewer samples than the budget: no bound
     got = figures.h1(rl(), base(BUDGET - 100))
     assert got == {**row, "N": BUDGET - 100, "bounded": 0, "both": 0}
+    # more samples than the budget: b, with one accepted proof, still not bounded
+    got = figures.h1(rl(), base(4 * BUDGET))
+    assert got == {**row, "N": 4 * BUDGET, "bounded": 2, "both": 1}
     assert figures.h1(rl(), None) == {**row, "N": None, "bounded": None, "both": None}
     short = make(0, [(BUDGET, {**RL, "a": ("rl-test", 100, 60)})])
     with pytest.raises(ValueError, match="100 samples, p is defined at 200"):
@@ -124,6 +133,20 @@ def test_h1_counts(tmp_path: Path):
     assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 1 | 10000 | missing | 3 | missing | 2 | missing |" in text
     assert "both bounded and solved: 1 of 2 (0.50); seeds run 2, the contract asks 3" in text
+
+
+def test_rl_test_min(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(figures, "RL_TEST_MIN", contract.RL_TEST_MIN)
+    with pytest.raises(ValueError, match="3 rl-test theorems evaluated, the contract asks 200"):
+        figures.h1(rl(), base(BUDGET))
+    with pytest.raises(ValueError, match="3 rl-test theorems evaluated"):
+        figures.h1(rl(), None)
+    # one short of the minimum, then at it
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 4)
+    with pytest.raises(ValueError, match="the contract asks 4"):
+        figures.h1(rl(), base(BUDGET))
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+    assert figures.h1(rl(), base(BUDGET))["evaluated"] == 3
 
 
 def test_ladder(tmp_path: Path):

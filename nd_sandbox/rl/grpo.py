@@ -22,6 +22,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Row, seq
 from nd_sandbox.data.tokenizer import IDS
+from nd_sandbox.logic.formulas import key
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, header, step
 from nd_sandbox.model import sft
@@ -62,7 +63,8 @@ std = False
 max_steps = 1024
 # eval
 eval_interval = 64
-eval_take = 100
+# at least the contract's rl-test minimum on n2 and rule
+eval_take = 450
 p_samples = 200
 p_temperature = 1.0
 eval_chunk = 200
@@ -263,8 +265,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
     # data before anything is written, so a tripped assertion leaves no run file
     data = Path(c["data_dir"])
-    held, sums, banned = heldout(data)
-    base, lines, digest = pool(data / c["mix_file"], c["mix_size"])
+    held, sums, tests = heldout(data)
+    banned = {k for t in tests.values() for k in t}
+    pooled, lines, digest = pool(data / c["mix_file"], c["mix_size"])
+    # rl-test sequents out of the base pool, counted under every bucket that holds them
+    ks = [key(*seq(r)) for r in pooled]
+    base = [r for r, k in zip(pooled, ks, strict=True) if k not in banned]
     files = {k: (data / f"{k}.jsonl", len(rs), sums[k]) for k, rs in held.items()}
     files["mix"] = (data / c["mix_file"], lines, digest)
     # against the dataset card
@@ -273,6 +279,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         k: {"path": str(p), "rows": n, "sha256": d, "carded": sft.carded(p, n, d, cards)}
         for k, (p, n, d) in files.items()
     }
+    info["mix"]["dropped"] = {b: sum(k in t for k in ks) for b, t in tests.items()}
     rows = held[c["bucket"]]
     front = [r for r in rows if r["split"] == "rl-train"]
     mix = Mixture(front, base, c["rho"], banned, c["seed"])

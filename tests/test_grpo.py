@@ -19,6 +19,7 @@ import pytest
 import torch
 from torch import Tensor
 
+from nd_sandbox.data.splits import seq
 from nd_sandbox.data.tokenizer import IDS, encode
 from nd_sandbox.eval import passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
@@ -389,10 +390,13 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path):
     assert isinstance(run["clean"], bool)
     assert run["init"] == {"path": str(ck), "sha256": sha(ck)}
     files = {k: data / f"{k}.jsonl" for k in rl.BUCKETS} | {"mix": data / "train.jsonl"}
-    assert run["data"] == {
+    want = {
         k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p), "carded": False}
         for k, p in files.items()
     }
+    # a clean mix file
+    want["mix"]["dropped"] = dict.fromkeys(rl.BUCKETS, 0)
+    assert run["data"] == want
     assert run["seed"] == 0
     assert run["device"] == "cpu"
     assert run["gpu"] is None
@@ -474,14 +478,64 @@ def test_driver_halts_unsound(
     assert not (out / "ckpt.pt").exists()
 
 
-def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path):
+def test_driver_halts_unsound_in_training(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
-    t = next(r for r in read(d / "n3.jsonl") if r["split"] == "rl-test")
-    lines(d / "train.jsonl", [t, *read(d / "train.jsonl")])
+
+    def h(k: str) -> str:
+        return hashlib.sha256(k.encode()).hexdigest()
+
+    # q from p as the frontier row; a sound rl-test row first in the take, so the eval passes
+    bad = {"key": key(("q",), (("p",),)), "goal": "q", "prems": ["p"]}
+    good = next(
+        r for r in read(d / "n2.jsonl") if r["split"] == "rl-test" and h(r["key"]) < h(bad["key"])
+    )
+    lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}, good])
+    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
     out = tmp_path / "out"
-    trip = re.escape(f"an rl-test theorem in an rl prompt: {t['key']}")
+    halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
+    with pytest.raises(RuntimeError, match=halt):
+        grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert len(run["evals"]) == 1
+    assert list(run["evals"][0]["theorem"]) == [good["key"]]
+    assert (run["steps"], run["first"], run["B"]) == ([], {}, 0)
+
+
+def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # an rl-test theorem of every bucket under a wrong label, and one of rule alone, as the built
+    # train.jsonl holds
+    t = next(r for r in read(d / "n3.jsonl") if r["split"] == "rl-test")
+    tr = read(d / "train.jsonl")
+    keys = {r["key"] for r in read(d / "n2.jsonl")}
+    u = next(r for r in tr if r["key"] not in keys)
+    lines(d / "rule.jsonl", [*read(d / "rule.jsonl"), {**u, "bucket": "rule", "split": "rl-test"}])
+    lines(d / "train.jsonl", [{**t, "key": "wrong"}, *tr])
+    drawn: list[str] = []
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.extend(key(*seq(r)) for r in out)
+            return out
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    run = grpo.train(config(d, ck, tmp_path / "a"))
+    # dropped, counted, never drawn
+    assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 1), "rule": 2}
+    assert [s["step"] for s in run["steps"]] == [0, 1, 2]
+    assert len(drawn) == 12
+    assert not {t["key"], u["key"]} & set(drawn)
+    # a frontier row that another bucket holds as rl-test still trips, before any run file
+    lines(d / "n2.jsonl", [*read(d / "n2.jsonl"), {**u, "bucket": "n2", "split": "rl-train"}])
+    out = tmp_path / "b"
+    trip = re.escape(f"an rl-test theorem in an rl prompt: {u['key']}")
     with pytest.raises(RuntimeError, match=trip):
         grpo.train(config(d, ck, out))
     assert not (out / "run.json").exists()

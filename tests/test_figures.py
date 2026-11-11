@@ -1,0 +1,253 @@
+"""the h1 table, the ladder and the discovery order from run files written by hand in the rl
+driver's shape: the counts, the points, the classes and medians, the svg, the command"""
+
+import json
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nd_sandbox.eval import figures
+from nd_sandbox.eval.contract import P_SAMPLES, SEEDS
+
+INIT = "runs/sft-m/ckpt.pt"
+SVG = "{http://www.w3.org/2000/svg}"
+BUDGET = 10_000
+# both; bounded and not solved; solved and not bounded; not rl-test
+RL = {
+    "a": ("rl-test", 200, 120),
+    "b": ("rl-test", 200, 120),
+    "c": ("rl-test", 200, 99),
+    "d": ("rl-train", 200, 0),
+}
+Theorems = dict[str, tuple[str, int, int]]
+
+
+def make(
+    seed: int,
+    evals: list[tuple[int, Theorems]],
+    bucket: str = "n2",
+    init: str = INIT,
+    first: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # one eval per step; a single eval is a baseline
+    c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
+    return {
+        "config": {**c, "p_samples": P_SAMPLES},
+        "commit": "0" * 40,
+        "clean": True,
+        "init": {"path": init, "sha256": "0" * 64},
+        "data": {},
+        "seed": seed,
+        "device": "cpu",
+        "gpu": None,
+        "dtype": "float32",
+        "versions": {},
+        "B": evals[-1][0],
+        "steps": [],
+        "evals": [
+            {
+                "step": i,
+                "B": b,
+                "seconds": 1.0,
+                "theorem": {k: {"split": s, "n": n, "c": x} for k, (s, n, x) in t.items()},
+            }
+            for i, (b, t) in enumerate(evals)
+        ],
+        "first": first or {},
+    }
+
+
+def base(n: int, seed: int = 0, bucket: str = "n2") -> dict[str, Any]:
+    t = {"a": ("rl-test", n, 0), "b": ("rl-test", n, 1), "c": ("rl-test", n, 0)}
+    return make(seed, [(0, {**t, "d": ("rl-train", n, 0)})], bucket)
+
+
+def rl(seed: int = 0, bucket: str = "n2", first: dict[str, Any] | None = None) -> dict[str, Any]:
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    return make(seed, [(0, zero), (BUDGET, RL)], bucket, first=first)
+
+
+def write(root: Path, name: str, r: dict[str, Any]) -> None:
+    (root / name).mkdir(parents=True)
+    (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
+
+
+def ev(rules: list[str], nesting: int, b: int, bucket: str = "n2") -> dict[str, Any]:
+    return {"step": b // 16 - 1, "B": b, "bucket": bucket, "rules": rules, "nesting": nesting}
+
+
+def test_h1_counts(tmp_path: Path):
+    row = {"seed": 0, "B": BUDGET, "evaluated": 3, "solved": 2}
+    assert figures.h1(rl(), base(BUDGET)) == {**row, "N": BUDGET, "bounded": 2, "both": 1}
+    # fewer samples than the budget: no bound
+    got = figures.h1(rl(), base(BUDGET - 100))
+    assert got == {**row, "N": BUDGET - 100, "bounded": 0, "both": 0}
+    assert figures.h1(rl(), None) == {**row, "N": None, "bounded": None, "both": None}
+    short = make(0, [(BUDGET, {**RL, "a": ("rl-test", 100, 60)})])
+    with pytest.raises(ValueError, match="100 samples, p is defined at 200"):
+        figures.h1(short, base(BUDGET))
+    part = base(BUDGET)
+    del part["evals"][0]["theorem"]["b"]
+    with pytest.raises(ValueError, match="not in the baseline: b"):
+        figures.h1(rl(), part)
+    mixed = base(BUDGET)
+    mixed["evals"][0]["theorem"]["c"]["n"] = 5
+    with pytest.raises(ValueError, match=r"samples per theorem differ: \[5, 10000\]"):
+        figures.h1(rl(), mixed)
+    none = make(0, [(BUDGET, {"d": RL["d"]})])
+    with pytest.raises(ValueError, match="no rl-test theorem in the eval at step 0"):
+        figures.h1(none, None)
+    # seed 1 without its baseline
+    write(tmp_path, "base-0", base(BUDGET))
+    write(tmp_path, "rl-0", rl())
+    write(tmp_path, "rl-1", rl(1))
+    f = figures.figures(tmp_path)
+    assert f["h1"] == [
+        {
+            "rung": "n2",
+            "init": INIT,
+            "rows": [
+                {**row, "N": BUDGET, "bounded": 2, "both": 1},
+                {**row, "seed": 1, "N": None, "bounded": None, "both": None},
+            ],
+            "found": 1,
+            "fraction": 0.5,
+            "seeds": 2,
+            "required": SEEDS,
+        }
+    ]
+    text = figures.md(f)
+    assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
+    assert "| seed | B | N | evaluated | bounded | solved | both |" in text
+    assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
+    assert "| 1 | 10000 | missing | 3 | missing | 2 | missing |" in text
+    assert "both bounded and solved: 1 of 2 (0.50); seeds run 2, the contract asks 3" in text
+
+
+def test_ladder(tmp_path: Path):
+    t = {"a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0), "d": ("rl-train", 200, 200)}
+    mid = {**t, "a": ("rl-test", 200, 120)}
+    end = {**mid, "b": ("rl-test", 200, 150)}
+    run = make(0, [(0, t), (5000, mid), (BUDGET, end)])
+    b = make(0, [(0, {"a": ("rl-test", BUDGET, 3), "b": ("rl-test", BUDGET, 0)})])
+    points = [[0, 0.0], [5000, 0.5], [BUDGET, 1.0]]
+    assert figures.ladder(run, b) == {"seed": 0, "points": points, "baseline": [BUDGET, 0.5]}
+    assert figures.ladder(run, None)["baseline"] is None
+    write(tmp_path, "base-0", base(BUDGET))
+    write(tmp_path, "rl-0", rl())
+    write(tmp_path, "rl-1", rl(1))
+    got = figures.figures(tmp_path)["ladder"]
+    assert [(x["rung"], x["seed"]) for x in got] == [("n2", 0), ("n2", 1)]
+    for x in got:
+        assert [p[0] for p in x["points"]] == [0, BUDGET]
+        assert x["points"][-1][1] == pytest.approx(2 / 3)
+    # one of a, b, c reached
+    assert got[0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
+    assert got[1]["baseline"] is None
+
+
+def test_order():
+    assert figures.cls(ev(["ANDI", "PREM"], 0, 16)) == 0
+    assert figures.cls(ev(["ASSUME", "IMPI", "PREM"], 1, 16)) == 1
+    assert figures.cls(ev(["ASSUME", "NEGE", "IMPI"], 1, 16)) == 2
+    assert figures.cls(ev(["ASSUME", "ORE", "IMPI", "PREM"], 1, 16)) == 3
+    assert figures.cls(ev(["ASSUME", "IMPI"], 3, 16)) == 4
+    assert figures.cls(ev(["ASSUME", "IMPI"], 2, 16)) == 4
+    first = {
+        "k1": ev(["ANDI", "PREM"], 0, 10),
+        "k2": ev(["ANDI"], 0, 30),
+        "k3": ev(["ASSUME", "IMPI"], 1, 40),
+        "k4": ev(["ASSUME", "ORE", "IMPI"], 1, 50),
+        "k5": ev(["ASSUME", "IMPI"], 3, 90),
+        # not frontier
+        "k6": ev(["ANDI"], 0, 1, "train"),
+        "k7": ev(["ASSUME", "IMPI"], 3, 1, "train"),
+    }
+    got = figures.order(rl(first=first))
+    assert got == {"seed": 0, "median": [[0, 20], [1, 40], [3, 50], [4, 90]], "discordant": 0}
+    swap = figures.order(rl(first={**first, "k3": ev(["IMPI"], 1, 60)}))
+    assert swap["median"][1] == [1, 60]
+    assert swap["discordant"] == 1
+    assert figures.order(rl())["median"] == []
+
+
+def tree(root: Path) -> None:
+    # two rungs of two seeds, with their baselines and frontier events
+    first = {"k1": ev(["ANDI"], 0, 32), "k2": ev(["IMPI"], 1, 64), "k3": ev(["IMPI"], 2, 10_000)}
+    for b in ("n2", "rule"):
+        for s in (0, 1):
+            write(root, f"{b}/base-{s}", base(BUDGET, s, b))
+            write(root, f"{b}/rl-{s}", rl(s, b, first))
+
+
+def test_svg(tmp_path: Path):
+    tree(tmp_path / "runs")
+    for o in ("a", "b"):
+        figures.main([str(tmp_path / "runs"), f"--out={tmp_path / o}"])
+    for name in ("ladder.svg", "order.svg", "h1.md", "figures.json"):
+        assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
+    lad = ET.fromstring((tmp_path / "a" / "ladder.svg").read_bytes())
+    odr = ET.fromstring((tmp_path / "a" / "order.svg").read_bytes())
+    assert len(lad.findall(f"{SVG}polyline")) == 4
+    assert not odr.findall(f"{SVG}polyline")
+    # three classes for each of four runs, and a legend entry per rung
+    assert len(odr.findall(f"{SVG}circle")) == 4 * 3 + 2
+    # two eval points per run, a baseline each, legend for rungs and baselines
+    assert len(lad.findall(f"{SVG}circle")) == 4 * 2 + 4 + 4
+    labels = [x.text for x in odr.findall(f"{SVG}text")]
+    assert {" ".join(g) for g in figures.ORDER} <= set(labels)
+    assert {"n2", "rule"} <= set(labels)
+    # every coordinate at two decimals
+    for c in lad.iter(f"{SVG}circle"):
+        assert len(c.attrib["cx"].split(".")[1]) == 2
+    # nothing to draw still parses
+    ET.fromstring(figures.svg([], "x", "y"))
+
+
+def test_main(tmp_path: Path):
+    root = tmp_path / "runs"
+    tree(root)
+    # a supervised run file: no first events
+    (root / "sft").mkdir()
+    (root / "sft" / "run.json").write_text(json.dumps({"config": {}, "evals": []}), "utf-8")
+    out = tmp_path / "out"
+    ret = figures.main([str(root), f"--out={out}"])
+    assert sorted(p.name for p in out.iterdir()) == [
+        "figures.json",
+        "h1.md",
+        "ladder.svg",
+        "order.svg",
+    ]
+    got = json.loads((out / "figures.json").read_text(encoding="utf-8"))
+    assert got == json.loads(json.dumps(ret))
+    runs = {
+        p.parent.relative_to(root).as_posix(): json.loads(p.read_text(encoding="utf-8"))
+        for p in root.rglob("run.json")
+    }
+    assert got["skipped"] == ["sft"]
+    assert [x["rung"] for x in got["h1"]] == ["n2", "rule"]
+    for i, b in enumerate(("n2", "rule")):
+        pairs = [(runs[f"{b}/rl-{s}"], runs[f"{b}/base-{s}"]) for s in (0, 1)]
+        assert got["h1"][i]["rows"] == [figures.h1(r, x) for r, x in pairs]
+        two = slice(2 * i, 2 * i + 2)
+        assert got["ladder"][two] == [{"rung": b, **figures.ladder(*p)} for p in pairs]
+        assert got["order"][two] == [{"rung": b, **figures.order(r)} for r, _ in pairs]
+    assert (out / "h1.md").read_text(encoding="utf-8") == figures.md(got)
+    # an unfinished run, a second run of a seed, the same bucket from two inits
+    write(tmp_path / "half", "rl-0", {**rl(), "evals": rl()["evals"][:1]})
+    with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
+        figures.figures(tmp_path / "half")
+    write(tmp_path / "two", "rl-0", rl())
+    write(tmp_path / "two", "rl-0b", rl())
+    with pytest.raises(ValueError, match=rf"rl-0b: a second run of bucket n2, init {INIT}, seed 0"):
+        figures.figures(tmp_path / "two")
+    write(tmp_path / "inits", "a", rl())
+    write(tmp_path / "inits", "b", make(0, [(0, RL), (BUDGET, RL)], init="x"))
+    assert [x["rung"] for x in figures.figures(tmp_path / "inits")["h1"]] == [
+        f"n2 {INIT}",
+        "n2 x",
+    ]
+    with pytest.raises(ValueError, match="not a directory"):
+        figures.figures(tmp_path / "nope")

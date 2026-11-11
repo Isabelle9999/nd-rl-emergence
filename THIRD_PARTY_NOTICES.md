@@ -10,7 +10,9 @@ solution text is reproduced.
 Notices for adapted code are added in the commit that adapts it.
 
 `nd_sandbox/model/gpt.py` is adapted from `model.py` of nanoGPT at commit
-`3adf61e`, which carries this notice:
+`3adf61e`, `nd_sandbox/model/sft.py` from its `train.py`, and the configs
+under `configs/` from its `config/train_shakespeare_char.py`; nanoGPT
+carries this notice:
 
 ```
 MIT License

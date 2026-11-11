@@ -192,3 +192,12 @@ sampled from the supervised model per theorem.
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,
 and another the splits' bucket minimum and tolerance to the contract.
+
+## Seeds
+
+Training (`nd_sandbox/model/sft.py`) and scoring (`nd_sandbox/eval/passk.py`
+and `likelihood.py`) repeat exactly from their seeds on the CPU. On a GPU
+they turn on torch's deterministic algorithms, warning where an operation
+has none, with `CUBLAS_WORKSPACE_CONFIG=:4096:8`, and repeat within the
+tolerance their results report. Every `run.json` records the CUDA and
+cuDNN versions, the GPU and whether deterministic algorithms were on.

@@ -7,14 +7,12 @@ python -m nd_sandbox.eval.passk <ckpt> <rows.jsonl> --out_dir=<dir> [--seed= --t
 import argparse
 import hashlib
 import json
-import platform
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 
 from nd_sandbox.data.splits import Row, Seq, seq
@@ -142,7 +140,6 @@ def parser(prog: str) -> argparse.ArgumentParser:
     a.add_argument("ckpt", type=Path, help="a checkpoint from sft")
     a.add_argument("rows", type=Path, help="jsonl rows: key, goal, prems, and bucket, proof")
     a.add_argument("--out_dir", type=Path, required=True)
-    a.add_argument("--seed", type=int, default=0)
     a.add_argument("--take", type=int, default=0, help="theorems per bucket by key hash, 0 all")
     a.add_argument("--device", default="cuda")
     return a
@@ -157,6 +154,7 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
     # one run per directory
     if (out / "run.json").exists():
         raise ValueError(f"{out}: run.json exists")
+    env = sft.system(args.device)
     ck = torch.load(args.ckpt, map_location=args.device)
     model = GPT(GPTConfig(**ck["model_args"]))
     model.load_state_dict(ck["model"])
@@ -165,7 +163,7 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
     rows: list[Row] = [json.loads(x) for x in raw.splitlines()]
     digest = hashlib.sha256(raw).hexdigest()
     # against the dataset card
-    card = sft.carded(args.rows, len(rows), digest, sft.card(sft.CARD))
+    sft.carded(args.rows, len(rows), digest, sft.card(sft.CARD))
     run: dict[str, Any] = {
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "commit": git("rev-parse", "HEAD"),
@@ -178,17 +176,10 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
             "path": str(args.rows),
             "rows": len(rows),
             "sha256": digest,
-            "carded": card,
         },
-        "seed": args.seed,
         "device": args.device,
-        "gpu": torch.cuda.get_device_name(args.device) if args.device.startswith("cuda") else None,
         "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),
-        "versions": {
-            "python": platform.python_version(),
-            "torch": str(torch.__version__),
-            "numpy": np.__version__,
-        },
+        **env,
         "result": None,
     }
     # take keys of each bucket, by the first row's bucket
@@ -207,10 +198,12 @@ def begin(args: argparse.Namespace) -> tuple[GPT, list[Row], dict[str, Any]]:
 
 def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     a = parser("python -m nd_sandbox.eval.passk")
+    a.add_argument("--seed", type=int, default=0)
     a.add_argument("--n", type=int, default=P_SAMPLES, help="samples per theorem")
     a.add_argument("--chunk", type=int, default=P_SAMPLES, help="rows per generate call")
     args = a.parse_args(argv)
     model, rows, run = begin(args)
+    run["seed"] = args.seed
     run["seconds"] = {}
     save(args.out_dir / "run.json", run)
     first: dict[str, Row] = {}

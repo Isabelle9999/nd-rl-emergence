@@ -219,25 +219,34 @@ def test_pass_summary():
 
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in ("impi", "andi", "impe")]
-    ka, kb, ke = (row(t)["key"] for t in texts)
-    assert len({ka, kb, ke}) == 3
-    # two buckets; bucket a's first key in the file not its smallest hash
-    lo, hi = sorted((ka, ke), key=lambda k: hashlib.sha256(k.encode()).hexdigest())
-    t = {ka: texts[0], ke: texts[2]}
+    names = ("impi", "andi", "impe", "ande-left")
+    texts = [" ".join(proof(f"pos/{x}.txt").split()) for x in names]
+    ka, kb, ke, kl = (row(t)["key"] for t in texts)
+    assert len({ka, kb, ke, kl}) == 4
+    # two buckets; bucket a's smallest key hash between its others in the file
+    lo, mid, hi = sorted((ka, ke, kl), key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    t = {ka: texts[0], ke: texts[2], kl: texts[3]}
     rs = [
         {**row(x), "text": x, "bucket": b}
         for x, b in (
             (t[hi], "a"),
             (texts[1], "b"),
-            (swap(texts[0]), "a"),
-            (texts[1], "b"),
             (t[lo], "a"),
+            (texts[1], "b"),
+            (t[mid], "a"),
+            (swap(texts[0]), "a"),
         )
     ]
     raw = "".join(json.dumps(x) + "\n" for x in rs).encode()
     for f in ("train.jsonl", "val.jsonl", "rows.jsonl"):
         (tmp_path / f).write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    four = hashlib.sha256(b"".join(raw.splitlines(keepends=True)[:4])).hexdigest()
+    # every file carded
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+    card = f"| train.jsonl | 4 | `{four}` |\n| val.jsonl | 6 | `{digest}` |\n"
+    md.write_text(card + f"| rows.jsonl | 6 | `{digest}` |\n", encoding="utf-8")
     ck = Path(
         train(
             configure(
@@ -279,6 +288,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "seed",
         "device",
         "gpu",
+        "deterministic",
         "dtype",
         "versions",
         "seconds",
@@ -303,17 +313,20 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "path": str(ck),
         "sha256": hashlib.sha256(ck.read_bytes()).hexdigest(),
     }
-    digest = hashlib.sha256(raw).hexdigest()
-    assert a["data"] == {"path": str(rows), "rows": 5, "sha256": digest, "carded": False}
+    assert a["data"] == {"path": str(rows), "rows": 6, "sha256": digest}
     assert a["seed"] == 0
     assert c["seed"] == 1
     assert a["device"] == "cpu"
+    # cuda fields null on cpu
     assert a["gpu"] is None
+    assert a["deterministic"] is False
     assert a["dtype"] == "float32"
     assert a["versions"] == {
         "python": platform.python_version(),
         "torch": torch.__version__,
         "numpy": np.__version__,
+        "cuda": None,
+        "cudnn": None,
     }
     res = a["result"]
     # the rows of the smallest key hash in each bucket, in file order
@@ -338,29 +351,29 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert a["result"] != c["result"]
     # every theorem at take 0
     d = main([*args[:-1], f"--out_dir={tmp_path / 'd'}"])["result"]
-    assert d["items"] == 5
-    assert list(d["theorem"]) == [hi, kb, lo]
+    assert d["items"] == 6
+    assert list(d["theorem"]) == [hi, kb, lo, mid]
     assert d["theorem"][lo] == per[lo]
     assert d["bucket"]["a"] == {
-        "theorems": 2,
-        "reached": sum(d["theorem"][k]["c"] > 0 for k in (ka, ke)),
-        "upper": max(d["theorem"][k]["upper"] for k in (ka, ke)),
+        "theorems": 3,
+        "reached": sum(d["theorem"][k]["c"] > 0 for k in (ka, ke, kl)),
+        "upper": max(d["theorem"][k]["upper"] for k in (ka, ke, kl)),
     }
     with pytest.raises(ValueError, match="negative"):
         main([*args[:-1], f"--out_dir={tmp_path / 'e'}", "--take=-1"])
     with pytest.raises(ValueError, match=r"run\.json exists"):
         main([*args, f"--out_dir={tmp_path / 'a'}"])
     assert (tmp_path / "a" / "run.json").read_bytes() == disk
-    # against the dataset card
-    md = tmp_path / "data.md"
-    monkeypatch.setattr(sft, "CARD", md)
-    md.write_text(f"| rows.jsonl | 5 | `{digest}` |\n", encoding="utf-8")
-    assert main([*args, f"--out_dir={tmp_path / 'f'}"])["data"]["carded"] is True
     # listed with this row count, another digest
-    md.write_text(f"| rows.jsonl | 5 | `{'0' * 64}` |\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"5 rows, sha256 [0-9a-f]{64}, the card has 0{64}"):
+    md.write_text(card + f"| rows.jsonl | 6 | `{'0' * 64}` |\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"6 rows, sha256 [0-9a-f]{64}, the card has 0{64}"):
         main([*args, f"--out_dir={tmp_path / 'g'}"])
     assert not (tmp_path / "g" / "run.json").exists()
+    # not listed
+    md.write_text(card, encoding="utf-8")
+    with pytest.raises(RuntimeError, match=re.escape(f"{rows}: 6 rows, sha256 {digest}, not in")):
+        main([*args, f"--out_dir={tmp_path / 'h'}"])
+    assert not (tmp_path / "h" / "run.json").exists()
 
 
 def test_main_no_cuda_probe(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):

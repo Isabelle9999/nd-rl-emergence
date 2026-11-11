@@ -1,7 +1,7 @@
 """exact log-probabilities of given proofs by teacher forcing: the total, the per-line profile,
 the mass of a set; a run file of the oracle's proofs, each checked, per scored checkpoint
 
-python -m nd_sandbox.eval.likelihood <ckpt> <rows.jsonl> --out_dir=<dir> [--seed= --take=]"""
+python -m nd_sandbox.eval.likelihood <ckpt> <rows.jsonl> --out_dir=<dir> [--take=]"""
 
 from collections.abc import Sequence
 from typing import Any
@@ -28,7 +28,6 @@ def logprob(model: GPT, text: str) -> tuple[float, list[float]]:
     dev = next(model.parameters()).device
     x = torch.tensor([ids[:-1]], device=dev)
     y = torch.tensor([ids[1:]], device=dev)
-    y[0, :s] = -1
     logits = model(x, y)[0][0, s:]
     lp = functional.log_softmax(logits.double(), dim=-1).gather(-1, y[0, s:, None])[:, 0]
     prof: list[float] = []
@@ -56,7 +55,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     for r in rows:
         text = r.get("proof", "")
         if not text:
-            continue
+            raise ValueError(f"{r['key']}: no proof")
         # every proof checked, each distinct key scored once
         if not check(text).ok:
             raise ValueError(f"{r['key']}: check rejects its proof: {text}")

@@ -541,8 +541,9 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
         "data",
         "seed",
         "device",
-        "gpu",
         "dtype",
+        "gpu",
+        "deterministic",
         "versions",
         "B",
         "steps",
@@ -565,12 +566,16 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
     assert run["data"] == want
     assert run["seed"] == 0
     assert run["device"] == "cpu"
-    assert run["gpu"] is None
     assert run["dtype"] == "float32"
+    # cuda fields null on cpu
+    assert run["gpu"] is None
+    assert run["deterministic"] is False
     assert run["versions"] == {
         "python": platform.python_version(),
         "torch": torch.__version__,
         "numpy": np.__version__,
+        "cuda": None,
+        "cudnn": None,
     }
     # one checker call per training rollout
     assert run["B"] == grpo.budget(c) == 48
@@ -727,6 +732,30 @@ def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
         assert all(torch.equal(v, first[k]) for k, v in ref.state_dict().items())
     # entropy, old, reference and four minibatches per step, all at the training temperature
     assert temps == [0.7] * 2 * (3 + c["minibatches"])
+
+
+def test_driver_system(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    # the supervised driver's system fields, on the run's device, before the seed
+    calls: list[Any] = []
+    env = {"gpu": "gpu x", "deterministic": True, "versions": {"cuda": "12.8", "cudnn": 91002}}
+    seed = torch.manual_seed
+
+    def system(d: str) -> dict[str, Any]:
+        calls.append(d)
+        return env
+
+    def seeded(s: int) -> Any:
+        calls.append(s)
+        return seed(s)
+
+    monkeypatch.setattr(sft, "system", system)
+    monkeypatch.setattr(torch, "manual_seed", seeded)
+    over = ("--max_steps=0", "--eval_take=1", "--p_samples=1", "--seed=3")
+    run = grpo.train(config(data, ck, tmp_path / "a", *over))
+    assert calls == ["cpu", 3]
+    assert {k: run[k] for k in env} == env
 
 
 def test_last_eval(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

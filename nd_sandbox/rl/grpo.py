@@ -10,7 +10,6 @@ python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value .
 
 import hashlib
 import json
-import platform
 import sys
 import time
 from collections import Counter
@@ -20,7 +19,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 from torch import Tensor
 
@@ -356,6 +354,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     ev = [r for r in ev if not c["eval_split"] or r["split"] == c["eval_split"]]
     if not ev:
         raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
+    env = sft.system(c["device"])
     torch.manual_seed(c["seed"])
     ck = torch.load(c["init"], map_location=c["device"])
 
@@ -381,13 +380,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "data": info,
         "seed": c["seed"],
         "device": c["device"],
-        "gpu": torch.cuda.get_device_name(c["device"]) if device_type == "cuda" else None,
         "dtype": dt,
-        "versions": {
-            "python": platform.python_version(),
-            "torch": str(torch.__version__),
-            "numpy": np.__version__,
-        },
+        **env,
         "B": 0,
         "steps": [],
         "evals": [],

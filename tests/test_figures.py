@@ -57,6 +57,7 @@ def make(
             for i, (b, t) in enumerate(evals)
         ],
         "first": first or {},
+        "covered": {},
     }
 
 
@@ -115,28 +116,20 @@ def test_h1_counts(tmp_path: Path):
     write(tmp_path, "rl-1", rl(1))
     write(tmp_path, "rule-0", rl(0, "rule"))
     f = figures.figures(tmp_path)
+    n2 = {
+        "rows": [
+            {**row, "N": BUDGET, "bounded": 2, "both": 1},
+            {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
+        ],
+        "found": 2,
+        "fraction": 1.0,
+    }
+    bare = {**row, "N": None, "bounded": None, "both": None}
+    rule = {"rows": [bare], "found": 0, "fraction": 0.0}
+    # nothing covered: the same without
     assert f["h1"] == [
-        {
-            "rung": "n2",
-            "init": INIT,
-            "rows": [
-                {**row, "N": BUDGET, "bounded": 2, "both": 1},
-                {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
-            ],
-            "found": 2,
-            "fraction": 1.0,
-            "seeds": 2,
-            "required": SEEDS,
-        },
-        {
-            "rung": "rule",
-            "init": INIT,
-            "rows": [{**row, "N": None, "bounded": None, "both": None}],
-            "found": 0,
-            "fraction": 0.0,
-            "seeds": 1,
-            "required": SEEDS,
-        },
+        {"rung": "n2", "init": INIT, **n2, "seeds": 2, "required": SEEDS, "uncovered": n2},
+        {"rung": "rule", "init": INIT, **rule, "seeds": 1, "required": SEEDS, "uncovered": rule},
     ]
     text = figures.md(f)
     assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
@@ -146,6 +139,65 @@ def test_h1_counts(tmp_path: Path):
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
     assert "both bounded and solved: 2 of 2 (1.00); seeds run 2, the contract asks 3" in text
     assert "both bounded and solved: 0 of 1 (0.00); seeds run 1, the contract asks 3" in text
+
+
+def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a rewarded rollout covered a, of both, and c, bounded and not solved; d is rl-train and z
+    # not evaluated
+    r = rl()
+    r["covered"] = {k: {"step": 3, "B": 64} for k in ("a", "c", "d", "z")}
+    row = {"seed": 0, "B": BUDGET, "N": BUDGET}
+    assert figures.h1(r, base(BUDGET)) == {
+        **row,
+        "evaluated": 3,
+        "bounded": 2,
+        "solved": 2,
+        "both": 1,
+    }
+    got = figures.h1(r, base(BUDGET), True)
+    assert got == {**row, "evaluated": 1, "bounded": 0, "solved": 1, "both": 0}
+    none = figures.h1(r, None, True)
+    assert none == {**row, "N": None, "evaluated": 1, "bounded": None, "solved": 1, "both": None}
+    # the minimum on every theorem evaluated, before the drop
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 4)
+    with pytest.raises(ValueError, match="3 rl-test theorems evaluated, the contract asks 4"):
+        figures.h1(r, base(BUDGET), True)
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+    # every theorem covered: none left, none found
+    r["covered"] = {k: {"step": 0, "B": 16} for k in RL}
+    assert figures.h1(r, base(BUDGET), True) == {
+        **row,
+        "evaluated": 0,
+        "bounded": 0,
+        "solved": 0,
+        "both": 0,
+    }
+    # one seed with a cover, one without
+    write(tmp_path, "base", base(BUDGET))
+    r["covered"] = {"a": {"step": 3, "B": 64}}
+    write(tmp_path, "rl-0", r)
+    write(tmp_path, "rl-1", rl(1))
+    f = figures.figures(tmp_path)
+    x = f["h1"][0]
+    assert (x["found"], x["fraction"]) == (2, 1.0)
+    assert x["uncovered"]["rows"] == [
+        {**row, "evaluated": 2, "bounded": 1, "solved": 1, "both": 0},
+        {**row, "seed": 1, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
+    ]
+    assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (1, 0.5)
+    text = figures.md(f)
+    every, without = text.split("without the rl-test theorems a rewarded rollout covered\n")
+    assert "every rl-test theorem\n" in every
+    assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in every
+    assert "both bounded and solved: 2 of 2 (1.00)" in every
+    assert "| 0 | 10000 | 10000 | 2 | 1 | 1 | 0 |" in without
+    assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in without
+    assert "both bounded and solved: 1 of 2 (0.50); seeds run 2, the contract asks 3" in without
+    # a run file of the driver before covers were recorded
+    del r["covered"]
+    write(tmp_path / "old", "rl-0", r)
+    with pytest.raises(ValueError, match="rl-0: no covered theorems recorded"):
+        figures.figures(tmp_path / "old")
 
 
 def test_rl_test_min(monkeypatch: pytest.MonkeyPatch):

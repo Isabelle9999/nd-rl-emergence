@@ -1,7 +1,8 @@
 """the h1 table, the ladder and the discovery order, from the run files of the rl driver: per rung
 and seed, rl-test theorems the rung's one baseline bounds below the rule of three at the run's
-budget and the run solves at its last eval; the solved fraction and pass@k per split against
-budget; the median budget of the first success per class of the discovery order
+budget and the run solves at its last eval, with every rl-test theorem and without those a
+rewarded rollout covered; the solved fraction and pass@k per split against budget; the median
+budget of the first success per class of the discovery order
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -52,6 +53,8 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
         if "first" not in r:
             skipped.append(name)
             continue
+        if "covered" not in r:
+            raise ValueError(f"{name}: no covered theorems recorded")
         last = r["evals"][-1]["step"] if r["evals"] else None
         if last != r["config"]["max_steps"]:
             raise ValueError(f"{name}: unfinished, last eval at step {last}")
@@ -118,17 +121,19 @@ def solved(v: dict[str, Any]) -> bool:
     return v["c"] / v["n"] >= SOLVED
 
 
-def h1(rl: Run, base: Run | None) -> Run:
-    # at the run's final budget and last eval; no baseline, no bound
+def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
+    # at the run's final budget and last eval; no baseline, no bound; with drop, without the
+    # theorems a rewarded rollout covered, the minimum on every one evaluated
     last = tests(rl["evals"][-1], "rl-test")
     if len(last) < RL_TEST_MIN:
         raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
-    sol = {k for k, v in last.items() if solved(v)}
+    keep = set(last) - set(rl["covered"]) if drop else set(last)
+    sol = {k for k, v in last.items() if solved(v)} & keep
     row = {
         "seed": rl["seed"],
         "B": rl["B"],
         "N": None,
-        "evaluated": len(last),
+        "evaluated": len(keep),
         "bounded": None,
         "solved": len(sol),
         "both": None,
@@ -141,24 +146,26 @@ def h1(rl: Run, base: Run | None) -> Run:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
     n = samples({k: bt[k] for k in last})
     # no accepted proof in at least the budget's samples, as the contract defines reach
-    bnd = {k for k in last if bt[k]["c"] == 0 and n >= SAMPLES_PER_CALL * rl["B"]}
+    bnd = {k for k in keep if bt[k]["c"] == 0 and n >= SAMPLES_PER_CALL * rl["B"]}
     return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
+
+
+def found(rows: Sequence[Run]) -> Run:
+    n = sum((x["both"] or 0) >= 1 for x in rows)
+    return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
 
 
 def table(groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]]) -> list[Run]:
     out: list[Run] = []
     for label, init, g in groups:
-        rows = [h1(r, b) for r, b in g]
-        found = sum((x["both"] or 0) >= 1 for x in rows)
         out.append(
             {
                 "rung": label,
                 "init": init,
-                "rows": rows,
-                "found": found,
-                "fraction": found / len(rows),
-                "seeds": len(rows),
+                **found([h1(r, b) for r, b in g]),
+                "seeds": len(g),
                 "required": SEEDS,
+                "uncovered": found([h1(r, b, True) for r, b in g]),
             }
         )
     return out
@@ -315,16 +322,21 @@ def md(f: Run) -> str:
     out: list[str] = []
     for x in f["h1"]:
         out += [f"## {x['rung']}", "", f"from `{x['init']}`", ""]
-        out += ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-        for r in x["rows"]:
-            cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
-            out.append("| " + " | ".join(cells) + " |")
-        out += [
-            "",
-            f"seeds with a theorem both bounded and solved: {x['found']} of {x['seeds']}"
-            f" ({x['fraction']:.2f}); seeds run {x['seeds']}, the contract asks {x['required']}",
-            "",
-        ]
+        for t, head in (
+            (x, "every rl-test theorem"),
+            (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),
+        ):
+            out += [head, "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+            for r in t["rows"]:
+                cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
+                out.append("| " + " | ".join(cells) + " |")
+            out += [
+                "",
+                f"seeds with a theorem both bounded and solved: {t['found']} of {x['seeds']}"
+                f" ({t['fraction']:.2f}); seeds run {x['seeds']},"
+                f" the contract asks {x['required']}",
+                "",
+            ]
     return "\n".join(out)
 
 

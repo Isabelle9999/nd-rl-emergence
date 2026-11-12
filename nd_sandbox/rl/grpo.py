@@ -1,7 +1,8 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
 sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
-clip ranges, the reference penalty off by default; what a step logs, and first successes; the run
-driver, rl-train and rl-test theorems scored at fixed intervals, a run file per run
+clip ranges, the reference penalty off by default; what a step logs, first successes, and rewarded
+rollouts that cover an rl-test theorem; the run driver, no prompt that covers an rl-test theorem,
+rl-train and rl-test theorems scored at fixed intervals, a run file per run
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -20,11 +21,11 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from nd_sandbox.data.splits import Row, seq
+from nd_sandbox.data.splits import Index, Row, seq
 from nd_sandbox.data.tokenizer import IDS
-from nd_sandbox.logic.formulas import key
+from nd_sandbox.logic.formulas import covers, key
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import REFS, check, header, step
+from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import DTYPES, git, save
@@ -227,6 +228,41 @@ def first(
             }
 
 
+def covered(
+    events: dict[str, dict[str, Any]],
+    b: Batch,
+    rew: Tensor,
+    rows: Sequence[Row],
+    step: int,
+    spent: int,
+    idx: dict[str, Index],
+    own: str,
+    keys: Sequence[str],
+) -> dict[str, int]:
+    # rewarded rollouts with a closed segment that covers an rl-test theorem, per bucket; the
+    # first per theorem of the own bucket, keys in the order of its index, as exercises marks them
+    bs = [rows[int(i)].get("bucket", "train") for i in b.row]
+    out = dict.fromkeys(bs, 0)
+    for i, text in enumerate(b.texts):
+        if rew[i] <= 0:
+            continue
+        n = text.split().count(".")
+        segs = [d for a in range(1, n + 1) for d in derived(text, a)]
+        out[bs[i]] += any(x.hit(g, ps) for g, ps in segs for x in idx.values())
+        mine = [(g, ps) for g, ps in segs if idx[own].hit(g, ps)]
+        if not mine:
+            continue
+        for k, (tg, tps) in zip(keys, idx[own].seqs, strict=True):
+            if k not in events and any(covers(g, ps, tg, tps) for g, ps in mine):
+                events[k] = {"step": step, "B": spent}
+    return out
+
+
+def hits(idx: dict[str, Index], rows: Sequence[Row]) -> list[list[str]]:
+    # per row, the buckets with an rl-test theorem its sequent covers
+    return [[b for b, x in idx.items() if x.hit(*seq(r))] for r in rows]
+
+
 def budget(c: dict[str, Any]) -> int:
     # checker calls in training, one per rollout
     return c["max_steps"] * c["n_prompts"] * c["group"]
@@ -267,10 +303,18 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     data = Path(c["data_dir"])
     held, sums, tests = heldout(data)
     banned = {k for t in tests.values() for k in t}
+    # the rl-test theorems of every bucket, by the build's leak rule
+    tested = {b: [r for r in rs if r.get("split") == "rl-test"] for b, rs in held.items()}
+    idx = {b: Index([seq(r) for r in rs]) for b, rs in tested.items()}
     pooled, lines, digest = pool(data / c["mix_file"], c["mix_size"])
-    # rl-test sequents out of the base pool, counted under every bucket that holds them
-    ks = [key(*seq(r)) for r in pooled]
-    base = [r for r, k in zip(pooled, ks, strict=True) if k not in banned]
+    # a cover of the own bucket halts, as its build never writes one; other covers out of the
+    # base pool, counted under every bucket they cover
+    hb = hits(idx, pooled)
+    for r, h in zip(pooled, hb, strict=True):
+        if c["bucket"] in h:
+            t = next(t for t in tested[c["bucket"]] if covers(*seq(r), *seq(t)))
+            raise RuntimeError(f"an rl-test theorem of {c['bucket']} in the base pool: {t['key']}")
+    base = [r for r, h in zip(pooled, hb, strict=True) if not h]
     files = {k: (data / f"{k}.jsonl", len(rs), sums[k]) for k, rs in held.items()}
     files["mix"] = (data / c["mix_file"], lines, digest)
     # against the dataset card
@@ -278,10 +322,15 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     for p, n, d in files.values():
         sft.carded(p, n, d, cards)
     info = {k: {"path": str(p), "rows": n, "sha256": d} for k, (p, n, d) in files.items()}
-    info["mix"]["dropped"] = {b: sum(k in t for k in ks) for b, t in tests.items()}
+    info["mix"]["dropped"] = {b: sum(b in h for h in hb) for b in idx}
     rows = held[c["bucket"]]
     front = [r for r in rows if r["split"] == "rl-train"]
-    mix = Mixture(front, base, c["rho"], banned, c["seed"])
+    hf = hits(idx, front)
+    info[c["bucket"]]["covered"] = {b: sum(b in h for h in hf) for b in idx}
+    # covers out of the frontier; an rl-test sequent itself stays, for the guard to trip on
+    front = [r for r, h in zip(front, hf, strict=True) if not h or key(*seq(r)) in banned]
+    mix = Mixture(front, base, c["rho"], banned, list(idx.values()), c["seed"])
+    own = [r["key"] for r in tested[c["bucket"]]]
     # the take rule of passk: the first row per key, keys by sha-256
     keys: dict[str, Row] = {}
     for r in rows:
@@ -324,6 +373,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "steps": [],
         "evals": [],
         "first": {},
+        "covered": {},
     }
     save(out / "run.json", run)
     dev = next(model.parameters()).device
@@ -378,11 +428,14 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         # one checker call per rollout
         run["B"] += len(b.texts)
         first(run["first"], b, rew, prompts, it, run["B"])
+        # counted, still rewarded
+        cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad(), ctx:
             ent = logps(model, b, c["temperature"])[1]
         # float32, no backward under autocast
         x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
-        run["steps"].append({"step": it, "B": run["B"], "loss": x, **stats(b, rew, ent, prompts)})
+        s = stats(b, rew, ent, prompts)
+        run["steps"].append({"step": it, "B": run["B"], "loss": x, **s, "covered": cov})
     save(out / "run.json", run)
     return run
 

@@ -163,6 +163,19 @@ leak, and the card's drop count shows how often they occur. Tests plant
 each kind of cover and expect it caught, and a test compares every
 segment's sequent with the oracle's labels.
 
+RL prompts follow the same rule (`nd_sandbox/rl/grpo.py`). Before a run
+writes anything, it indexes the RL-test theorems of every bucket and drops
+each base row and frontier row whose sequent covers one, counting the drops
+per bucket in `run.json`; a base row that covers an RL-test theorem of the
+run's own bucket stops the run instead, naming the theorem, since that
+bucket's build drops every such proof. The sampler raises on a prompt
+whose sequent is an RL-test theorem or covers one. A rewarded rollout can
+still prove an RL-test theorem in a closed segment; it keeps its reward,
+each step counts such rollouts per bucket, and the run records the first
+step at which each RL-test theorem of its own bucket was covered. The H1
+table is reported with every RL-test theorem and without the ones a
+rewarded rollout covered (`nd_sandbox/eval/figures.py`).
+
 ## The frozen contract
 
 `nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,

@@ -19,11 +19,11 @@ import pytest
 import torch
 from torch import Tensor
 
-from nd_sandbox.data.splits import seq
+from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
 from nd_sandbox.eval import passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
-from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.formulas import covers, key, show
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import Result, check, header
 from nd_sandbox.model import sft
@@ -323,6 +323,9 @@ def home(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     for name in rl.BUCKETS:
         lines(data / f"{name}.jsonl", [{**r, "bucket": name} for r in held])
     tr = [r for r, h in zip(rows, held, strict=False) if h["split"] == "rl-train"] + rows[12:]
+    # no sequent that covers an rl-test theorem, as in the built streams
+    idx = Index([seq(h) for h in held if h["split"] == "rl-test"])
+    tr = [r for r in tr if not idx.hit(*seq(r))]
     lines(data / "train.jsonl", tr)
     lines(data / "val.jsonl", tr)
     c = sft.configure(
@@ -392,6 +395,7 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
         "steps",
         "evals",
         "first",
+        "covered",
     }
     assert run["config"] == c
     assert set(c) == set(grpo.CONFIG)
@@ -402,8 +406,9 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
     assert run["init"] == {"path": str(ck), "sha256": sha(ck)}
     files = {k: data / f"{k}.jsonl" for k in rl.BUCKETS} | {"mix": data / "train.jsonl"}
     want = {k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p)} for k, p in files.items()}
-    # a clean mix file
+    # a clean mix file; the frontier's excluded middle covers an instance in every bucket
     want["mix"]["dropped"] = dict.fromkeys(rl.BUCKETS, 0)
+    want["n2"]["covered"] = dict.fromkeys(rl.BUCKETS, 1)
     assert run["data"] == want
     assert run["seed"] == 0
     assert run["device"] == "cpu"
@@ -419,10 +424,21 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
     assert [s["step"] for s in run["steps"]] == [0, 1, 2]
     assert [s["B"] for s in run["steps"]] == [16, 32, 48]
     for s in run["steps"]:
-        assert set(s) == {"step", "B", "loss", "reward", "entropy", "tokens", "lines", "rollouts"}
+        assert set(s) == {
+            "step",
+            "B",
+            "loss",
+            "reward",
+            "entropy",
+            "tokens",
+            "lines",
+            "rollouts",
+            "covered",
+        }
         assert isinstance(s["loss"], float)
         # two frontier prompts, then two base ones
-        assert list(s["reward"]) == ["n2", "train"]
+        assert list(s["reward"]) == list(s["covered"]) == ["n2", "train"]
+        assert all(0 <= v <= 8 for v in s["covered"].values())
         assert set(s["entropy"]) == {"rule", "ASSUME"}
         assert 0 < s["tokens"] <= 64
         assert s["rollouts"] == 16
@@ -447,6 +463,13 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
         if v["bucket"] != "train":
             assert (v["bucket"], split[k]) == ("n2", "rl-train")
         assert v["nesting"] >= 0
+    # every proof from a premise covers p from p, an rl-test theorem here
+    assert sum(sum(s["covered"].values()) for s in run["steps"]) > 0
+    assert set(run["covered"]) <= {k for k, v in split.items() if v == "rl-test"}
+    p = key(("p",), (("p",),))
+    assert p in run["covered"]
+    for v in run["covered"].values():
+        assert v["B"] == 16 * (v["step"] + 1)
     last = torch.load(tmp_path / "a" / "ckpt.pt")
     assert (last["step"], last["B"], last["config"]) == (3, 48, c)
     # the seed decides the run
@@ -473,13 +496,14 @@ def test_driver_halts_unsound(
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
-    # q from p, the only frontier row
-    bad = {"key": key(("q",), (("p",),)), "goal": "q", "prems": ["p"]}
+    # p to q from nothing, the only frontier row; q from p would cover every rl-test theorem
+    # with a premise
+    bad = {"key": key(("I", "p", "q"), ()), "goal": "I p q", "prems": []}
     lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}])
     card(d, monkeypatch)
     monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
     out = tmp_path / "out"
-    halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
+    halt = re.escape("accepted and invalid: GOAL I p q PREMS START")
     with pytest.raises(RuntimeError, match=halt):
         grpo.train(config(d, ck, out, "--rho=1.0", "--n_prompts=1"))
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
@@ -497,8 +521,8 @@ def test_driver_halts_unsound_in_training(
     def h(k: str) -> str:
         return hashlib.sha256(k.encode()).hexdigest()
 
-    # q from p as the frontier row; a sound rl-test row first in the take, so the eval passes
-    bad = {"key": key(("q",), (("p",),)), "goal": "q", "prems": ["p"]}
+    # p to q as the frontier row; a sound rl-test row first in the take, so the eval passes
+    bad = {"key": key(("I", "p", "q"), ()), "goal": "I p q", "prems": []}
     good = next(
         r for r in read(d / "n2.jsonl") if r["split"] == "rl-test" and h(r["key"]) < h(bad["key"])
     )
@@ -506,7 +530,7 @@ def test_driver_halts_unsound_in_training(
     card(d, monkeypatch)
     monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
     out = tmp_path / "out"
-    halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
+    halt = re.escape("accepted and invalid: GOAL I p q PREMS START")
     with pytest.raises(RuntimeError, match=halt):
         grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
@@ -519,14 +543,21 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
-    # an rl-test theorem of every bucket under a wrong label, and one of rule alone, as the built
-    # train.jsonl holds
-    t = next(r for r in read(d / "n3.jsonl") if r["split"] == "rl-test")
+    # an rl-test theorem of the run's own bucket under a wrong label in the base pool: no run
+    t = next(r for r in read(d / "n2.jsonl") if r["split"] == "rl-test")
     tr = read(d / "train.jsonl")
+    lines(d / "train.jsonl", [{**t, "key": "wrong"}, *tr])
+    card(d, monkeypatch)
+    own = tmp_path / "own"
+    with pytest.raises(RuntimeError, match=re.escape(f"of n2 in the base pool: {t['key']}")):
+        grpo.train(config(d, ck, own))
+    assert not (own / "run.json").exists()
+    assert not (own / "ckpt.pt").exists()
+    # one of rule alone, as the built train.jsonl holds
     keys = {r["key"] for r in read(d / "n2.jsonl")}
     u = next(r for r in tr if r["key"] not in keys)
     lines(d / "rule.jsonl", [*read(d / "rule.jsonl"), {**u, "bucket": "rule", "split": "rl-test"}])
-    lines(d / "train.jsonl", [{**t, "key": "wrong"}, *tr])
+    lines(d / "train.jsonl", tr)
     card(d, monkeypatch)
     drawn: list[str] = []
 
@@ -539,10 +570,10 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(grpo, "Mixture", Spy)
     run = grpo.train(config(d, ck, tmp_path / "a"))
     # dropped, counted, never drawn
-    assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 1), "rule": 2}
+    assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 0), "rule": 1}
     assert [s["step"] for s in run["steps"]] == [0, 1, 2]
     assert len(drawn) == 12
-    assert not {t["key"], u["key"]} & set(drawn)
+    assert u["key"] not in drawn
     # a frontier row that another bucket holds as rl-test still trips, before any run file
     lines(d / "n2.jsonl", [*read(d / "n2.jsonl"), {**u, "bucket": "n2", "split": "rl-train"}])
     card(d, monkeypatch)
@@ -552,6 +583,77 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
         grpo.train(config(d, ck, out))
     assert not (out / "run.json").exists()
     assert not (out / "ckpt.pt").exists()
+
+
+PAIR = (
+    {"goal": "I A r q I p r", "prems": []},
+    {"goal": "I A p s I I s p p", "prems": ["O q I I s p p"]},
+)
+
+
+def test_covering_prompt_dropped(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # the review's pair: an rl-train row whose sequent covers an rl-test theorem of its bucket
+    c, t = ({"key": key(*seq(x)), **x, "bucket": "n2"} for x in PAIR)
+    assert covers(*seq(c), *seq(t))
+    n2 = read(d / "n2.jsonl")
+    lines(d / "n2.jsonl", [*n2, {**c, "split": "rl-train"}, {**t, "split": "rl-test"}])
+    card(d, monkeypatch)
+    drawn: list[str] = []
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.extend(key(*seq(r)) for r in out)
+            return out
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    run = grpo.train(config(d, ck, tmp_path / "a", "--rho=1.0", "--n_prompts=5"))
+    # with the excluded middle, which covers an instance in every bucket
+    assert run["data"]["n2"]["covered"] == {**dict.fromkeys(rl.BUCKETS, 1), "n2": 2}
+    assert run["data"]["mix"]["dropped"] == dict.fromkeys(rl.BUCKETS, 0)
+    assert len(drawn) == 15
+    assert c["key"] not in drawn
+    # the frontier that is left, all of it each step
+    left = {r["key"] for r in n2 if r["split"] == "rl-train"} - {key(("O", "p", "N", "p"), ())}
+    assert set(drawn) == left
+
+
+def test_covered_rollouts_counted():
+    # a proof of the review's frontier theorem: its last line, from nothing, covers the rl-test one
+    text = (
+        "GOAL I A r q I p r PREMS START 1 A r q ASSUME . 2 p ASSUME . 3 r ANDE 1 ."
+        " 4 I p r IMPI 2 . 5 I A r q I p r IMPI 1 . QED"
+    )
+    assert check(text).ok
+    other = proof("pos/andi.txt")
+    t = PAIR[1]
+    rows = [{**row(text), "bucket": "n2"}, row(other)]
+    b = batch([text, text, other, other], [0, 0, 1, 1])
+    rew = torch.tensor([1.0, 0, 1, 1])
+    # another bucket holds the other theorem: counted, not recorded
+    idx = {"n2": Index([seq(row(other)), seq(t)]), "rule": Index([seq(row(other))])}
+    keys = ["x", "y"]
+    events: dict[str, dict[str, Any]] = {}
+    assert grpo.covered(events, b, rew, rows, 3, 100, idx, "n2", keys) == {"n2": 1, "train": 2}
+    assert events == {"x": {"step": 3, "B": 100}, "y": {"step": 3, "B": 100}}
+    # a later cover leaves it
+    assert grpo.covered(events, b, rew, rows, 5, 200, idx, "n2", keys) == {"n2": 1, "train": 2}
+    assert events == {"x": {"step": 3, "B": 100}, "y": {"step": 3, "B": 100}}
+    # only rewarded rollouts; the own bucket's theorems alone recorded
+    idx = {"n2": Index([seq(t)]), "rule": Index([seq(row(other))])}
+    events = {}
+    got = grpo.covered(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 0, 16, idx, "n2", ["y"])
+    assert got == {"n2": 1, "train": 1}
+    assert events == {"y": {"step": 0, "B": 16}}
+    none = {"n2": Index([]), "rule": Index([])}
+    assert grpo.covered(events, b, rew, rows, 0, 0, none, "n2", []) == {"n2": 0, "train": 0}
+    with pytest.raises(ValueError, match="zip"):
+        grpo.covered({}, b, rew, rows, 0, 0, idx, "n2", [])
 
 
 def test_driver_uncarded(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

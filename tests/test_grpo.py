@@ -209,6 +209,53 @@ def test_step_follows_advantage():
         update(m, opt, b, adv, {**STEP, "minibatches": 3}, torch.Generator())
 
 
+def test_minibatch_update(monkeypatch: pytest.MonkeyPatch):
+    m = tiny()
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    b = batch([pos, other, pos, other], [0, 1, 0, 1])
+    with torch.no_grad():
+        old = logps(m, b, 1.0)[0]
+    adv = torch.tensor([0.5, -0.5, 1.0, -1.0])
+    seen: list[tuple[Tensor, Tensor, Tensor]] = []
+    real = grpo.loss
+
+    def spy(lp: Tensor, o: Tensor, a: Tensor, *rest: Any) -> Tensor:
+        seen.append((lp.detach().clone(), o.clone(), a.clone()))
+        return real(lp, o, a, *rest)
+
+    monkeypatch.setattr(grpo, "loss", spy)
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    update(m, opt, b, adv, {**STEP, "minibatches": 2}, torch.Generator().manual_seed(3))
+    ixs = torch.randperm(4, generator=torch.Generator().manual_seed(3)).chunk(2)
+    # neither chunk the first two rollouts in order
+    assert [x.tolist() for x in ixs] == [[2, 3], [1, 0]]
+    assert len(seen) == 2
+    # the old log-probabilities from before any step, the advantages of the chunk's rollouts
+    for (_, o, a), ix in zip(seen, ixs, strict=True):
+        assert torch.equal(o, old[ix])
+        assert torch.equal(a, adv[ix])
+    # ratio 1 in the first minibatch, not after its step
+    assert torch.allclose(seen[0][0], seen[0][1])
+    mask = b.mask[ixs[1]]
+    assert not torch.allclose(seen[1][0][mask], seen[1][1][mask])
+
+
+def test_grad_clip_applies():
+    pos = proof("pos/impi.txt")
+    head = pos.split("START")[0] + "START"
+    b = batch([pos, head + " 1 p ASSUME . 2 CLOSE . QED"], [0, 0])
+    keep = {k: v.clone() for k, v in tiny().state_dict().items()}
+    moved: list[float] = []
+    for clip in (1e-6, 0.0):
+        m = tiny()
+        opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+        adv = torch.tensor([0.5, -0.5])
+        update(m, opt, b, adv, {**STEP, "grad_clip": clip}, torch.Generator().manual_seed(0))
+        moved.append(sum(float((v - keep[k]).abs().sum()) for k, v in m.state_dict().items()))
+    # a gradient clipped near adam's epsilon moves the weights less
+    assert 0 < moved[0] < moved[1]
+
+
 def test_zero_advantage_no_update():
     m = tiny()
     pos = proof("pos/impi.txt")
@@ -490,6 +537,75 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
     assert (tmp_path / "a" / "run.json").read_bytes() == disk
 
 
+def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    rolls: list[tuple[Any, ...]] = []
+    advs: list[tuple[Any, ...]] = []
+    ups: list[tuple[Any, ...]] = []
+    temps: list[float] = []
+    real = (grpo.rollout, grpo.advantages, grpo.update, grpo.logps)
+
+    def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
+        rolls.append((model, [r["key"] for r in rows], n, t, new, gen, gen.initial_seed()))
+        return real[0](model, rows, n, t, new, gen)
+
+    def adv(rew: Tensor, group: int, std: bool = False) -> Tensor:
+        out = real[1](rew, group, std)
+        advs.append((group, std, out))
+        return out
+
+    def up(
+        model: GPT, opt: Any, b: Batch, a: Tensor, c: dict[str, Any], gen: Any, ref: Any
+    ) -> float:
+        ups.append((model, a, c, gen.initial_seed(), ref))
+        return real[2](model, opt, b, a, c, gen, ref)
+
+    def lps(model: GPT, b: Batch, t: float) -> tuple[Tensor, Tensor]:
+        temps.append(t)
+        return real[3](model, b, t)
+
+    for name, f in (("rollout", roll), ("advantages", adv), ("update", up), ("logps", lps)):
+        monkeypatch.setattr(grpo, name, f)
+    over = ("--std=True", "--temperature=0.7", "--kl=0.01", "--seed=2", "--eval_interval=2")
+    c = config(data, ck, tmp_path / "a", "--max_steps=2", *over)
+    run = grpo.train(c)
+    # two steps: rollouts of four prompts at the training temperature and length
+    train = [x for x in rolls if len(x[1]) == 4]
+    assert len(train) == 2
+    model = ups[0][0]
+    for x in train:
+        assert (x[0], x[2], x[3], x[4], x[6]) == (model, 4, 0.7, 64, 2)
+    assert train[0][5] is train[1][5]
+    # evals at steps 0 and 2: p's temperature, the block, a stream per theorem and step
+    keys = list(run["evals"][0]["theorem"])
+    evals = [x for x in rolls if len(x[1]) == 1]
+    want = [(it, k, n) for it in (0, 2) for k in keys for n in (3, 3, 2)]
+    assert len(evals) == len(want)
+    for x, (it, k, n) in zip(evals, want, strict=True):
+        h = hashlib.sha256(f"2 {it} {k}".encode()).digest()
+        assert (x[0], x[1], x[2], x[3], x[4]) == (model, [k], n, 1.0, model.config.block_size)
+        assert x[6] == int.from_bytes(h[:8], "big")
+    assert [e["temperature"] for e in run["evals"]] == [1.0, 1.0]
+    # group-std advantages into the update, its config, seed and frozen reference
+    assert [(g, s) for g, s, _ in advs] == [(4, True), (4, True)]
+    assert len(ups) == 2
+    first = torch.load(ck)["model"]
+    for (g, a, cfg, seed, ref), (_, _, out) in zip(ups, advs, strict=True):
+        assert g is model
+        assert a is out
+        assert cfg == c
+        assert (cfg["temperature"], cfg["kl"], cfg["std"]) == (0.7, 0.01, True)
+        assert seed == 2
+        assert isinstance(ref, GPT)
+        assert ref is not model
+        assert not ref.training
+        assert not any(p.requires_grad for p in ref.parameters())
+        assert all(torch.equal(v, first[k]) for k, v in ref.state_dict().items())
+    # entropy, old, reference and four minibatches per step, all at the training temperature
+    assert temps == [0.7] * 2 * (3 + c["minibatches"])
+
+
 def test_driver_halts_unsound(
     home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -509,6 +625,10 @@ def test_driver_halts_unsound(
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert (run["steps"], run["evals"], run["first"], run["B"]) == ([], [], {}, 0)
     assert not (out / "ckpt.pt").exists()
+    # in the first eval, with the proof
+    assert set(run["halt"]) == {"step", "B", "proof"}
+    assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
+    assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
 
 
 def test_driver_halts_unsound_in_training(
@@ -537,6 +657,10 @@ def test_driver_halts_unsound_in_training(
     assert len(run["evals"]) == 1
     assert list(run["evals"][0]["theorem"]) == [good["key"]]
     assert (run["steps"], run["first"], run["B"]) == ([], {}, 0)
+    # in the first training step, before its budget is counted
+    assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
+    assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+    assert not check(run["halt"]["proof"]).ok
 
 
 def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

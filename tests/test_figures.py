@@ -1,6 +1,7 @@
 """the h1 table, the ladder and the discovery order from run files written by hand in the rl
 driver's shape: the counts, the points, the classes and medians, the svg, the command"""
 
+import hashlib
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from nd_sandbox.eval import contract, figures
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
 from nd_sandbox.eval.passk import estimate
+from nd_sandbox.model import sft
 
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
@@ -25,6 +27,10 @@ RL = {
 Theorems = dict[str, tuple[str, int, int]]
 
 
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
 def make(
     seed: int,
     evals: list[tuple[int, Theorems]],
@@ -32,14 +38,14 @@ def make(
     init: str = INIT,
     first: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # one eval per step; a single eval is a baseline
+    # one eval per step; a single eval is a baseline; digests of the init path and bucket name
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
     return {
         "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
         "clean": True,
-        "init": {"path": init, "sha256": "0" * 64},
-        "data": {},
+        "init": {"path": init, "sha256": sha(init)},
+        "data": {bucket: {"path": f"data/{bucket}.jsonl", "rows": 12, "sha256": sha(bucket)}},
         "seed": seed,
         "device": "cpu",
         "gpu": None,
@@ -52,6 +58,7 @@ def make(
                 "step": i,
                 "B": b,
                 "seconds": 1.0,
+                "temperature": P_TEMPERATURE,
                 "theorem": {k: {"split": s, "n": n, "c": x} for k, (s, n, x) in t.items()},
             }
             for i, (b, t) in enumerate(evals)
@@ -75,6 +82,15 @@ def rl(seed: int = 0, bucket: str = "n2", first: dict[str, Any] | None = None) -
 def few(monkeypatch: pytest.MonkeyPatch) -> None:
     # three rl-test theorems per run file here; the contract's minimum in test_rl_test_min
     monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+
+
+@pytest.fixture(autouse=True)
+def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the fixture's bucket files, and another n2 file of thirteen rows
+    rows = [("n2", 12, sha("n2")), ("rule", 12, sha("rule")), ("n2", 13, sha("n2 13"))]
+    md = tmp_path / "card.md"
+    md.write_text("".join(f"| {b}.jsonl | {n} | `{d}` |\n" for b, n, d in rows), "utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
 
 
 def write(root: Path, name: str, r: dict[str, Any]) -> None:
@@ -272,9 +288,6 @@ def test_order():
         "k3": ev(["ASSUME", "IMPI"], 1, 40),
         "k4": ev(["ASSUME", "ORE", "IMPI"], 1, 50),
         "k5": ev(["ASSUME", "IMPI"], 3, 90),
-        # not frontier
-        "k6": ev(["ANDI"], 0, 1, "train"),
-        "k7": ev(["ASSUME", "IMPI"], 3, 1, "train"),
     }
     got = figures.order(rl(first=first))
     assert got == {"seed": 0, "median": [[0, 20], [1, 40], [3, 50], [4, 90]], "discordant": 0}
@@ -282,6 +295,124 @@ def test_order():
     assert swap["median"][1] == [1, 60]
     assert swap["discordant"] == 1
     assert figures.order(rl())["median"] == []
+
+
+def test_order_mixed():
+    # flat and nested first successes on frontier and base prompts alike
+    first = {
+        "f1": ev(["ANDI"], 0, 16, "train"),
+        "f2": ev(["ASSUME", "IMPI"], 1, 48),
+        "n1": ev(["ASSUME", "IMPI"], 2, 64, "train"),
+        "n2": ev(["ASSUME", "IMPI"], 3, 320),
+    }
+    got = figures.order(rl(first=first))
+    assert got == {"seed": 0, "median": [[0, 16], [1, 48], [4, 192]], "discordant": 0}
+    # a nested base theorem first, a flat frontier one late: against the order
+    late = {**first, "n1": ev(["IMPI"], 2, 8, "train"), "f2": ev(["IMPI"], 1, 400)}
+    got = figures.order(rl(first=late))
+    assert got["median"] == [[0, 16], [1, 400], [4, 164]]
+    assert got["discordant"] == 1
+    # base prompts alone still give an order
+    base = {k: v for k, v in first.items() if v["bucket"] == "train"}
+    assert figures.order(rl(first=base))["median"] == [[0, 16], [4, 64]]
+
+
+def test_halt_recorded(tmp_path: Path):
+    # a halt by the guard, not an unfinished run, even with its evals cut short
+    proof = "GOAL I p q PREMS START 1 q PREM . QED"
+    for name, r in (("rl-0", rl()), ("base", base(BUDGET))):
+        r["halt"] = {"step": 0, "B": 0, "proof": proof}
+        r["evals"] = r["evals"][:1]
+        write(tmp_path / name, name, r)
+        msg = f"{name}: halted by the guard at step 0: {proof}"
+        with pytest.raises(ValueError, match=msg):
+            figures.figures(tmp_path / name)
+        del r["halt"]
+        write(tmp_path / f"{name}-ok", name, r)
+        if name == "rl-0":
+            with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
+                figures.figures(tmp_path / f"{name}-ok")
+        else:
+            assert figures.figures(tmp_path / f"{name}-ok")["h1"] == []
+
+
+def test_solved_boundary():
+    # at the contract's threshold, not below it
+    assert contract.SOLVED == 0.5
+    assert figures.solved({"n": P_SAMPLES, "c": 100})
+    assert not figures.solved({"n": P_SAMPLES, "c": 99})
+    at = make(0, [(BUDGET, {**RL, "c": ("rl-test", 200, 100)})])
+    assert figures.h1(at, None)["solved"] == 3
+    assert figures.h1(rl(), None)["solved"] == 2
+
+
+def test_refuses_dirty(tmp_path: Path):
+    write(tmp_path / "ok", "rl-0", rl())
+    assert len(figures.figures(tmp_path / "ok")["h1"]) == 1
+    dirty = rl()
+    dirty["clean"] = False
+    write(tmp_path / "dirty", "rl-0", dirty)
+    with pytest.raises(ValueError, match="rl-0: not run on a clean tree"):
+        figures.figures(tmp_path / "dirty")
+    # a baseline too
+    dirty = base(BUDGET)
+    del dirty["clean"]
+    write(tmp_path / "unknown", "base", dirty)
+    with pytest.raises(ValueError, match="base: not run on a clean tree"):
+        figures.figures(tmp_path / "unknown")
+    # rows the card does not list, then a digest it does not hold
+    more = rl()
+    more["data"]["n2"]["rows"] = 14
+    write(tmp_path / "rows", "rl-0", more)
+    with pytest.raises(
+        ValueError, match=r"rl-0: .*n2\.jsonl: 14 rows, sha256 \w+, not in the card"
+    ):
+        figures.figures(tmp_path / "rows")
+    stale = rl(0, "rule")
+    stale["data"]["mix"] = {"path": "data/n2.jsonl", "rows": 12, "sha256": sha("x")}
+    write(tmp_path / "stale", "rule-0", stale)
+    with pytest.raises(ValueError, match=rf"rule-0: .*n2\.jsonl: 12 rows, sha256 {sha('x')}, the"):
+        figures.figures(tmp_path / "stale")
+
+
+def test_baseline_digest_mismatch(tmp_path: Path):
+    # paired by content: a copy of the checkpoint elsewhere pairs, another one at its path not
+    moved = base(BUDGET)
+    moved["config"]["init"] = moved["init"]["path"] = "elsewhere/ckpt.pt"
+    write(tmp_path / "moved", "base", moved)
+    write(tmp_path / "moved", "rl-0", rl())
+    assert figures.figures(tmp_path / "moved")["h1"][0]["rows"][0]["N"] == BUDGET
+    other = base(BUDGET)
+    other["init"]["sha256"] = sha("retrained")
+    write(tmp_path / "other", "base", other)
+    write(tmp_path / "other", "rl-0", rl())
+    assert figures.figures(tmp_path / "other")["h1"][0]["rows"][0]["N"] is None
+    # the same checkpoint scored on another n2 file
+    bad = base(BUDGET)
+    bad["data"]["n2"] = {"path": "data/n2.jsonl", "rows": 13, "sha256": sha("n2 13")}
+    write(tmp_path / "bad", "base", bad)
+    write(tmp_path / "bad", "rl-0", rl())
+    msg = f"rl-0: n2 sha256 {sha('n2')}, its baseline's {sha('n2 13')}"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(tmp_path / "bad")
+
+
+def test_one_init_per_rung(tmp_path: Path):
+    # two seeds from one path, the checkpoint changed between them
+    write(tmp_path, "base", base(BUDGET))
+    write(tmp_path, "rl-0", rl())
+    two = rl(1)
+    two["init"]["sha256"] = sha("retrained")
+    write(tmp_path, "rl-1", two)
+    msg = f"rl-1: init sha256 {sha('retrained')}, another seed of its rung {sha(INIT)}"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(tmp_path)
+    # the same checkpoint: one rung of two seeds with one baseline
+    write(tmp_path / "same", "base", base(BUDGET))
+    write(tmp_path / "same", "rl-0", rl())
+    write(tmp_path / "same", "rl-1", rl(1))
+    (x,) = figures.figures(tmp_path / "same")["h1"]
+    assert (x["seeds"], [r["N"] for r in x["rows"]]) == (2, [BUDGET, BUDGET])
 
 
 def tree(root: Path) -> None:
@@ -357,12 +488,13 @@ def test_main(tmp_path: Path):
     # a second baseline of a rung, even at another seed
     write(tmp_path / "bases", "base-0", base(BUDGET))
     write(tmp_path / "bases", "base-1", base(BUDGET, 1))
-    with pytest.raises(ValueError, match=rf"base-1: a second baseline of bucket n2, init {INIT}"):
+    msg = rf"base-1: a second baseline of bucket n2, init sha256 {sha(INIT)}"
+    with pytest.raises(ValueError, match=msg):
         figures.figures(tmp_path / "bases")
-    # off the contract's temperature, an rl run or a baseline
+    # off the contract's temperature at its last eval, an rl run or a baseline
     for t in (0.1, 3.0):
         for name, r in (("rl-0", rl()), ("base", base(BUDGET))):
-            r["config"]["p_temperature"] = t
+            r["evals"][-1]["temperature"] = t
             write(tmp_path / f"t{t}-{name}", name, r)
             msg = rf"{name}: evaluated at temperature {t}, p is at 1"
             with pytest.raises(ValueError, match=msg):

@@ -2,7 +2,8 @@
 sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
 clip ranges, the reference penalty off by default; what a step logs, first successes, and rewarded
 rollouts that cover an rl-test theorem; the run driver, no prompt that covers an rl-test theorem,
-rl-train and rl-test theorems scored at fixed intervals, a run file per run
+rl-train and rl-test theorems scored at fixed intervals, a run file per run, a halt by the guard
+recorded in it with its proof
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -33,6 +34,8 @@ from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
+# the guard's message, before the proof
+UNSOUND = "accepted and invalid: "
 
 # lowercase globals are the config
 out_dir = "runs/rl"
@@ -87,7 +90,7 @@ def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
         r = check(text)
         h = header(text.split()) if r.ok else None
         if h is not None and not valid(h[0].goal, h[0].prems):
-            raise RuntimeError(f"accepted and invalid: {text}")
+            raise RuntimeError(UNSOUND + text)
         ok = h is not None and (h[0].goal, h[0].prems) == seq(rows[int(b.row[i])])
         out.append(1.0 if ok else 0.0)
     return torch.tensor(out, device=b.ids.device)
@@ -380,8 +383,19 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     g = torch.Generator(device=dev).manual_seed(c["seed"])
     gm = torch.Generator().manual_seed(c["seed"])
 
-    def evaluate(it: int) -> dict[str, dict[str, Any]]:
-        # a stream per theorem and step; accepted proofs counted, texts not kept
+    def scored(b: Batch, rows: Sequence[Row], it: int) -> Tensor:
+        # a halt by the guard on record, with its proof, before it stops the run
+        try:
+            return reward(b, rows)
+        except RuntimeError as e:
+            run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
+            save(out / "run.json", run)
+            raise
+
+    def evaluate(it: int) -> dict[str, Any]:
+        # a stream per theorem and step, at the temperature it records; accepted proofs counted,
+        # texts not kept
+        tp = c["p_temperature"]
         per: dict[str, dict[str, Any]] = {}
         for r in ev:
             h = hashlib.sha256(f"{c['seed']} {it} {r['key']}".encode()).digest()
@@ -391,21 +405,21 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
                 with ctx:
-                    b = rollout(model, [r], m, c["p_temperature"], model.config.block_size, ge)
+                    b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
-                k += int(reward(b, [r]).sum())
+                k += int(scored(b, [r], it).sum())
             per[r["key"]] = {"split": r["split"], "n": n, "c": k}
-        return per
+        return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):
         if it % c["eval_interval"] == 0 or it == c["max_steps"]:
             t = time.perf_counter()
-            per = evaluate(it)
+            e = evaluate(it)
             run["evals"].append(
-                {"step": it, "B": run["B"], "seconds": time.perf_counter() - t, "theorem": per}
+                {"step": it, "B": run["B"], "seconds": time.perf_counter() - t, **e}
             )
-            got = sum(v["c"] > 0 for v in per.values())
-            print(f"step {it}: B {run['B']}, {got} of {len(per)} theorems reached")
+            got = sum(v["c"] > 0 for v in e["theorem"].values())
+            print(f"step {it}: B {run['B']}, {got} of {len(e['theorem'])} theorems reached")
             torch.save(
                 {
                     "model": model.state_dict(),
@@ -424,7 +438,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         with ctx:
             b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
         # the guard halts here, nothing scored after it
-        rew = reward(b, prompts)
+        rew = scored(b, prompts, it)
         # one checker call per rollout
         run["B"] += len(b.texts)
         first(run["first"], b, rew, prompts, it, run["B"])

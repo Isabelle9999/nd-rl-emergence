@@ -203,9 +203,20 @@ sampled from the supervised model per theorem.
   changed since scoring, and a file scored two ways.
 - RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
-  buckets beyond `K_TRAIN` are not rungs and have no minimum.
+  buckets beyond `K_TRAIN` are not rungs and have no minimum. Every RL
+  seed of a rung starts from one supervised checkpoint and shares its one
+  baseline, that checkpoint sampled N times per theorem on the same bucket
+  file. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
+  SHA-256 of the checkpoint and of the bucket file, not by their paths,
+  and refuses two seeds of a rung that start from different checkpoints,
+  a baseline scored on another bucket file than its runs, a run from a
+  dirty tree or on data the card does not hold, and a run the soundness
+  guard halted, which records the step and the proof in its `run.json`.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
-  and `NEGE`, `ORE` and `IFFI`, nested subproofs.
+  and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
+  first accepted proof of every prompted theorem, frontier and base
+  prompts alike, so that flat and nested theorems are compared within one
+  run.
 
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,

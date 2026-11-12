@@ -1,8 +1,10 @@
-"""the h1 table, the ladder and the discovery order, from the run files of the rl driver: per rung
-and seed, rl-test theorems the rung's one baseline bounds below the rule of three at the run's
-budget and the run solves at its last eval, with every rl-test theorem and without those a
-rewarded rollout covered; the solved fraction and pass@k per split against budget; the median
-budget of the first success per class of the discovery order
+"""the h1 table, the ladder and the discovery order, from the run files of the rl driver: every rl
+seed of a rung starts from one sft checkpoint and shares its one baseline, paired by the
+checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
+bounds below the rule of three at the run's budget and the run solves at its last eval, with every
+rl-test theorem and without those a rewarded rollout covered; the solved fraction and pass@k per
+split against budget; the median budget of the first success per class of the discovery order,
+over every prompted theorem
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -26,6 +28,7 @@ from nd_sandbox.eval.contract import (
     SOLVED,
 )
 from nd_sandbox.eval.passk import KS, estimate
+from nd_sandbox.model import sft
 
 Run = dict[str, Any]
 Series = tuple[str, int, list[tuple[float, float]], str]
@@ -41,10 +44,12 @@ SPLITS = ("rl-train", "rl-test")
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
-    # every run file under root, by relative path; other run files skipped, an unfinished run or
-    # one sampled off the contract's temperature refused
+    # every run file under root, by relative path; other run files skipped; a run from a dirty
+    # tree, halted by the guard, unfinished, sampled off the contract's temperature or on data
+    # the card does not hold refused
     if not root.is_dir():
         raise ValueError(f"{root}: not a directory")
+    cards = sft.card(sft.CARD)
     runs: list[tuple[str, Run]] = []
     skipped: list[str] = []
     for p in sorted(root.rglob("run.json"), key=lambda p: p.relative_to(root).as_posix()):
@@ -53,37 +58,59 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
         if "first" not in r:
             skipped.append(name)
             continue
+        if r.get("clean") is not True:
+            raise ValueError(f"{name}: not run on a clean tree")
+        if "halt" in r:
+            h = r["halt"]
+            raise ValueError(f"{name}: halted by the guard at step {h['step']}: {h['proof']}")
         if "covered" not in r:
             raise ValueError(f"{name}: no covered theorems recorded")
         last = r["evals"][-1]["step"] if r["evals"] else None
         if last != r["config"]["max_steps"]:
             raise ValueError(f"{name}: unfinished, last eval at step {last}")
-        t = r["config"]["p_temperature"]
-        if t != P_TEMPERATURE:
-            raise ValueError(f"{name}: evaluated at temperature {t}, p is at {P_TEMPERATURE}")
+        # as each eval recorded it
+        for e in r["evals"]:
+            t = e["temperature"]
+            if t != P_TEMPERATURE:
+                raise ValueError(f"{name}: evaluated at temperature {t}, p is at {P_TEMPERATURE}")
+        for v in r["data"].values():
+            try:
+                sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
+            except (RuntimeError, ValueError) as e:
+                raise ValueError(f"{name}: {e}") from e
         runs.append((name, r))
     return runs, skipped
 
 
 def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
-    # by bucket and init; one rl run per seed, each with the one baseline of its bucket and init
-    rl: dict[tuple[str, str, int], Run] = {}
+    # by bucket and init path, one checkpoint each; one rl run per seed, each with the one
+    # baseline of its bucket and checkpoint, by sha-256, on the same bucket file
+    rl: dict[tuple[str, str, int], tuple[str, Run]] = {}
     base: dict[tuple[str, str], Run] = {}
     for name, r in runs:
         c = r["config"]
-        k = (c["bucket"], c["init"])
         if c["max_steps"] == 0:
+            k = (c["bucket"], r["init"]["sha256"])
             if k in base:
-                raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init {k[1]}")
+                raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init sha256 {k[1]}")
             base[k] = r
             continue
-        s = (*k, r["seed"])
+        s = (c["bucket"], c["init"], r["seed"])
         if s in rl:
-            raise ValueError(f"{name}: a second run of bucket {k[0]}, init {k[1]}, seed {s[2]}")
-        rl[s] = r
+            raise ValueError(f"{name}: a second run of bucket {s[0]}, init {s[1]}, seed {s[2]}")
+        rl[s] = (name, r)
+    sums: dict[tuple[str, str], str] = {}
     groups: dict[tuple[str, str], list[tuple[Run, Run | None]]] = {}
     for k in sorted(rl):
-        groups.setdefault((k[0], k[1]), []).append((rl[k], base.get((k[0], k[1]))))
+        name, r = rl[k]
+        b, h = k[0], r["init"]["sha256"]
+        if sums.setdefault(k[:2], h) != h:
+            raise ValueError(f"{name}: init sha256 {h}, another seed of its rung {sums[k[:2]]}")
+        x = base.get((b, h))
+        d = r["data"][b]["sha256"]
+        if x is not None and x["data"][b]["sha256"] != d:
+            raise ValueError(f"{name}: {b} sha256 {d}, its baseline's {x['data'][b]['sha256']}")
+        groups.setdefault((b, k[1]), []).append((r, x))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]
     return [(b if bs.count(b) == 1 else f"{b} {i}", i, g) for (b, i), g in groups.items()]
@@ -196,11 +223,11 @@ def cls(ev: Run) -> int:
 
 
 def order(rl: Run) -> Run:
-    # frontier theorems only; pairs of classes whose medians run against the order
+    # every prompted theorem, frontier and base; pairs of classes whose medians run against the
+    # order
     bs: dict[int, list[int]] = {}
     for ev in rl["first"].values():
-        if ev["bucket"] != "train":
-            bs.setdefault(cls(ev), []).append(ev["B"])
+        bs.setdefault(cls(ev), []).append(ev["B"])
     med = [[i, median(bs[i])] for i in sorted(bs)]
     disc = sum(a[1] > b[1] for a, b in combinations(med, 2))
     return {"seed": rl["seed"], "median": med, "discordant": disc}

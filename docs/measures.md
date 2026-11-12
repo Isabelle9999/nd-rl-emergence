@@ -208,15 +208,22 @@ sampled from the supervised model per theorem.
   buckets beyond `K_TRAIN` are not rungs and have no minimum. Every RL
   seed of a rung starts from one supervised checkpoint and shares its one
   baseline, that checkpoint sampled N times per theorem on the same bucket
-  file. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
+  file, on the RL-test theorems alone of the take the runs evaluate
+  (`eval_split` in `configs/baseline.py`). `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints
   or run with another config, run files from more than one commit, a
   baseline scored on another bucket file than its runs or with N below
   `SAMPLES_PER_CALL` × B, a run from a dirty tree or on data the card does
   not hold, and a run the soundness guard halted, which records the step
-  and the proof in its `run.json`. A rung with a seed that has no baseline
-  reports its count of seeds as missing, not as zero.
+  and the proof in its `run.json`. The guard runs on every proof `check`
+  accepts, before it is scored, and halts when the truth table refutes the
+  proof's sequent or any derived line from the premises and assumptions
+  that line depends on. It checks the formulas of the lines, not the rule
+  applications themselves: a wrong rule step whose formula still follows
+  from its dependencies passes it. A rung with fewer than `SEEDS` seeds, or
+  with a seed that has no baseline, reports its count of seeds as not
+  measured, not as zero.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base

@@ -25,9 +25,10 @@ from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
 from nd_sandbox.eval import figures, passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
+from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import covers, key, show
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import Result, check, header
+from nd_sandbox.logic.verifier import Result, check, derived, header
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.rl import grpo
@@ -185,6 +186,23 @@ def test_soundness_guard(monkeypatch: pytest.MonkeyPatch):
     for r in (0, 1):
         with pytest.raises(RuntimeError, match=re.escape(f"accepted and invalid: {text}")):
             reward(batch([pos, text], [0, r]), rows)
+
+
+def test_soundness_guard_lines(monkeypatch: pytest.MonkeyPatch):
+    text = "GOAL p PREMS p ; START 1 p PREM . 2 q REIT 1 . 3 p REIT 2 . QED"
+    fine = text.replace("2 q REIT", "2 p REIT")
+    assert check(text) == Result(False, 2, "rule")
+    # reiteration of any formula: accepted, and the final sequent valid
+    monkeypatch.setitem(verifier.LOCAL, "REIT", lambda *_: True)
+    assert check(text).ok
+    assert valid(("p",), (("p",),))
+    # line 2 alone invalid from its dependencies
+    assert [valid(f, ps) for f, ps in derived(text)] == [True, False, True]
+    rows = [row(text)]
+    with pytest.raises(RuntimeError, match=re.escape(f"accepted and invalid: {text}")):
+        reward(batch([text], [0]), rows)
+    # the same proof with line 2 sound: scored
+    assert reward(batch([fine], [0]), rows).tolist() == [1.0]
 
 
 def summed(m: GPT, b: Batch) -> Tensor:
@@ -763,9 +781,16 @@ def test_driver_halts_unsound_in_training(
     )
     lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}, good])
     card(d, monkeypatch)
-    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
+    # every proof of p to q accepted, the good row's as check decides, as derived replays only
+    # accepted proofs
+    head = "GOAL I p q PREMS START"
+
+    def fake(t: str) -> Result:
+        return Result(True, 0, "") if t.startswith(head) else check(t)
+
+    monkeypatch.setattr(grpo, "check", fake)
     out = tmp_path / "out"
-    halt = re.escape("accepted and invalid: GOAL I p q PREMS START")
+    halt = re.escape(f"accepted and invalid: {head}")
     with pytest.raises(RuntimeError, match=halt):
         grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
@@ -939,6 +964,32 @@ def test_eval_matches_passk_take(
     assert split[xm] == "rl-train"
 
 
+def test_eval_split(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    over = ("--max_steps=0", "--p_samples=1", "--eval_take=3")
+    runs = {
+        s: grpo.train(config(data, ck, tmp_path / (s or "all"), *over, f"--eval_split={s}"))
+        for s in ("", "rl-test")
+    }
+    every, test = (list(runs[s]["evals"][0]["theorem"].items()) for s in ("", "rl-test"))
+    # the take's rl-test theorems, the same take, not the first three rl-test ones
+    assert {v["split"] for _, v in every} == {"rl-train", "rl-test"}
+    assert test == [(k, v) for k, v in every if v["split"] == "rl-test"]
+    rows = read(data / "n2.jsonl")
+    first = sorted(
+        (r["key"] for r in rows if r["split"] == "rl-test"),
+        key=lambda k: hashlib.sha256(k.encode()).hexdigest(),
+    )
+    assert len(first) >= 3
+    assert [k for k, _ in test] != first[:3]
+    # no row of the split: no run file
+    out = tmp_path / "none"
+    with pytest.raises(ValueError, match=re.escape("n2.jsonl: no row of split 'rl-none'")):
+        grpo.train(config(data, ck, out, *over, "--eval_split=rl-none"))
+    assert not (out / "run.json").exists()
+
+
 def test_configs():
     cfg = grpo.CONFIG
     base = {r: sft.configure([str(CONFIGS / r)], cfg) for r in RUNGS}
@@ -949,6 +1000,9 @@ def test_configs():
         assert c["out_dir"].startswith("runs/")
         n = sft.configure([str(CONFIGS / r), str(CONFIGS / "baseline.py")], cfg)
         assert (n["max_steps"], grpo.budget(n)) == (0, 0)
+        # the baseline on the theorems the h1 table reads, the run on every split
+        assert (n["eval_split"], c["eval_split"]) == ("rl-test", "")
+        assert n["eval_take"] == c["eval_take"]
         assert grpo.budget(c) <= n["p_samples"]
         # out_dir and seed on the command line
         assert (n["out_dir"], n["seed"]) == (c["out_dir"], c["seed"])

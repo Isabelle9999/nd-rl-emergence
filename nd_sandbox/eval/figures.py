@@ -2,9 +2,10 @@
 seed of a rung starts from one sft checkpoint and shares its one baseline, paired by the
 checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
 bounds below the rule of three at the run's budget and the run solves at its last eval, with every
-rl-test theorem and without those a rewarded rollout covered; the solved fraction and pass@k per
-split against budget, rl-train without the theorems never prompted; the median rollouts on a
-theorem until its first success per class of the discovery order, over every prompted theorem
+rl-test theorem and without those a rewarded rollout covered, a count of seeds only from the
+contract's seeds; the solved fraction and pass@k per split against budget, rl-train without the
+theorems never prompted; the median rollouts on a theorem until its first success per class of the
+discovery order, over every prompted theorem
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -189,8 +190,8 @@ def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
 
 
 def found(rows: Sequence[Run]) -> Run:
-    # none without every seed's baseline
-    if any(x["both"] is None for x in rows):
+    # none below the contract's seeds or without every seed's baseline
+    if len(rows) < SEEDS or any(x["both"] is None for x in rows):
         return {"rows": list(rows), "found": None, "fraction": None}
     n = sum(x["both"] >= 1 for x in rows)
     return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
@@ -377,7 +378,7 @@ def md(f: Run) -> str:
                 cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
                 out.append("| " + " | ".join(cells) + " |")
             n = t["found"]
-            got = "missing" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
+            got = "not measured" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
             out += [
                 "",
                 f"seeds with a theorem both bounded and solved: {got}; seeds run {x['seeds']},"

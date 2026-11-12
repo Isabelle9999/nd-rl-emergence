@@ -130,18 +130,20 @@ def test_h1_counts(tmp_path: Path):
     none = make(0, [(BUDGET, {"d": RL["d"]})])
     with pytest.raises(ValueError, match="no rl-test theorem in the eval at step 0"):
         figures.h1(none, None)
-    # one baseline of seed 0 for both seeds; the rule rung without one
+    # one baseline of seed 0 for every seed; the rule rung without one
     write(tmp_path, "base", base(BUDGET))
     write(tmp_path, "rl-0", rl())
     write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rl-2", rl(2))
     write(tmp_path, "rule-0", rl(0, "rule"))
     f = figures.figures(tmp_path)
     n2 = {
         "rows": [
             {**row, "N": BUDGET, "bounded": 2, "both": 1},
             {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
+            {**row, "seed": 2, "N": BUDGET, "bounded": 2, "both": 1},
         ],
-        "found": 2,
+        "found": 3,
         "fraction": 1.0,
     }
     bare = {**row, "N": None, "bounded": None, "both": None}
@@ -149,7 +151,7 @@ def test_h1_counts(tmp_path: Path):
     rule = {"rows": [bare], "found": None, "fraction": None}
     # nothing covered: the same without
     assert f["h1"] == [
-        {"rung": "n2", "init": INIT, **n2, "seeds": 2, "required": SEEDS, "uncovered": n2},
+        {"rung": "n2", "init": INIT, **n2, "seeds": 3, "required": SEEDS, "uncovered": n2},
         {"rung": "rule", "init": INIT, **rule, "seeds": 1, "required": SEEDS, "uncovered": rule},
     ]
     text = figures.md(f)
@@ -157,13 +159,36 @@ def test_h1_counts(tmp_path: Path):
     assert "| seed | B | N | evaluated | bounded | solved | both |" in text
     assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
+    assert "| 2 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
-    assert "both bounded and solved: 2 of 2 (1.00); seeds run 2, the contract asks 3" in text
-    assert "both bounded and solved: missing; seeds run 1, the contract asks 3" in text
+    assert "both bounded and solved: 3 of 3 (1.00); seeds run 3, the contract asks 3" in text
+    assert "both bounded and solved: not measured; seeds run 1, the contract asks 3" in text
     # one seed without its baseline leaves the rung unmeasured
     one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
-    assert figures.found([one, bare]) == {"rows": [one, bare], "found": None, "fraction": None}
-    assert figures.found([one]) == {"rows": [one], "found": 0, "fraction": 0.0}
+    rows = [one, one, bare]
+    assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
+    rows = [one] * SEEDS
+    assert figures.found(rows) == {"rows": rows, "found": 0, "fraction": 0.0}
+
+
+def test_found_needs_three_seeds(tmp_path: Path):
+    # every seed with its baseline, one seed short of the contract
+    one = figures.h1(rl(), base(BUDGET))
+    assert one["both"] == 1
+    rows = [one] * (SEEDS - 1)
+    assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
+    assert figures.found([*rows, one])["found"] == SEEDS
+    # in the report, not measured rather than a count of two seeds
+    write(tmp_path, "base", base(BUDGET))
+    for s in range(SEEDS - 1):
+        write(tmp_path, f"rl-{s}", rl(s))
+    f = figures.figures(tmp_path)
+    (x,) = f["h1"]
+    assert (x["seeds"], x["found"], x["uncovered"]["found"]) == (SEEDS - 1, None, None)
+    assert all(r["both"] == 1 for r in x["rows"])
+    text = figures.md(f)
+    assert text.count(f"both bounded and solved: not measured; seeds run {SEEDS - 1}") == 2
+    assert "of 2 (" not in text
 
 
 def test_one_config_per_rung(tmp_path: Path):
@@ -178,10 +203,12 @@ def test_one_config_per_rung(tmp_path: Path):
         figures.figures(tmp_path / "ablated")
     # seed and output directory alone differ: one rung
     ablated["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
-    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+    r2 = rl(2)
+    r2["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/c"}
+    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
         write(tmp_path / "same", name, r)
     (x,) = figures.figures(tmp_path / "same")["h1"]
-    assert (x["seeds"], x["found"]) == (2, 2)
+    assert (x["seeds"], x["found"]) == (3, 3)
     # a seed, then a baseline, at another commit
     for other in ("rl-1", "base"):
         runs = {"base": base(BUDGET), "rl-0": rl(), "rl-1": rl(1)}
@@ -224,27 +251,29 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "solved": 0,
         "both": 0,
     }
-    # one seed with a cover, one without
+    # one seed with a cover, two without
     write(tmp_path, "base", base(BUDGET))
     r["covered"] = {"a": {"step": 3, "B": 64}}
     write(tmp_path, "rl-0", r)
     write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rl-2", rl(2))
     f = figures.figures(tmp_path)
     x = f["h1"][0]
-    assert (x["found"], x["fraction"]) == (2, 1.0)
+    assert (x["found"], x["fraction"]) == (3, 1.0)
     assert x["uncovered"]["rows"] == [
         {**row, "evaluated": 2, "bounded": 1, "solved": 1, "both": 0},
         {**row, "seed": 1, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
+        {**row, "seed": 2, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
     ]
-    assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (1, 0.5)
+    assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (2, 2 / 3)
     text = figures.md(f)
     every, without = text.split("without the rl-test theorems a rewarded rollout covered\n")
     assert "every rl-test theorem\n" in every
     assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in every
-    assert "both bounded and solved: 2 of 2 (1.00)" in every
+    assert "both bounded and solved: 3 of 3 (1.00)" in every
     assert "| 0 | 10000 | 10000 | 2 | 1 | 1 | 0 |" in without
     assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in without
-    assert "both bounded and solved: 1 of 2 (0.50); seeds run 2, the contract asks 3" in without
+    assert "both bounded and solved: 2 of 3 (0.67); seeds run 3, the contract asks 3" in without
     # a run file of the driver before covers were recorded
     del r["covered"]
     write(tmp_path / "old", "rl-0", r)

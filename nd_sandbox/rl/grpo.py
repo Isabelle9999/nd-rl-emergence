@@ -1,9 +1,10 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
-sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
-clip ranges, the reference penalty off by default; what a step logs, first successes, and rewarded
-rollouts that cover an rl-test theorem; the run driver, no prompt that covers an rl-test theorem,
-rl-train and rl-test theorems scored at fixed intervals, rl-train ones never prompted apart, a run
-file per run, a halt by the guard recorded in it with its proof
+sequent or with an invalid line, advantages centred on the group mean, a token sum over a constant,
+separate low and high clip ranges, the reference penalty off by default; what a step logs, first
+successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
+covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
+intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
+it with its proof
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -70,6 +71,8 @@ max_steps = 1024
 eval_interval = 64
 # at least the contract's rl-test minimum on n2 and rule
 eval_take = 450
+# one split of the take, '' all
+eval_split = ""
 p_samples = 200
 p_temperature = 1.0
 eval_chunk = 200
@@ -85,12 +88,15 @@ CONFIG = {
 
 
 def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
-    # 1 for an accepted proof of its own row's sequent; every acceptance against truth first
+    # 1 for an accepted proof of its own row's sequent; every acceptance against truth first, its
+    # sequent and each derived line from its dependencies
     out: list[float] = []
     for i, text in enumerate(b.texts):
         r = check(text)
         h = header(text.split()) if r.ok else None
-        if h is not None and not valid(h[0].goal, h[0].prems):
+        if h is not None and not (
+            valid(h[0].goal, h[0].prems) and all(valid(f, ps) for f, ps in derived(text))
+        ):
             raise RuntimeError(UNSOUND + text)
         ok = h is not None and (h[0].goal, h[0].prems) == seq(rows[int(b.row[i])])
         out.append(1.0 if ok else 0.0)
@@ -346,6 +352,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         keys.setdefault(r["key"], r)
     order = sorted(keys, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
     ev = [keys[k] for k in order[: c["eval_take"] or None]]
+    # the split's rows after the take, so the theorems are the rl runs' own
+    ev = [r for r in ev if not c["eval_split"] or r["split"] == c["eval_split"]]
+    if not ev:
+        raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
     torch.manual_seed(c["seed"])
     ck = torch.load(c["init"], map_location=c["device"])
 

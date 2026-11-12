@@ -208,10 +208,13 @@ sampled from the supervised model per theorem.
   baseline, that checkpoint sampled N times per theorem on the same bucket
   file. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
-  and refuses two seeds of a rung that start from different checkpoints,
-  a baseline scored on another bucket file than its runs, a run from a
-  dirty tree or on data the card does not hold, and a run the soundness
-  guard halted, which records the step and the proof in its `run.json`.
+  and refuses two seeds of a rung that start from different checkpoints
+  or run with another config, run files from more than one commit, a
+  baseline scored on another bucket file than its runs or with N below
+  `SAMPLES_PER_CALL` × B, a run from a dirty tree or on data the card does
+  not hold, and a run the soundness guard halted, which records the step
+  and the proof in its `run.json`. A rung with a seed that has no baseline
+  reports its count of seeds as missing, not as zero.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base

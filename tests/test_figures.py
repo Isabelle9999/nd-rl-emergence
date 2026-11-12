@@ -105,9 +105,11 @@ def ev(rules: list[str], nesting: int, b: int, bucket: str = "n2") -> dict[str, 
 def test_h1_counts(tmp_path: Path):
     row = {"seed": 0, "B": BUDGET, "evaluated": 3, "solved": 2}
     assert figures.h1(rl(), base(BUDGET)) == {**row, "N": BUDGET, "bounded": 2, "both": 1}
-    # fewer samples than the budget: no bound
-    got = figures.h1(rl(), base(BUDGET - 100))
-    assert got == {**row, "N": BUDGET - 100, "bounded": 0, "both": 0}
+    # fewer samples than the budget, one short: refused, not read as unbounded
+    with pytest.raises(ValueError, match=f"baseline N {BUDGET - 1} below the budget {BUDGET}"):
+        figures.h1(rl(), base(BUDGET - 1))
+    with pytest.raises(ValueError, match="below the budget"):
+        figures.h1(rl(), base(BUDGET - 1), True)
     # more samples than the budget: b, with one accepted proof, still not bounded
     got = figures.h1(rl(), base(4 * BUDGET))
     assert got == {**row, "N": 4 * BUDGET, "bounded": 2, "both": 1}
@@ -141,7 +143,8 @@ def test_h1_counts(tmp_path: Path):
         "fraction": 1.0,
     }
     bare = {**row, "N": None, "bounded": None, "both": None}
-    rule = {"rows": [bare], "found": 0, "fraction": 0.0}
+    # unmeasured, not a negative
+    rule = {"rows": [bare], "found": None, "fraction": None}
     # nothing covered: the same without
     assert f["h1"] == [
         {"rung": "n2", "init": INIT, **n2, "seeds": 2, "required": SEEDS, "uncovered": n2},
@@ -154,7 +157,38 @@ def test_h1_counts(tmp_path: Path):
     assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
     assert "both bounded and solved: 2 of 2 (1.00); seeds run 2, the contract asks 3" in text
-    assert "both bounded and solved: 0 of 1 (0.00); seeds run 1, the contract asks 3" in text
+    assert "both bounded and solved: missing; seeds run 1, the contract asks 3" in text
+    # one seed without its baseline leaves the rung unmeasured
+    one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
+    assert figures.found([one, bare]) == {"rows": [one, bare], "found": None, "fraction": None}
+    assert figures.found([one]) == {"rows": [one], "found": 0, "fraction": 0.0}
+
+
+def test_one_config_per_rung(tmp_path: Path):
+    # the review's probe: a seed ablated in kl, rho and temperature among the rung's seeds
+    r0 = rl()
+    r0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/a"}
+    ablated = rl(1)
+    ablated["config"] |= {"kl": 0.01, "rho": 1.0, "temperature": 1.2, "out_dir": "runs/b"}
+    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+        write(tmp_path / "ablated", name, r)
+    with pytest.raises(ValueError, match="rl-1: other config than its rung's"):
+        figures.figures(tmp_path / "ablated")
+    # seed and output directory alone differ: one rung
+    ablated["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
+    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+        write(tmp_path / "same", name, r)
+    (x,) = figures.figures(tmp_path / "same")["h1"]
+    assert (x["seeds"], x["found"]) == (2, 2)
+    # a seed, then a baseline, at another commit
+    for other in ("rl-1", "base"):
+        runs = {"base": base(BUDGET), "rl-0": rl(), "rl-1": rl(1)}
+        runs[other]["commit"] = "1" * 40
+        for name, r in runs.items():
+            write(tmp_path / other, name, r)
+        msg = f"run files from 2 commits: {'0' * 40}, {'1' * 40}"
+        with pytest.raises(ValueError, match=msg):
+            figures.figures(tmp_path / other)
 
 
 def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

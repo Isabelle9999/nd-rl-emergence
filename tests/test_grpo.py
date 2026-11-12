@@ -240,6 +240,46 @@ def test_minibatch_update(monkeypatch: pytest.MonkeyPatch):
     assert not torch.allclose(seen[1][0][mask], seen[1][1][mask])
 
 
+def test_grad_zeroed_per_minibatch(monkeypatch: pytest.MonkeyPatch):
+    m = tiny()
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    b = batch([pos, other, pos, other], [0, 1, 0, 1])
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    norms: list[float] = []
+    real = opt.step
+
+    def step(*a: Any, **k: Any) -> Any:
+        norms.append(sum(float(p.grad.norm()) for p in m.parameters() if p.grad is not None))
+        return real(*a, **k)
+
+    monkeypatch.setattr(opt, "step", step)
+    # the chunks of seed 3 are [2, 3] then [1, 0]; the second without advantage
+    adv = torch.tensor([0.0, 0.0, 1.0, -1.0])
+    update(m, opt, b, adv, {**STEP, "minibatches": 2}, torch.Generator().manual_seed(3))
+    assert len(norms) == 2
+    assert norms[0] > 0
+    # no gradient left from the first
+    assert norms[1] == 0.0
+
+
+def test_kl_against_reference():
+    m = tiny()
+    pos = proof("pos/impi.txt")
+    b = batch([pos] * 2, [0] * 2)
+    ref = tiny()
+    g = torch.Generator().manual_seed(1)
+    with torch.no_grad():
+        for p in ref.parameters():
+            p.add_(0.1 * torch.randn(p.shape, generator=g))
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    zero = torch.zeros(2)
+    # no advantage: the penalty alone, against the reference and not the model
+    out = update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), ref)
+    assert out > 0
+    same = update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), m)
+    assert same == 0.0
+
+
 def test_grad_clip_applies():
     pos = proof("pos/impi.txt")
     head = pos.split("START")[0] + "START"
@@ -346,6 +386,17 @@ def read(path: Path) -> list[dict[str, Any]]:
 
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_pool(tmp_path: Path):
+    p = tmp_path / "mix.jsonl"
+    rows = [{"key": "a"}, {"key": "b"}, {"key": "c"}]
+    lines(p, rows)
+    # the first n, the whole file counted and hashed
+    assert grpo.pool(p, 2) == (rows[:2], 3, sha(p))
+    assert grpo.pool(p, 3) == (rows, 3, sha(p))
+    with pytest.raises(ValueError, match=re.escape(f"{p}: 3 rows, fewer than 4")):
+        grpo.pool(p, 4)
 
 
 def card(d: Path, mp: pytest.MonkeyPatch) -> None:
@@ -565,11 +616,21 @@ def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
         temps.append(t)
         return real[3](model, b, t)
 
+    mixes: list[tuple[float, int]] = []
+
+    class Mix(rl.Mixture):
+        def __init__(self, f: Any, b: Any, rho: float, banned: Any, idx: Any, seed: int) -> None:
+            mixes.append((rho, seed))
+            super().__init__(f, b, rho, banned, idx, seed)
+
     for name, f in (("rollout", roll), ("advantages", adv), ("update", up), ("logps", lps)):
         monkeypatch.setattr(grpo, name, f)
+    monkeypatch.setattr(grpo, "Mixture", Mix)
     over = ("--std=True", "--temperature=0.7", "--kl=0.01", "--seed=2", "--eval_interval=2")
     c = config(data, ck, tmp_path / "a", "--max_steps=2", *over)
     run = grpo.train(c)
+    # the prompt draw seeded by the run
+    assert mixes == [(0.5, 2)]
     # two steps: rollouts of four prompts at the training temperature and length
     train = [x for x in rolls if len(x[1]) == 4]
     assert len(train) == 2
@@ -604,6 +665,16 @@ def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
         assert all(torch.equal(v, first[k]) for k, v in ref.state_dict().items())
     # entropy, old, reference and four minibatches per step, all at the training temperature
     assert temps == [0.7] * 2 * (3 + c["minibatches"])
+
+
+def test_last_eval(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    # the last step off the interval: evaluated still
+    over = ("--max_steps=3", "--eval_interval=2", "--eval_take=1", "--p_samples=1")
+    run = grpo.train(config(data, ck, tmp_path / "a", *over))
+    assert [e["step"] for e in run["evals"]] == [0, 2, 3]
+    assert [e["B"] for e in run["evals"]] == [0, 32, 48]
 
 
 def test_driver_halts_unsound(

@@ -52,6 +52,7 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
     cards = sft.card(sft.CARD)
     runs: list[tuple[str, Run]] = []
     skipped: list[str] = []
+    commits: set[str] = set()
     for p in sorted(root.rglob("run.json"), key=lambda p: p.relative_to(root).as_posix()):
         name = p.parent.relative_to(root).as_posix()
         r = json.loads(p.read_text(encoding="utf-8"))
@@ -78,7 +79,10 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
                 sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
             except (RuntimeError, ValueError) as e:
                 raise ValueError(f"{name}: {e}") from e
+        commits.add(r["commit"])
         runs.append((name, r))
+    if len(commits) > 1:
+        raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
     return runs, skipped
 
 
@@ -100,12 +104,17 @@ def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Ru
             raise ValueError(f"{name}: a second run of bucket {s[0]}, init {s[1]}, seed {s[2]}")
         rl[s] = (name, r)
     sums: dict[tuple[str, str], str] = {}
+    cfgs: dict[tuple[str, str], Run] = {}
     groups: dict[tuple[str, str], list[tuple[Run, Run | None]]] = {}
     for k in sorted(rl):
         name, r = rl[k]
         b, h = k[0], r["init"]["sha256"]
         if sums.setdefault(k[:2], h) != h:
             raise ValueError(f"{name}: init sha256 {h}, another seed of its rung {sums[k[:2]]}")
+        # all but seed and output directory
+        same = {x: v for x, v in r["config"].items() if x not in ("seed", "out_dir")}
+        if cfgs.setdefault(k[:2], same) != same:
+            raise ValueError(f"{name}: other config than its rung's")
         x = base.get((b, h))
         d = r["data"][b]["sha256"]
         if x is not None and x["data"][b]["sha256"] != d:
@@ -172,13 +181,18 @@ def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
     if miss:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
     n = samples({k: bt[k] for k in last})
-    # no accepted proof in at least the budget's samples, as the contract defines reach
-    bnd = {k for k in keep if bt[k]["c"] == 0 and n >= SAMPLES_PER_CALL * rl["B"]}
+    # at least the budget's samples, as the contract defines reach
+    if n < SAMPLES_PER_CALL * rl["B"]:
+        raise ValueError(f"baseline N {n} below the budget {SAMPLES_PER_CALL * rl['B']}")
+    bnd = {k for k in keep if bt[k]["c"] == 0}
     return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
 
 
 def found(rows: Sequence[Run]) -> Run:
-    n = sum((x["both"] or 0) >= 1 for x in rows)
+    # none without every seed's baseline
+    if any(x["both"] is None for x in rows):
+        return {"rows": list(rows), "found": None, "fraction": None}
+    n = sum(x["both"] >= 1 for x in rows)
     return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
 
 
@@ -357,10 +371,11 @@ def md(f: Run) -> str:
             for r in t["rows"]:
                 cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
                 out.append("| " + " | ".join(cells) + " |")
+            n = t["found"]
+            got = "missing" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
             out += [
                 "",
-                f"seeds with a theorem both bounded and solved: {t['found']} of {x['seeds']}"
-                f" ({t['fraction']:.2f}); seeds run {x['seeds']},"
+                f"seeds with a theorem both bounded and solved: {got}; seeds run {x['seeds']},"
                 f" the contract asks {x['required']}",
                 "",
             ]

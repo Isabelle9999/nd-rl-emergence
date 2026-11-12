@@ -301,6 +301,14 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def card(d: Path, mp: pytest.MonkeyPatch) -> None:
+    # every file carded whole, the card pointed at it
+    md = d / "data.md"
+    fs = sorted(d.glob("*.jsonl"))
+    md.write_text("".join(f"| {p.name} | {len(read(p))} | `{sha(p)}` |\n" for p in fs), "utf-8")
+    mp.setattr(sft, "CARD", md)
+
+
 @pytest.fixture(scope="module")
 def home(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
     # each bucket file: twelve corpus theorems, every other one rl-test; the rest train
@@ -338,7 +346,9 @@ def home(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
             f"--out_dir={tmp_path_factory.mktemp('sft')}",
         ]
     )
-    return data, Path(sft.train(c)["checkpoint"])
+    with pytest.MonkeyPatch.context() as mp:
+        card(data, mp)
+        return data, Path(sft.train(c)["checkpoint"])
 
 
 SMOKE = (
@@ -361,8 +371,9 @@ def config(data: Path, ck: Path, out: Path, *over: str) -> dict[str, Any]:
     return sft.configure([*args, f"--out_dir={out}", *over], grpo.CONFIG)
 
 
-def test_smoke(home: tuple[Path, Path], tmp_path: Path):
+def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data, ck = home
+    card(data, monkeypatch)
     c = config(data, ck, tmp_path / "a")
     run = grpo.train(c)
     assert json.loads((tmp_path / "a" / "run.json").read_text(encoding="utf-8")) == run
@@ -390,10 +401,7 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path):
     assert isinstance(run["clean"], bool)
     assert run["init"] == {"path": str(ck), "sha256": sha(ck)}
     files = {k: data / f"{k}.jsonl" for k in rl.BUCKETS} | {"mix": data / "train.jsonl"}
-    want = {
-        k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p), "carded": False}
-        for k, p in files.items()
-    }
+    want = {k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p)} for k, p in files.items()}
     # a clean mix file
     want["mix"]["dropped"] = dict.fromkeys(rl.BUCKETS, 0)
     assert run["data"] == want
@@ -468,6 +476,7 @@ def test_driver_halts_unsound(
     # q from p, the only frontier row
     bad = {"key": key(("q",), (("p",),)), "goal": "q", "prems": ["p"]}
     lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}])
+    card(d, monkeypatch)
     monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
     out = tmp_path / "out"
     halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
@@ -494,6 +503,7 @@ def test_driver_halts_unsound_in_training(
         r for r in read(d / "n2.jsonl") if r["split"] == "rl-test" and h(r["key"]) < h(bad["key"])
     )
     lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}, good])
+    card(d, monkeypatch)
     monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
     out = tmp_path / "out"
     halt = re.escape("accepted and invalid: GOAL q PREMS p ; START")
@@ -517,6 +527,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     u = next(r for r in tr if r["key"] not in keys)
     lines(d / "rule.jsonl", [*read(d / "rule.jsonl"), {**u, "bucket": "rule", "split": "rl-test"}])
     lines(d / "train.jsonl", [{**t, "key": "wrong"}, *tr])
+    card(d, monkeypatch)
     drawn: list[str] = []
 
     class Spy(rl.Mixture):
@@ -534,6 +545,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     assert not {t["key"], u["key"]} & set(drawn)
     # a frontier row that another bucket holds as rl-test still trips, before any run file
     lines(d / "n2.jsonl", [*read(d / "n2.jsonl"), {**u, "bucket": "n2", "split": "rl-train"}])
+    card(d, monkeypatch)
     out = tmp_path / "b"
     trip = re.escape(f"an rl-test theorem in an rl prompt: {u['key']}")
     with pytest.raises(RuntimeError, match=trip):
@@ -542,8 +554,29 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     assert not (out / "ckpt.pt").exists()
 
 
-def test_eval_matches_passk_take(home: tuple[Path, Path], tmp_path: Path):
+def test_driver_uncarded(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    card(d, monkeypatch)
+    # a row past the card, then a stale digest; no run file either way
+    n2 = read(d / "n2.jsonl")
+    lines(d / "n2.jsonl", [*n2, n2[0]])
+    miss = re.escape(f"{d / 'n2.jsonl'}: {len(n2) + 1} rows, sha256 {sha(d / 'n2.jsonl')}, not in")
+    with pytest.raises(RuntimeError, match=miss):
+        grpo.train(config(d, ck, tmp_path / "a"))
+    lines(d / "n2.jsonl", [n2[1], n2[0], *n2[2:]])
+    with pytest.raises(ValueError, match=r"n2\.jsonl: \d+ rows, sha256 [0-9a-f]{64}, the card has"):
+        grpo.train(config(d, ck, tmp_path / "b"))
+    for x in ("a", "b"):
+        assert not (tmp_path / x / "run.json").exists()
+
+
+def test_eval_matches_passk_take(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
     rows = data / "n2.jsonl"
     for take in (4, 0):
         over = ("--max_steps=0", "--p_samples=1", f"--eval_take={take}")

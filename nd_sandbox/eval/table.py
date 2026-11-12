@@ -1,0 +1,136 @@
+"""the boundary table and the training curves from run files: per model size, training rows,
+scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded
+
+python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
+
+import argparse
+import hashlib
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from nd_sandbox.eval.reach import bounded
+
+
+def read(path: Path) -> dict[str, Any]:
+    # a run on a clean tree
+    run: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    if run.get("clean") is not True:
+        raise ValueError(f"{path}: not run on a clean tree")
+    return run
+
+
+def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
+    # pass@k run files, each joined to the training run beside its checkpoint
+    if not paths:
+        raise ValueError("no run files")
+    if b < 1:
+        raise ValueError(f"budget {b} is not positive")
+    commits: set[str] = set()
+    sums: dict[Path, str] = {}
+    # per condition: the training digests and config, each seed's training directory
+    digests: dict[tuple[int, ...], tuple[str, str]] = {}
+    cfgs: dict[tuple[int, ...], dict[str, Any]] = {}
+    dirs: dict[tuple[int, ...], dict[int, Path]] = {}
+    # per scored file and split: its digest, samples and take
+    specs: dict[tuple[str, str], tuple[str, int, int]] = {}
+    cells: dict[tuple[Any, ...], dict[int, dict[str, Any]]] = {}
+    for p in paths:
+        s = read(p)
+        res = s.get("result")
+        if "seed" not in s or not isinstance(res, dict) or "bucket" not in res:
+            raise ValueError(f"{p}: not a finished pass@k run")
+        ck = Path(s["checkpoint"]["path"])
+        if ck not in sums:
+            sums[ck] = hashlib.sha256(ck.read_bytes()).hexdigest()
+        if sums[ck] != s["checkpoint"]["sha256"]:
+            raise ValueError(f"{p}: {ck} is not the checkpoint it scored")
+        t = read(ck.parent / "run.json")
+        if t["stopped"] is None:
+            raise ValueError(f"{ck.parent}: training did not finish")
+        commits.update((s["commit"], t["commit"]))
+        c = t["config"]
+        cond = (c["n_layer"], c["n_head"], c["n_embd"], c["train_size"])
+        d = (t["data"]["train"]["sha256"], t["data"]["val"]["sha256"])
+        if digests.setdefault(cond, d) != d:
+            raise ValueError(f"{ck.parent}: other training data than its condition's")
+        # all but seed and output directory
+        same = {k: v for k, v in c.items() if k not in ("seed", "out_dir")}
+        if cfgs.setdefault(cond, same) != same:
+            raise ValueError(f"{ck.parent}: other training config than its condition's")
+        seed = t["seed"]
+        # distinct seeds
+        if dirs.setdefault(cond, {}).setdefault(seed, ck.parent) != ck.parent:
+            raise ValueError(f"{ck.parent}: seed {seed} already trained in {dirs[cond][seed]}")
+        f = (Path(s["data"]["path"]).name, s["args"]["split"])
+        spec = (s["data"]["sha256"], s["args"]["n"], s["args"]["take"])
+        if specs.setdefault(f, spec) != spec:
+            raise ValueError(f"{p}: {f[0]} scored with other rows, samples or take")
+        # the fewest samples of any theorem
+        n = min(v["n"] for v in res["theorem"].values())
+        for name, v in res["bucket"].items():
+            cell = cells.setdefault((*cond, *f, name), {})
+            if seed in cell:
+                raise ValueError(f"{p}: seed {seed} scored twice")
+            cell[seed] = {
+                "theorems": v["theorems"],
+                "reached": v["reached"],
+                "upper": v["upper"],
+                "bounded": v["reached"] == 0 and bounded(n, 0, b),
+                "pass@1": res["pass"]["pass@1"],
+                "val_loss": t["best_val_loss"],
+            }
+    if len(commits) != 1:
+        raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
+    out: list[dict[str, Any]] = []
+    for (nl, nh, ne, ts, rows, split, name), cell in sorted(cells.items()):
+        ks = sorted(cell)
+        out.append(
+            {
+                "size": f"{nl}x{nh}x{ne}",
+                "train_size": ts,
+                "rows": rows,
+                "split": split,
+                "bucket": name,
+                "theorems": cell[ks[0]]["theorems"],
+                "seeds": ks,
+                **{x: [cell[k][x] for k in ks] for x in ("reached", "upper", "pass@1", "val_loss")},
+                "bounded": sum(cell[k]["bounded"] for k in ks),
+            }
+        )
+    return out
+
+
+def card(rows: list[dict[str, Any]]) -> str:
+    # per seed values in seed order
+    lines = [
+        "| size | training rows | rows | split | bucket | theorems | seeds | reached |"
+        " largest upper | bounded seeds | pass@1 | val loss |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {r['size']} | {r['train_size']} | {r['rows']} | {r['split']} | {r['bucket']} |"
+        f" {r['theorems']} | {' / '.join(map(str, r['seeds']))} |"
+        f" {' / '.join(map(str, r['reached']))} |"
+        f" {' / '.join(f'{u:.3g}' for u in r['upper'])} |"
+        f" {r['bounded']}/{len(r['seeds'])} |"
+        f" {' / '.join(f'{x:.3f}' for x in r['pass@1'])} |"
+        f" {' / '.join(f'{x:.4f}' for x in r['val_loss'])} |"
+        for r in rows
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.table")
+    a.add_argument("runs", type=Path, nargs="+", help="run.json files of pass@k")
+    a.add_argument("--budget", type=int, required=True, help="checker calls rl spends, b")
+    args = a.parse_args(argv)
+    rows = table(args.runs, args.budget)
+    print(card(rows), end="")
+    return rows
+
+
+if __name__ == "__main__":
+    main()

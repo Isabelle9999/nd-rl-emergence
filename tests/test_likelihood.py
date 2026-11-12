@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from nd_sandbox.eval import likelihood
 from nd_sandbox.eval.likelihood import logprob, main, mass
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import Result, header
+from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import batch
 
@@ -94,40 +96,68 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ck = tmp_path / "ckpt.pt"
     torch.save({"model": m.state_dict(), "model_args": asdict(m.config)}, ck)
     a, e, n = proof("pos/impi.txt"), proof("pos/impe.txt"), proof("pos/andi.txt")
+    left = proof("pos/ande-left.txt")
     # p and q renamed: the same key, its own sequent
     s = " ".join({"p": "q", "q": "p"}.get(t, t) for t in a.split())
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
 
     def go(name: str, rs: list[dict[str, Any]], *extra: str) -> dict[str, Any]:
         f = tmp_path / f"{name}.jsonl"
-        f.write_text("".join(json.dumps(x) + "\n" for x in rs), encoding="utf-8")
+        raw = "".join(json.dumps(x) + "\n" for x in rs).encode()
+        f.write_bytes(raw)
+        # carded
+        with md.open("a", encoding="utf-8") as c:
+            c.write(f"| {f.name} | {len(rs)} | `{hashlib.sha256(raw).hexdigest()}` |\n")
         return main([str(ck), str(f), f"--out_dir={tmp_path / name}", "--device=cpu", *extra])
 
-    # a row without a proof skipped, a repeated key scored once; bucket y's first key in the file
-    # not its smallest hash
-    ys = sorted(
-        [row(n, "y", ""), row(e, "y", e)],
+    # a repeated key scored once; bucket y's smallest key hash between its others in the file
+    lo, mid, hi = sorted(
+        [row(x, "y", x) for x in (e, n, left)],
         key=lambda x: hashlib.sha256(x["key"].encode()).hexdigest(),
-        reverse=True,
     )
-    rs = [row(a, "x", a), row(s, "x", s), *ys]
+    rs = [row(a, "x", a), row(s, "x", s), hi, lo, mid]
     assert rs[0]["key"] == rs[1]["key"]
     run = go("all", rs)
     assert json.loads((tmp_path / "all" / "run.json").read_text(encoding="utf-8")) == run
-    assert set(run["args"]) == {"ckpt", "rows", "out_dir", "seed", "take", "device"}
-    assert run["data"]["rows"] == 4
-    assert run["data"]["carded"] is False
+    # no seed: nothing is sampled
+    assert set(run["args"]) == {"ckpt", "rows", "out_dir", "take", "split", "device"}
+    assert "seed" not in run
+    assert run["data"]["rows"] == 5
     assert "seconds" not in run
-    (la, pa), (le, pe) = logprob(m, a), logprob(m, e)
-    want = {
-        rs[0]["key"]: {"logprob": la, "profile": pa},
-        row(e, "y", e)["key"]: {"logprob": le, "profile": pe},
-    }
+    la, pa = logprob(m, a)
+    want = {rs[0]["key"]: {"logprob": la, "profile": pa}}
+    for r in (hi, lo, mid):
+        total, prof = logprob(m, r["proof"])
+        want[r["key"]] = {"logprob": total, "profile": prof}
     assert run["result"] == want
+    assert list(run["result"]) == [rs[0]["key"], hi["key"], lo["key"], mid["key"]]
     # the theorem of the smallest key hash in each bucket
-    low = {rs[0]["key"], ys[-1]["key"]}
+    low = {rs[0]["key"], lo["key"]}
     assert go("take", rs, "--take=1")["result"] == {k: v for k, v in want.items() if k in low}
     with pytest.raises(ValueError, match=r"run\.json exists"):
         go("all", rs)
+    # rows of one split only
+    one = go(
+        "split", [{**rs[0], "split": "rl-test"}, {**lo, "split": "rl-train"}], "--split=rl-test"
+    )
+    assert one["result"] == {rs[0]["key"]: want[rs[0]["key"]]}
+    with pytest.raises(ValueError, match="no row of split 'rl-test'"):
+        go("nosplit", rs, "--split=rl-test")
+    assert not (tmp_path / "nosplit" / "run.json").exists()
+    # a row to score without a proof
+    with pytest.raises(ValueError, match=f"{re.escape(lo['key'])}: no proof"):
+        go("noproof", [row(a, "x", a), {**lo, "proof": ""}])
+    noproof = {k: v for k, v in lo.items() if k != "proof"}
+    with pytest.raises(ValueError, match="no proof"):
+        go("absent", [noproof])
+    # not in the card
+    f = tmp_path / "uncarded.jsonl"
+    f.write_text(json.dumps(rs[0]) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"uncarded\.jsonl: 1 rows, sha256 [0-9a-f]{64}, not in"):
+        main([str(ck), str(f), f"--out_dir={tmp_path / 'uncarded'}", "--device=cpu"])
+    assert not (tmp_path / "uncarded" / "run.json").exists()
     bad = proof("neg/rule-impe-swapped.txt")
     with pytest.raises(ValueError, match="check rejects"):
         go("rejected", [row(a, "x", a), row(bad, "x", bad)])

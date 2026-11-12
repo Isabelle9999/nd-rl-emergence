@@ -275,10 +275,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     files["mix"] = (data / c["mix_file"], lines, digest)
     # against the dataset card
     cards = sft.card(sft.CARD)
-    info = {
-        k: {"path": str(p), "rows": n, "sha256": d, "carded": sft.carded(p, n, d, cards)}
-        for k, (p, n, d) in files.items()
-    }
+    for p, n, d in files.values():
+        sft.carded(p, n, d, cards)
+    info = {k: {"path": str(p), "rows": n, "sha256": d} for k, (p, n, d) in files.items()}
     info["mix"]["dropped"] = {b: sum(k in t for k in ks) for b, t in tests.items()}
     rows = held[c["bucket"]]
     front = [r for r in rows if r["split"] == "rl-train"]

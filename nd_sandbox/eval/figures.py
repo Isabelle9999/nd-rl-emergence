@@ -3,8 +3,8 @@ seed of a rung starts from one sft checkpoint and shares its one baseline, paire
 checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
 bounds below the rule of three at the run's budget and the run solves at its last eval, with every
 rl-test theorem and without those a rewarded rollout covered; the solved fraction and pass@k per
-split against budget; the median budget of the first success per class of the discovery order,
-over every prompted theorem
+split against budget, rl-train without the theorems never prompted; the median rollouts on a
+theorem until its first success per class of the discovery order, over every prompted theorem
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -237,11 +237,11 @@ def cls(ev: Run) -> int:
 
 
 def order(rl: Run) -> Run:
-    # every prompted theorem, frontier and base; pairs of classes whose medians run against the
-    # order
+    # every prompted theorem, frontier and base, by its own rollouts, not the run's budget, which
+    # follows pool size and rho; pairs of classes whose medians run against the order
     bs: dict[int, list[int]] = {}
     for ev in rl["first"].values():
-        bs.setdefault(cls(ev), []).append(ev["B"])
+        bs.setdefault(cls(ev), []).append(ev["tries"])
     med = [[i, median(bs[i])] for i in sorted(bs)]
     disc = sum(a[1] > b[1] for a, b in combinations(med, 2))
     return {"seed": rl["seed"], "median": med, "discordant": disc}
@@ -355,7 +355,12 @@ def draw(f: Run) -> tuple[str, str]:
     names = [(float(i), " ".join(g)) for i, g in enumerate(ORDER)]
     return (
         svg(lad, "log10 B, budget 0 at 0", "rl-test theorems solved"),
-        svg(odr, "class of the first accepted proof", "log10 median B of first success", names),
+        svg(
+            odr,
+            "class of the first accepted proof",
+            "log10 median rollouts until first success",
+            names,
+        ),
     )
 
 

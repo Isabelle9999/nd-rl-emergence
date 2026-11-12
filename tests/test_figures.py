@@ -98,8 +98,10 @@ def write(root: Path, name: str, r: dict[str, Any]) -> None:
     (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
 
 
-def ev(rules: list[str], nesting: int, b: int, bucket: str = "n2") -> dict[str, Any]:
-    return {"step": b // 16 - 1, "B": b, "bucket": bucket, "rules": rules, "nesting": nesting}
+def ev(rules: list[str], nesting: int, tries: int, bucket: str = "n2") -> dict[str, Any]:
+    # one budget for every event, so the order reads the rollouts alone
+    e = {"step": BUDGET // 16 - 1, "B": BUDGET, "tries": tries, "bucket": bucket}
+    return {**e, "rules": rules, "nesting": nesting}
 
 
 def test_h1_counts(tmp_path: Path):

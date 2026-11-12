@@ -11,7 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import numpy as np
@@ -21,7 +23,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
-from nd_sandbox.eval import passk
+from nd_sandbox.eval import figures, passk
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic.formulas import covers, key, show
 from nd_sandbox.logic.truth import valid
@@ -360,15 +362,50 @@ def test_first_success():
     rows = [{**row(pos), "bucket": "n2"}, row(deep)]
     b = batch([cut, pos, pos, deep], [0, 0, 0, 1])
     events: dict[str, dict[str, Any]] = {}
-    grpo.first(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 3, 100)
     k0, k1 = rows[0]["key"], rows[1]["key"]
-    one = {"step": 3, "B": 100, "bucket": "n2", "rules": ["ASSUME", "IMPE", "IMPI", "PREM"]}
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 3, 100, {k0: 12, k1: 3})
+    rules = ["ASSUME", "IMPE", "IMPI", "PREM"]
+    one = {"step": 3, "B": 100, "tries": 12, "bucket": "n2", "rules": rules}
     assert events == {k0: {**one, "nesting": 1}}
     # a later success leaves it
-    grpo.first(events, b, torch.tensor([0.0, 1, 1, 1]), rows, 5, 200)
-    two = {"step": 5, "B": 200, "bucket": "train", "rules": ["ASSUME", "IMPI", "REIT"]}
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 1]), rows, 5, 200, {k0: 15, k1: 6})
+    two = {"step": 5, "B": 200, "tries": 6, "bucket": "train", "rules": ["ASSUME", "IMPI", "REIT"]}
     assert events == {k0: {**one, "nesting": 1}, k1: {**two, "nesting": 3}}
     assert list(events) == [k0, k1]
+
+
+def test_order_untrained():
+    # the review's schedule: every theorem proved the first time it is drawn, nested ones from a
+    # small frontier, flat ones from a large base pool
+    flat, deep = proof("pos/andi.txt"), proof("pos/nesting-three.txt")
+
+    def fresh(lo: int, hi: int, **kw: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for i in range(lo, hi):
+            g = " ".join([f"{'A' if b == '1' else 'O'} p" for b in bin(i)[2:]] + ["p"])
+            r = {"goal": g, "prems": [], **kw}
+            out.append({"key": key(*seq(r)), **r})
+        return out
+
+    front, pool = fresh(1, 21, split="rl-train", bucket="n2"), fresh(21, 221)
+    mix = rl.Mixture(front, pool, 0.5, set(), [], 0)
+    group, spent = 2, 0
+    seen: Counter[str] = Counter()
+    events: dict[str, dict[str, Any]] = {}
+    for it in range(200):
+        ps = mix.draw(4)
+        texts = [deep if "bucket" in r else flat for r in ps for _ in range(group)]
+        b = batch(texts, [i for i in range(len(ps)) for _ in range(group)])
+        spent += len(b.texts)
+        for r in ps:
+            seen[r["key"]] += group
+        grpo.first(events, b, torch.ones(len(b.texts)), ps, it, spent, seen)
+    # no learning, no order
+    got = figures.order({"seed": 0, "first": events})
+    assert got == {"seed": 0, "median": [[0, group], [4, group]], "discordant": 0}
+    # the run's budget instead: nested first, from the pools alone
+    by = {n: median(v["B"] for v in events.values() if v["nesting"] == n) for n in (0, 3)}
+    assert by[3] < by[0]
 
 
 def test_nesting():
@@ -542,6 +579,10 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
         assert s["rollouts"] == 16
     # both splits of the bucket, every interval and the last step
     split = {r["key"]: r["split"] for r in read(data / "n2.jsonl")}
+    # the frontier's excluded middle, dropped, never prompted
+    xm = key(("O", "p", "N", "p"), ())
+    assert split[xm] == "rl-train"
+    split[xm] = "unprompted"
     assert [e["step"] for e in run["evals"]] == [0, 1, 2, 3]
     assert [e["B"] for e in run["evals"]] == [0, 16, 32, 48]
     keys = list(run["evals"][0]["theorem"])
@@ -555,8 +596,11 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
             assert 0 <= v["c"] <= 8
     assert run["first"]
     for k, v in run["first"].items():
-        assert set(v) == {"step", "B", "bucket", "rules", "nesting"}
+        assert set(v) == {"step", "B", "tries", "bucket", "rules", "nesting"}
         assert v["B"] == 16 * (v["step"] + 1)
+        # a group per draw of its key, at most every prompt of every step so far
+        assert v["tries"] % 4 == 0
+        assert 4 <= v["tries"] <= 4 * (v["step"] + 1) * 2
         # an rl-train theorem is in train.jsonl too
         if v["bucket"] != "train":
             assert (v["bucket"], split[k]) == ("n2", "rl-train")
@@ -887,6 +931,12 @@ def test_eval_matches_passk_take(
         assert set(got) == {r["key"] for r in taken}
         assert len(got) == (take or len(read(rows)))
         assert got == sorted(got, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    # every row scored: the frontier's excluded middle, never prompted, under its own label
+    split = {r["key"]: r["split"] for r in read(rows)}
+    xm = key(("O", "p", "N", "p"), ())
+    want = {k: "unprompted" if k == xm else split[k] for k in got}
+    assert {k: v["split"] for k, v in run["evals"][0]["theorem"].items()} == want
+    assert split[xm] == "rl-train"
 
 
 def test_configs():

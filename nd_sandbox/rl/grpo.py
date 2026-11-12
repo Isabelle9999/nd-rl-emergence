@@ -2,8 +2,8 @@
 sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
 clip ranges, the reference penalty off by default; what a step logs, first successes, and rewarded
 rollouts that cover an rl-test theorem; the run driver, no prompt that covers an rl-test theorem,
-rl-train and rl-test theorems scored at fixed intervals, a run file per run, a halt by the guard
-recorded in it with its proof
+rl-train and rl-test theorems scored at fixed intervals, rl-train ones never prompted apart, a run
+file per run, a halt by the guard recorded in it with its proof
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -12,6 +12,7 @@ import json
 import platform
 import sys
 import time
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -217,14 +218,17 @@ def first(
     rows: Sequence[Row],
     step: int,
     spent: int,
+    seen: dict[str, int],
 ) -> None:
-    # the first rewarded rollout per key, in batch order; never overwritten
+    # the first rewarded rollout per key, in batch order, with the rollouts on its key so far;
+    # never overwritten
     for i, text in enumerate(b.texts):
         r = rows[int(b.row[i])]
         if rew[i] > 0 and r["key"] not in events:
             events[r["key"]] = {
                 "step": step,
                 "B": spent,
+                "tries": seen[r["key"]],
                 "bucket": r.get("bucket", "train"),
                 "rules": sorted({x for x in text.split() if x in REFS}),
                 "nesting": nesting(text),
@@ -332,6 +336,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     info[c["bucket"]]["covered"] = {b: sum(b in h for h in hf) for b in idx}
     # covers out of the frontier; an rl-test sequent itself stays, for the guard to trip on
     front = [r for r, h in zip(front, hf, strict=True) if not h or key(*seq(r)) in banned]
+    # rl-train rows outside it are never prompted
+    fk = {r["key"] for r in front}
     mix = Mixture(front, base, c["rho"], banned, list(idx.values()), c["seed"])
     own = [r["key"] for r in tested[c["bucket"]]]
     # the take rule of passk: the first row per key, keys by sha-256
@@ -382,6 +388,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     dev = next(model.parameters()).device
     g = torch.Generator(device=dev).manual_seed(c["seed"])
     gm = torch.Generator().manual_seed(c["seed"])
+    # training rollouts per key
+    seen: Counter[str] = Counter()
 
     def scored(b: Batch, rows: Sequence[Row], it: int) -> Tensor:
         # a halt by the guard on record, with its proof, before it stops the run
@@ -408,7 +416,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                     b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
                 k += int(scored(b, [r], it).sum())
-            per[r["key"]] = {"split": r["split"], "n": n, "c": k}
+            s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
+            per[r["key"]] = {"split": s, "n": n, "c": k}
         return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):
@@ -441,7 +450,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         rew = scored(b, prompts, it)
         # one checker call per rollout
         run["B"] += len(b.texts)
-        first(run["first"], b, rew, prompts, it, run["B"])
+        for r in prompts:
+            seen[r["key"]] += c["group"]
+        first(run["first"], b, rew, prompts, it, run["B"], seen)
         # counted, still rewarded
         cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad(), ctx:

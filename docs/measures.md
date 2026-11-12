@@ -174,7 +174,9 @@ still prove an RL-test theorem in a closed segment; it keeps its reward,
 each step counts such rollouts per bucket, and the run records the first
 step at which each RL-test theorem of its own bucket was covered. The H1
 table is reported with every RL-test theorem and without the ones a
-rewarded rollout covered (`nd_sandbox/eval/figures.py`).
+rewarded rollout covered (`nd_sandbox/eval/figures.py`). An RL-train
+theorem dropped from the frontier is never prompted, so the evals score it
+under the label `unprompted`, outside the RL-train pass@k.
 
 ## The frozen contract
 
@@ -219,7 +221,10 @@ sampled from the supervised model per theorem.
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base
   prompts alike, so that flat and nested theorems are compared within one
-  run.
+  run. Each class is placed at the median, over its theorems, of the
+  rollouts sampled on a theorem until its first success, not of B at that
+  success: B grows with every prompt, so it measures when a theorem is
+  first drawn, which follows the size of its pool and ρ.
 
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,

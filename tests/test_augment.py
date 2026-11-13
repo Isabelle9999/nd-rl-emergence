@@ -407,6 +407,22 @@ def test_gen_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert augment.gen(40, 1, avoid, skip, Counter()) != got
 
 
+def test_gen_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    avoid = held(data, {r["key"] for r in collect(runs, data)[0]})
+    base = augment.gen(2, 0, avoid, set(), Counter())
+    # the first a validation key, the second a control key
+    real = augment.hashed
+    monkeypatch.setattr(augment, "hashed", lambda x: 0 if x == base[0]["key"] else real(x))
+    drops: Counter[str] = Counter()
+    got = augment.gen(40, 0, avoid, {base[1]["key"]}, drops)
+    assert len(got) == 40
+    assert not {base[0]["key"], base[1]["key"]} & {r["key"] for r in got}
+    assert drops["validation key"] >= 1
+    assert drops["control key"] >= 1
+
+
 def test_cut():
     # three texts in sha-256 order, the first two of one theorem
     ts = sorted(map(str, range(3)), key=lambda t: hashlib.sha256(t.encode()).hexdigest())

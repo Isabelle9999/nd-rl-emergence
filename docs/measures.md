@@ -187,6 +187,13 @@ reports reach, start and converge B as not measured, as the H1 table does,
 and still lists each seed's values. Every RL run's seed is its supervised
 run's seed.
 
+RL runs from a model trained without an augmentation, and baselines, are
+skipped and listed as skipped, so the table has no reference without an
+augmentation. Each augmentation row is sampled uniformly with the training
+rows, at no extra weight. Equal arms are therefore not evidence that the
+augmentations are equivalent: an augmentation too diluted to change the
+model gives the same table.
+
 The command refuses a supervised run that is unfinished or from a dirty
 tree, a checkpoint changed since the RL run read it, an augmentation not
 carded when its model was trained or of no arm, augmentations of unequal

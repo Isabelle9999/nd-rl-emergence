@@ -123,12 +123,14 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
     c0 = rs[0]["config"]
     seeds: set[int] = set()
     commits: set[str] = set()
+    inits: set[str] = set()
     for p, r in zip(runs, rs, strict=True):
         c = r["config"]
         last = r["evals"][-1]["step"] if r["evals"] else None
         if r.get("clean") is not True:
             raise ValueError(f"{p}: not run on a clean tree")
         commits.add(r["commit"])
+        inits.add(r["init"]["sha256"])
         if "halt" in r:
             raise ValueError(f"{p}: halted by the guard at step {r['halt']['step']}")
         if c["max_steps"] <= 0:
@@ -145,6 +147,9 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
         seeds.add(c["seed"])
     if len(commits) > 1:
         raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
+    # one supervised model, so step 0 is the same for every run
+    if len(inits) > 1:
+        raise ValueError(f"runs from {len(inits)} init checkpoints: {', '.join(sorted(inits))}")
     bucket = c0["bucket"]
     for name in dict.fromkeys([*MAIN, bucket]):
         f = data_dir / f"{name}.jsonl"
@@ -317,6 +322,8 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     card = ["### h2", "", "| run | seed |", "|---|---|"]
     card += [f"| {p} | {r['config']['seed']} |" for p, r in zip(runs, rs, strict=True)]
     card += [
+        "",
+        f"Init checkpoint sha256 `{rs[0]['init']['sha256']}`.",
         "",
         f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after the leak rule "
         f"and deduplication; {zero} theorems solved at step 0, left out. Of S, "

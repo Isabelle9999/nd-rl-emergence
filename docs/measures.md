@@ -179,9 +179,10 @@ for the steps of an arm whose K is the row count the card lists for
 rows, and their tokens are reported. Each arm runs seeds 0, 1 and 2, and
 the next rung's RL starts from each.
 
-`python -m nd_sandbox.eval.h2 <runs dir> --out <dir>` builds the H2 table
+`python -m nd_sandbox.eval.h2 runs/h2 --out <dir>` builds the H2 table
 (`nd_sandbox/eval/h2.py`) from those supervised run files and the RL runs
-on the next rung that start from them. An RL run is read with the
+on the next rung that start from them, all under `runs/h2`, apart from
+the round-one runs, which are of an earlier commit. An RL run is read with the
 supervised run file beside its checkpoint. Per RL run:
 
 - **Solved**: the fraction of the next rung's RL-test theorems solved at

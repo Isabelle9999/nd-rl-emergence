@@ -157,8 +157,8 @@ the round-one RL runs of one bucket. The RL driver writes every accepted
 training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
 once per theorem and text. S is the set of theorems the runs discovered,
 pooled across seeds: every run must be finished, run on a clean tree, from
-one commit, with equal configs except seed and output directory, distinct
-seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
+one commit and one init checkpoint by SHA-256, with equal configs except
+seed and output directory, distinct seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
 at step 0 in any run, before any update, is the supervised model's, not a
 discovery: one first solved by a step-0 rollout, or an RL-train theorem
 (prompted or not) with at least one accepted sample in the step-0 eval. It
@@ -200,7 +200,8 @@ three are equal in rows. `h2-s.jsonl` holds every pooled proof of S with
 its seed and step, before the leak rule and deduplication. The build stops
 when two augmentations share a SHA-256.
 `python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
-writes the four files and prints their card: the runs pooled, the size of
+writes the four files and prints their card: the runs pooled, the SHA-256
+of their init checkpoint, the size of
 S, its proofs before and after the leak rule and deduplication, the
 theorems solved at step 0, the theorems of S with no step-0 evidence
 (outside every step-0 eval, or solved on their first draw of one group),

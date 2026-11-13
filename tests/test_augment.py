@@ -164,6 +164,7 @@ def home(root: Path) -> tuple[Path, list[Path]]:
             },
             "commit": "0" * 40,
             "clean": True,
+            "init": {"path": "runs/sft-m/ckpt.pt", "sha256": "0" * 64},
             "data": {
                 b: {"path": str(data / f"{b}.jsonl"), "sha256": sha(data / f"{b}.jsonl")}
                 for b in BUCKETS
@@ -372,6 +373,10 @@ def test_collect_refuses(tmp_path: Path):
     def digest(r: dict[str, Any]) -> None:
         r["data"]["n2"]["sha256"] = "0" * 64
 
+    def init(r: dict[str, Any]) -> None:
+        # another supervised model, at the same path
+        r["init"]["sha256"] = "1" * 64
+
     def main(r: dict[str, Any]) -> None:
         # a main-experiment file other than the bucket
         r["data"]["n3"]["sha256"] = "0" * 64
@@ -394,6 +399,11 @@ def test_collect_refuses(tmp_path: Path):
         (ValueError, "seed 0 repeated", lambda rs: edit(rs[1], seed)),
         (ValueError, "n2.jsonl has sha256", lambda rs: edit(rs[1], digest)),
         (ValueError, "n3.jsonl has sha256", lambda rs: edit(rs[1], main)),
+        (
+            ValueError,
+            f"runs from 2 init checkpoints: {'0' * 64}, {'1' * 64}",
+            lambda rs: edit(rs[1], init),
+        ),
         (ValueError, "halted by the guard", lambda rs: edit(rs[0], halt)),
         (RuntimeError, "not an rl-train theorem", lambda rs: add(rs[0], k("reit-nested"), REIT, 1)),
         (
@@ -701,6 +711,7 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # first at step 1, one draw of four
     assert "Of S, 1 not in the step-0 eval, 3 solved the first time they were drawn.\n" in card
     assert f"{n} rows per augmentation. Generator seed 0.\n" in card
+    assert f"\nInit checkpoint sha256 `{'0' * 64}`.\n" in card
     # one seed, the same bytes; another, another generator arm only
     raw = {f: (data / f).read_bytes() for f in [POOL, *FILES.values()]}
     assert augment.build(runs, data) == card

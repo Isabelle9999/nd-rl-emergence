@@ -322,7 +322,8 @@ def test_configs():
         assert (c["arm"], c["aug_file"]) == (arm, FILES.get(arm, ""))
         assert c["init"] == f"{m['out_dir']}/ckpt.pt"
         assert (c["aug_share"], c["aug_passes"]) == (AUG_SHARE, AUG_PASSES)
-        assert c["out_dir"] == f"runs/h2-{arm}"
+        # apart from the h1 runs and their commit
+        assert c["out_dir"] == f"runs/h2/{arm}"
         free = ("aug_file", "out_dir", "init", "arm")
         assert {k: v for k, v in c.items() if k not in free} == {
             k: v for k, v in m.items() if k not in free
@@ -330,8 +331,8 @@ def test_configs():
         outs.add(c["out_dir"])
         # the commands of the docstring
         doc = " ".join(p.read_text(encoding="utf-8").split())
-        assert f"--seed=k --out_dir=runs/h2-{arm}-k," in doc
-        assert f"--init=runs/h2-{arm}-k/ckpt.pt --seed=k --out_dir=runs/h2-{arm}-k-n3" in doc
+        assert f"--seed=k --out_dir=runs/h2/{arm}-k," in doc
+        assert f"--init=runs/h2/{arm}-k/ckpt.pt --seed=k --out_dir=runs/h2/{arm}-k-n3" in doc
         init = f"{c['out_dir']}-0/ckpt.pt"
         r = sft.configure([str(CONFIGS / "rl_n3.py"), f"--init={init}"], grpo.CONFIG)
         assert (r["bucket"], r["init"]) == ("n3", init)

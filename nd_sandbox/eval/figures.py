@@ -190,8 +190,9 @@ def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
 
 
 def found(rows: Sequence[Run]) -> Run:
-    # none below the contract's seeds or without every seed's baseline
-    if len(rows) < SEEDS or any(x["both"] is None for x in rows):
+    # none unless the seeds are the contract's, each with its baseline
+    seeds = sorted(x["seed"] for x in rows)
+    if seeds != list(range(SEEDS)) or any(x["both"] is None for x in rows):
         return {"rows": list(rows), "found": None, "fraction": None}
     n = sum(x["both"] >= 1 for x in rows)
     return {"rows": list(rows), "found": n, "fraction": n / len(rows)}

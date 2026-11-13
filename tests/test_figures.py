@@ -167,7 +167,7 @@ def test_h1_counts(tmp_path: Path):
     one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
     rows = [one, one, bare]
     assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
-    rows = [one] * SEEDS
+    rows = [{**one, "seed": s} for s in range(SEEDS)]
     assert figures.found(rows) == {"rows": rows, "found": 0, "fraction": 0.0}
 
 
@@ -175,9 +175,13 @@ def test_found_needs_three_seeds(tmp_path: Path):
     # every seed with its baseline, one seed short of the contract
     one = figures.h1(rl(), base(BUDGET))
     assert one["both"] == 1
-    rows = [one] * (SEEDS - 1)
+    rows = [{**one, "seed": s} for s in range(SEEDS - 1)]
     assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
-    assert figures.found([*rows, one])["found"] == SEEDS
+    assert figures.found([*rows, {**one, "seed": SEEDS - 1}])["found"] == SEEDS
+    # the contract's count of seeds, not its seeds: a gap, others, one more, one twice
+    for ss in ((0, 1, 3), (5, 17, 42), (0, 1, 2, 3), (0, 1, 1)):
+        rows = [{**one, "seed": s} for s in ss]
+        assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
     # in the report, not measured rather than a count of two seeds
     write(tmp_path, "base", base(BUDGET))
     for s in range(SEEDS - 1):
@@ -189,6 +193,17 @@ def test_found_needs_three_seeds(tmp_path: Path):
     text = figures.md(f)
     assert text.count(f"both bounded and solved: not measured; seeds run {SEEDS - 1}") == 2
     assert "of 2 (" not in text
+    # the review's probe: seeds 5, 17 and 42 with the one baseline, three of three if counted
+    for s in (5, 17, 42):
+        write(tmp_path / "others", f"rl-{s}", rl(s))
+    write(tmp_path / "others", "base", base(BUDGET))
+    f = figures.figures(tmp_path / "others")
+    (x,) = f["h1"]
+    assert (x["seeds"], x["found"], x["uncovered"]["found"]) == (3, None, None)
+    assert [r["both"] for r in x["rows"]] == [1, 1, 1]
+    text = figures.md(f)
+    assert text.count("both bounded and solved: not measured; seeds run 3") == 2
+    assert "of 3 (" not in text
 
 
 def test_one_config_per_rung(tmp_path: Path):

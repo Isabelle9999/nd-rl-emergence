@@ -221,9 +221,10 @@ sampled from the supervised model per theorem.
   proof's sequent or any derived line from the premises and assumptions
   that line depends on. It checks the formulas of the lines, not the rule
   applications themselves: a wrong rule step whose formula still follows
-  from its dependencies passes it. A rung with fewer than `SEEDS` seeds, or
-  with a seed that has no baseline, reports its count of seeds as not
-  measured, not as zero.
+  from its dependencies passes it. A rung whose seeds are not exactly 0 to
+  `SEEDS` − 1, fewer, more or others, or with a seed that has no baseline,
+  reports its count of seeds as not measured, not as zero, so that a
+  fraction of seeds is never taken over seeds chosen after the fact.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base

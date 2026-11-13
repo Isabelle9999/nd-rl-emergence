@@ -1,6 +1,6 @@
-"""the theorems round-one rl discovered, pooled across seeds with every accepted proof and
-deduplicated by key and skeleton; three equal-size augmentations of them: rl proofs, oracle proofs,
-generator proofs at nesting 2, none covering a held-out theorem outside them
+"""the theorems round-one rl discovered after step 0, pooled across seeds with every accepted
+proof; three equal-size augmentations of them: rl proofs deduplicated by key and skeleton, oracle
+proofs, generator proofs at max_nesting 2, none covering a held-out theorem outside them
 
 python -m nd_sandbox.data.augment <run dir> ... --data=data [--seed=0]"""
 
@@ -24,7 +24,7 @@ MAIN = ("long", "n2", "n2-long", "n3", "n3-long")
 GEN = Params(max_nesting=2)
 POOL = "h2-s.jsonl"
 FILES = {"rl": "h2-rl.jsonl", "oracle": "h2-oracle.jsonl", "gen": "h2-gen.jsonl"}
-DROPS = ("nesting below 2", "validation key", "control key", "covers a held-out theorem")
+DROPS = ("validation key", "control key", "covers a held-out theorem")
 # the reward's message, before the proof
 UNSOUND = "accepted and invalid: "
 
@@ -114,16 +114,21 @@ def run(path: Path) -> dict[str, Any]:
     return json.loads((path / "run.json").read_text(encoding="utf-8"))
 
 
-def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row]]:
-    # the s rows by key, and every accepted proof with its run's seed and its step
+def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row], int]:
+    # the s rows by key, every accepted proof of them with its run's seed and its step, and the
+    # theorems left out as solved at step 0 in any run
     rs = [run(p) for p in runs]
     if not rs:
         raise ValueError("no run to collect")
     c0 = rs[0]["config"]
     seeds: set[int] = set()
+    commits: set[str] = set()
     for p, r in zip(runs, rs, strict=True):
         c = r["config"]
         last = r["evals"][-1]["step"] if r["evals"] else None
+        if r.get("clean") is not True:
+            raise ValueError(f"{p}: not run on a clean tree")
+        commits.add(r["commit"])
         if "halt" in r:
             raise ValueError(f"{p}: halted by the guard at step {r['halt']['step']}")
         if c["max_steps"] <= 0:
@@ -136,6 +141,8 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row]]
         if c["seed"] in seeds:
             raise ValueError(f"{p}: seed {c['seed']} repeated")
         seeds.add(c["seed"])
+    if len(commits) > 1:
+        raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
     bucket = c0["bucket"]
     for name in dict.fromkeys([*MAIN, bucket]):
         f = data_dir / f"{name}.jsonl"
@@ -166,7 +173,12 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row]]
         front = {k for k, v in r["first"].items() if v["bucket"] != "train"}
         if front != got:
             raise ValueError(f"{p}: first successes and proofs differ on {sorted(front ^ got)}")
-    return [s[k] for k in sorted(s)], out
+    # the supervised model's, before any update
+    zero = {
+        k for r in rs for k, v in r["first"].items() if v["bucket"] != "train" and v["step"] == 0
+    }
+    out = [x for x in out if x["key"] not in zero]
+    return [s[k] for k in sorted(s) if k not in zero], out, len(zero)
 
 
 def dedupe(proofs: Sequence[Row]) -> list[Row]:
@@ -199,7 +211,7 @@ def clean(rows: Sequence[Row], avoid: Index, drops: Counter[str]) -> list[Row]:
         # the nesting is not read by covered
         x = Proof(r["text"], g, ps, r["text"].split().count("."), 0, r["key"])
         if avoid.covered(x):
-            drops[DROPS[3]] += 1
+            drops[DROPS[2]] += 1
         else:
             out.append(r)
     return out
@@ -223,21 +235,19 @@ def oracle(s: Sequence[Row]) -> list[Row]:
 
 
 def gen(n: int, seed: int, avoid: Index, skip: set[str], drops: Counter[str]) -> list[Row]:
-    # generator proofs at nesting 2, in the stream seeding of the splits, to exactly n
+    # generator proofs at max_nesting 2, in the stream seeding of the splits, to exactly n
     out: list[Row] = []
     k = 0
     while True:
-        for x in generate(GEN, SHARD, (seed + 8) * 1_000_003 + k):
+        for x in generate(GEN, SHARD, (seed + 9) * 1_000_003 + k):
             if len(out) == n:
                 return out
-            if x.nesting != 2:
+            if not hashed(x.key):
                 drops[DROPS[0]] += 1
-            elif not hashed(x.key):
-                drops[DROPS[1]] += 1
             elif x.key in skip:
-                drops[DROPS[2]] += 1
+                drops[DROPS[1]] += 1
             elif avoid.covered(x):
-                drops[DROPS[3]] += 1
+                drops[DROPS[2]] += 1
             else:
                 out.append(row(x, text=x.text, skeleton=skeleton(x.text)))
         k += 1
@@ -258,16 +268,21 @@ def cut(rows: Sequence[Row], n: int) -> list[Row]:
 
 
 def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
-    s, pooled = collect(runs, data_dir)
-    kept = dedupe(pooled)
+    s, pooled, zero = collect(runs, data_dir)
     by = {r["key"]: r for r in s}
     # the main experiment's held-out theorems outside s, every arm's leak rule
     held = [r for n in MAIN for r in read(data_dir / f"{n}.jsonl") if r["key"] not in by]
     avoid = Index([seq(r) for r in held])
     skip = {r["key"] for p in sorted(data_dir.glob("*-control.jsonl")) for r in read(p)}
     drops: dict[str, Counter[str]] = {a: Counter() for a in FILES}
+    pool = [
+        {**entry(by[x["key"]], x["text"]), "seed": x["seed"], "step": x["step"]}
+        for x in sorted(pooled, key=lambda x: (x["key"], x["seed"], x["step"], x["text"]))
+    ]
+    # the leak rule before deduplication, so a clean proof of a leaking skeleton stays
+    kept = dedupe(clean(pool, avoid, drops["rl"]))
     arms = {
-        "rl": clean([entry(by[x["key"]], x["text"]) for x in kept], avoid, drops["rl"]),
+        "rl": [entry(by[x["key"]], x["text"]) for x in kept],
         "oracle": clean(oracle(s), avoid, drops["oracle"]),
     }
     size = {a: len(rs) for a, rs in arms.items()}
@@ -280,7 +295,6 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     for rs in arms.values():
         for r in rs:
             sound(r["text"], seq(r))
-    pool = [{**entry(by[x["key"]], x["text"]), "seed": x["seed"], "step": x["step"]} for x in kept]
     sums = {POOL: write(data_dir / POOL, pool)}
     for a, f in FILES.items():
         sums[f] = write(data_dir / f, arms[a])
@@ -291,7 +305,8 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     card += [f"| {p} | {run(p)['config']['seed']} |" for p in runs]
     card += [
         "",
-        f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after deduplication.",
+        f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after the leak rule "
+        f"and deduplication; {zero} theorems solved at step 0, left out.",
         "",
         "| arm | rows before the cut | " + " | ".join(DROPS) + " | tokens |",
         "|---" * (len(DROPS) + 3) + "|",
@@ -301,7 +316,7 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
         card.append(
             f"| {a} | {size[a]} | " + " | ".join(str(drops[a][d]) for d in DROPS) + f" | {toks} |"
         )
-    card += ["", f"{k} rows per augmentation.", ""]
+    card += ["", f"{k} rows per augmentation. Generator seed {seed}.", ""]
     card += ["| file | lines | SHA-256 |", "|---|---|---|"]
     card += [f"| {f} | {n} | `{d}` |" for f, x in sums.items() for n, d in x.items()]
     return "\n".join(card) + "\n"

@@ -106,6 +106,8 @@ def test_rows(monkeypatch: pytest.MonkeyPatch):
     # both cases reiterate the premise; every line reached
     ore = proof("ore-reit-outer")
     assert measure(full(ore), {}) == {"lines": 8, "lstar": 3, "gap": 5, "redundant": 0}
+    # a premise no line cites is not redundant
+    assert measure(full(proof("unused-premise")), {})["redundant"] == 0
     r = row(IMPI)
     best = search(*seq(r)).proofs[0]
     assert measure({**r, "text": best}, {}) == {"lines": 6, "lstar": 6, "gap": 0, "redundant": 0}
@@ -177,7 +179,30 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert got == q
     pool = training(data / "train.jsonl", 2)[0]
     memo: dict[Any, int | None] = {}
-    assert got["arms"] == {a: arm(read(data / f), pool, memo) for a, f in FILES.items()}
+    assert {a: x for a, x in got["arms"].items() if a != "rl"} == {
+        a: arm(read(data / f), pool, memo) for a, f in FILES.items() if a != "rl"
+    }
+    # by hand: contraposition twice, the second with a cited reiteration, one line over its l*
+    # of 6; excluded middle, its deep form, negi-in-impi and ore-in-impi once each, at l*; every
+    # line reached; the two excluded middles one skeleton. distances to impe or andi over two
+    # premises: three nodes mapped, the rest deleted, one relabel per mapped node not matching;
+    # 6 and 7 for contraposition (impe, prem and a hyp mapped), 9 each excluded middle, 6
+    # negi-in-impi, 10 ore-in-impi
+    assert got["arms"]["rl"] == {
+        "rows": 6,
+        "theorems": 5,
+        "mean gap": 1 / 6,
+        "gap below 0": 0,
+        "unknown": 0,
+        "mean redundant": 0.0,
+        "with redundant": 0,
+        "skeletons": 5,
+        "diversity": 5 / 6,
+        "per theorem": 1.2,
+        "mean distance": 47 / 6,
+        "gaps": {"0": 5, "1": 1},
+        "distances": {"6": 2, "7": 1, "9": 2, "10": 1},
+    }
     assert got["inputs"] == {
         **{f: {"rows": len(read(data / f)), "sha256": sha(data / f)} for f in FILES.values()},
         "train.jsonl": {"rows": 2, "sha256": d},

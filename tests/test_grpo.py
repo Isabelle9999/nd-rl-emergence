@@ -392,6 +392,27 @@ def test_first_success():
     assert list(events) == [k0, k1]
 
 
+def test_keep(tmp_path: Path):
+    pos, flat = proof("pos/impi.txt"), proof("pos/andi.txt")
+    two = pos.replace("6 I p r IMPI 3", "6 r REIT 5 . 7 I p r IMPI 3")
+    assert check(two).ok
+    assert row(two) == row(pos)
+    cut = pos.removesuffix(" QED")
+    rows = [{**row(pos), "bucket": "n2"}, row(flat)]
+    b = batch([pos, two, pos, flat, cut], [0, 0, 0, 1, 0])
+    rew = torch.tensor([1.0, 1, 1, 1, 0])
+    p = tmp_path / "proofs.jsonl"
+    kept: set[tuple[str, str]] = set()
+    grpo.keep(p, kept, b, rew, rows, 3, 100)
+    # both accepted texts of the frontier theorem, once each; the base row's never
+    k0 = rows[0]["key"]
+    want = [{"key": k0, "step": 3, "B": 100, "text": t} for t in (pos, two)]
+    assert read(p) == want
+    # a later step adds nothing already kept
+    grpo.keep(p, kept, b, rew, rows, 4, 200)
+    assert read(p) == want
+
+
 def test_order_untrained():
     # the review's schedule: every theorem proved the first time it is drawn, nested ones from a
     # small frontier, flat ones from a large base pool
@@ -675,6 +696,21 @@ def test_proofs_file(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytes
         assert x["step"] >= run["first"][x["key"]]["step"]
     assert {x["key"] for x in got} == {k for k, v in run["first"].items() if v["bucket"] != "train"}
     assert len({(x["key"], x["text"]) for x in got}) == len(got)
+    # half base prompts, from a pool with no key of the bucket: a base row's proof never kept
+    mixed = tmp_path / "data"
+    shutil.copytree(data, mixed)
+    bucket = {r["key"] for r in read(data / "n2.jsonl")}
+    base = [r for r in read(data / "train.jsonl") if r["key"] not in bucket]
+    lines(mixed / "base.jsonl", base)
+    card(mixed, monkeypatch)
+    over = ("--rho=0.5", "--mix_file=base.jsonl", f"--mix_size={len(base)}")
+    run = grpo.train(config(mixed, ck, tmp_path / "m", *over))
+    got = read(tmp_path / "m" / "proofs.jsonl")
+    assert any(v["bucket"] == "train" for v in run["first"].values())
+    front = {k for k, v in run["first"].items() if v["bucket"] != "train"}
+    assert front
+    assert front <= {r["key"] for r in read(data / "n2.jsonl") if r["split"] == "rl-train"}
+    assert {x["key"] for x in got} == front
     # one run per directory, the proofs file alone too
     (tmp_path / "b").mkdir()
     (tmp_path / "b" / "proofs.jsonl").write_bytes(b"")

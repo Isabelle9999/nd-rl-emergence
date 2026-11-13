@@ -156,9 +156,12 @@ follows for every training size, and results are reported both ways.
 the round-one RL runs of one bucket. The RL driver writes every accepted
 training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
 once per theorem and text. S is the set of theorems the runs discovered,
-pooled across seeds: every run must be finished, with equal configs except
-seed and output directory, distinct seeds, and the bucket files the runs
-recorded by SHA-256. Every collected proof must be of an RL-train theorem,
+pooled across seeds: every run must be finished, run on a clean tree, from
+one commit, with equal configs except seed and output directory, distinct
+seeds, and the bucket files the runs recorded by SHA-256. A theorem first
+solved at step 0 in any run, before any update, is the supervised model's,
+not a discovery: it and all its proofs are left out of S and counted on the
+card. Every collected proof must be of an RL-train theorem,
 accepted by `check` for that theorem's sequent and valid by truth table
 with every derived line, at or after its theorem's first success; an
 accepted proof of an invalid sequent stops the build. Each run's frontier
@@ -171,31 +174,34 @@ scope rule has one `ASSUME` child per subproof holding that subproof's last
 line (for `NEGI` and `NEGE`, the two contradictory lines). Lines the tree
 does not reach, such as an unused premise or a reiteration no line cites,
 leave the skeleton unchanged, and so do renamed atoms and reordered
-independent lines. Proofs are deduplicated by theorem and skeleton,
-keeping the earliest by seed and step.
+independent lines.
 
 Three augmentations of S, each a file of rows with key, sequent, proof and
 skeleton:
 
-- `h2-rl.jsonl`: the deduplicated RL proofs.
+- `h2-rl.jsonl`: the RL proofs that pass the leak rule, then deduplicated
+  by theorem and skeleton, keeping the earliest by seed and step; a proof
+  dropped by the leak rule leaves room for a clean one of its skeleton.
 - `h2-oracle.jsonl`: every proof `search` finds for each theorem of S, one
   per skeleton; the build stops when the oracle does not reproduce the
   theorem's L\*.
-- `h2-gen.jsonl`: proofs generated with the training parameters and
-  `max_nesting=2`, from a seed no split uses, kept when they nest twice and
-  hold neither a validation nor a control key.
+- `h2-gen.jsonl`: every proof generated with the training parameters and
+  `max_nesting=2`, flat or nested, from a seed base the split build at
+  seed 0 does not use, that holds neither a validation nor a control key.
 
 One leak rule holds for all three: a row whose proof covers a held-out
 theorem of the main experiment outside S, of either RL split, is dropped and
 counted. The RL and oracle files are cut to K, the smaller of their sizes,
 taking each theorem's first row by SHA-256 of its text before any
 theorem's second, and the generator file is generated to exactly K, so the
-three are equal in rows. `h2-s.jsonl` holds every deduplicated proof of S
-with its seed and step. The build stops when two augmentations share a
-SHA-256. `python -m nd_sandbox.data.augment <run dir> ... --data data`
-writes the four files and prints their card: the runs pooled, the sizes of
-S before and after deduplication, each augmentation's rows before the cut,
-drops and tokens, K, and the SHA-256 of every file.
+three are equal in rows. `h2-s.jsonl` holds every pooled proof of S with
+its seed and step, before the leak rule and deduplication. The build stops
+when two augmentations share a SHA-256.
+`python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
+writes the four files and prints their card: the runs pooled, the size of
+S, its proofs before and after the leak rule and deduplication, the
+theorems solved at step 0, each augmentation's rows before the cut, drops
+and tokens, K, the generator seed, and the SHA-256 of every file.
 
 ## The build
 

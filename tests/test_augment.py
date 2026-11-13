@@ -14,9 +14,11 @@ import pytest
 from nd_sandbox.data import augment
 from nd_sandbox.data.augment import FILES, POOL, collect, dedupe, skeleton, tree
 from nd_sandbox.data.splits import Index, hashed, seq
+from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.generator import Params, Proof
 from nd_sandbox.logic.search import search
+from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import Result, check, derived, header
 from nd_sandbox.model import sft
 from nd_sandbox.rl import grpo
@@ -119,15 +121,15 @@ def home(root: Path) -> tuple[Path, list[Path]]:
         lines(data / f"{name}.jsonl", [])
     lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
     em, ct = proof("excluded-middle"), proof("contraposition")
-    # key, step, text; first steps per key
+    # key, step, text; first steps per key, all after step 0
     plan = {
         0: (
-            [(ct, 0), (PAD, 1), (VIA, 1), (em, 1), (proof("negi-in-impi"), 1)],
-            {k("contraposition"): 0, k("excluded-middle"): 1, k("negi-in-impi"): 1},
+            [(ct, 1), (PAD, 2), (VIA, 2), (em, 2), (proof("negi-in-impi"), 2)],
+            {k("contraposition"): 1, k("excluded-middle"): 2, k("negi-in-impi"): 2},
         ),
         1: (
-            [(em, 0), (proof("excluded-middle-deep"), 0), (proof("ore-in-impi"), 1)],
-            {k("excluded-middle"): 0, k("excluded-middle-deep"): 0, k("ore-in-impi"): 1},
+            [(em, 1), (proof("excluded-middle-deep"), 1), (proof("ore-in-impi"), 2)],
+            {k("excluded-middle"): 1, k("excluded-middle-deep"): 1, k("ore-in-impi"): 2},
         ),
     }
     runs: list[Path] = []
@@ -142,13 +144,15 @@ def home(root: Path) -> tuple[Path, list[Path]]:
         # a base row's first success
         events[k("andi")] = {"step": 0, "B": 16, "bucket": "train"}
         run = {
-            "config": {"out_dir": str(out), "seed": s, "bucket": "n2", "max_steps": 2, "rho": 0.5},
+            "config": {"out_dir": str(out), "seed": s, "bucket": "n2", "max_steps": 3, "rho": 0.5},
+            "commit": "0" * 40,
+            "clean": True,
             "data": {
                 b: {"path": str(data / f"{b}.jsonl"), "sha256": sha(data / f"{b}.jsonl")}
                 for b in BUCKETS
             },
             "seed": s,
-            "evals": [{"step": 0}, {"step": 2}],
+            "evals": [{"step": 0}, {"step": 3}],
             "first": events,
         }
         (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
@@ -213,7 +217,8 @@ def test_used():
 
 def test_collect(tmp_path: Path):
     data, runs = home(tmp_path)
-    s, pooled = collect(runs, data)
+    s, pooled, zero = collect(runs, data)
+    assert zero == 0
     names = (
         "contraposition",
         "excluded-middle",
@@ -229,20 +234,81 @@ def test_collect(tmp_path: Path):
         "key": k("contraposition"),
         "text": proof("contraposition"),
         "seed": 0,
-        "step": 0,
+        "step": 1,
     }
     assert [(x["seed"], x["step"]) for x in pooled] == [
-        (0, 0),
         (0, 1),
-        (0, 1),
-        (0, 1),
-        (0, 1),
-        (1, 0),
-        (1, 0),
+        (0, 2),
+        (0, 2),
+        (0, 2),
+        (0, 2),
         (1, 1),
+        (1, 1),
+        (1, 2),
     ]
     # the runs in either order
     assert collect(runs[::-1], data)[0] == s
+
+
+def test_step0_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, runs = home(tmp_path)
+    em = k("excluded-middle")
+
+    def early(r: dict[str, Any]) -> None:
+        # seed 1 solves excluded middle before any update, seed 0 only at step 2
+        r["first"][em]["step"] = 0
+        # a theorem outside s, solved at step 0 and again later
+        r["first"][k("nege-in-impi")] = {"step": 0, "B": 16, "bucket": "n2"}
+
+    edit(runs[1], early)
+    ne = proof("nege-in-impi")
+    again = ne.replace("NEGE 2 2 1", "NEGE 2 1 2")
+    assert check(again).ok
+    add(runs[1], k("nege-in-impi"), ne, 0)
+    add(runs[1], k("nege-in-impi"), again, 2)
+    s, pooled, zero = collect(runs, data)
+    names = ("contraposition", "excluded-middle-deep", "negi-in-impi", "ore-in-impi")
+    assert [r["key"] for r in s] == sorted(k(n) for n in names)
+    # a base row's first success at step 0 not among them
+    assert all(augment.run(p)["first"][k("andi")]["step"] == 0 for p in runs)
+    assert zero == 2
+    # every proof of either theorem out, of both seeds: eight less the two of excluded middle
+    assert {x["key"] for x in pooled} == {k(n) for n in names}
+    assert len(pooled) == 6
+    monkeypatch.setattr(augment, "SHARD", 300)
+    card = augment.build(runs, data)
+    assert "; 2 theorems solved at step 0, left out." in card
+    assert len(read(data / POOL)) == 6
+    for a in ("rl", "oracle"):
+        assert {x["key"] for x in read(data / FILES[a])} <= {k(n) for n in names}
+
+
+def test_collect_refuses_dirty(tmp_path: Path):
+    def dirty(r: dict[str, Any]) -> None:
+        r["clean"] = False
+
+    def unknown(r: dict[str, Any]) -> None:
+        del r["clean"]
+
+    for i, f in enumerate((dirty, unknown)):
+        data, runs = home(tmp_path / str(i))
+        edit(runs[1], f)
+        with pytest.raises(ValueError, match=re.escape(f"{runs[1]}: not run on a clean tree")):
+            collect(runs, data)
+
+
+def test_collect_one_commit(tmp_path: Path):
+    data, runs = home(tmp_path)
+
+    def other(r: dict[str, Any]) -> None:
+        r["commit"] = "1" * 40
+
+    edit(runs[1], other)
+    msg = f"run files from 2 commits: {'0' * 40}, {'1' * 40}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        collect(runs, data)
+    # one run alone, at either commit
+    assert collect(runs[1:], data)[0]
 
 
 def test_collect_refuses(tmp_path: Path):
@@ -331,6 +397,19 @@ def test_unsound_halts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         collect(runs, data)
 
 
+def test_unsound_lines(monkeypatch: pytest.MonkeyPatch):
+    text = "GOAL p PREMS p ; START 1 p PREM . 2 q REIT 1 . 3 p REIT 2 . QED"
+    fine = text.replace("2 q REIT", "2 p REIT")
+    # reiteration of any formula: accepted, the final sequent valid, line 2 alone invalid
+    monkeypatch.setitem(verifier.LOCAL, "REIT", lambda *_: True)
+    assert check(text).ok
+    assert [valid(f, ps) for f, ps in derived(text)] == [True, False, True]
+    s = seq(row(text))
+    with pytest.raises(RuntimeError, match=re.escape("accepted and invalid: " + text)):
+        augment.sound(text, s)
+    augment.sound(fine, s)
+
+
 def test_dedupe():
     ct, em = proof("contraposition"), proof("excluded-middle")
     x = [
@@ -396,15 +475,28 @@ def test_gen_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for r in got:
         assert set(r) == {"key", "goal", "prems", "text", "skeleton"}
         assert accepted(r)
-        assert grpo.nesting(r["text"]) == 2
+        assert grpo.nesting(r["text"]) <= 2
         assert hashed(r["key"]) != 0
         assert r["key"] not in skip
         n = r["text"].split().count(".")
         assert not any(avoid.hit(g, ps) for a in range(1, n + 1) for g, ps in derived(r["text"], a))
-    assert drops["nesting below 2"] > 0
+    assert set(drops) <= set(augment.DROPS)
     # one seed, the same rows; another, others
     assert augment.gen(40, 0, avoid, skip, Counter()) == got
     assert augment.gen(40, 1, avoid, skip, Counter()) != got
+
+
+def test_gen_nesting_at_most_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the plan's generator proofs at max_nesting 2: flat and nested ones both kept
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    avoid = held(data, {r["key"] for r in collect(runs, data)[0]})
+    assert Params(max_nesting=2) == augment.GEN
+    got = Counter(grpo.nesting(r["text"]) for r in augment.gen(40, 0, avoid, set(), Counter()))
+    assert set(got) <= {0, 1, 2}
+    assert got[0] > 0
+    assert got[2] > 0
+    assert "nesting below 2" not in augment.DROPS
 
 
 def test_gen_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -434,6 +526,8 @@ def test_cut():
 
 
 def test_leak_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the held-out files of the main experiment: every bucket with an rl split but rule
+    assert tuple(b for b in BUCKETS if b != "rule") == augment.MAIN
     data, runs = home(tmp_path)
     s = collect(runs, data)[0]
     avoid = held(data, {r["key"] for r in s})
@@ -453,7 +547,8 @@ def test_leak_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert drops == {"covers a held-out theorem": 1}
     assert augment.clean(rows[1:], avoid, Counter()) == rows[1:]
     # through build: an rl proof of negi-in-impi with the four lines of nege-in-impi first, an
-    # rl-train theorem outside s; it sorts before the plain proof, so deduplication keeps it
+    # rl-train theorem outside s; it sorts before the plain proof of its skeleton, but the leak
+    # rule runs first, so the plain one stays in the rl arm
     monkeypatch.setattr(augment, "SHARD", 300)
     n2 = {x["key"]: x for x in read(data / "n2.jsonl")}
     assert n2[k("nege-in-impi")]["split"] == "rl-train"
@@ -464,20 +559,49 @@ def test_leak_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "8 I p N N p IMPI 5 . QED"
     )
     assert check(leak).ok
-    add(runs[0], k("negi-in-impi"), leak, 1)
+    assert skeleton(leak) == skeleton(plain)
+    assert sorted([leak, plain]) == [leak, plain]
+    add(runs[0], k("negi-in-impi"), leak, 2)
     card = augment.build(runs, data)
+    # every pooled proof, the leaking one too
     pool = [x["text"] for x in read(data / POOL)]
     assert leak in pool
-    assert plain not in pool
-    assert re.search(r"^\| rl \| 5 \| 0 \| 0 \| 0 \| 1 \|", card, re.M)
-    assert k("negi-in-impi") not in {x["key"] for x in read(data / FILES["rl"])}
+    assert plain in pool
+    assert len(pool) == 9
+    assert re.search(r"^\| rl \| 6 \| 0 \| 0 \| 1 \|", card, re.M)
+    rl = [x["text"] for x in read(data / FILES["rl"]) if x["key"] == k("negi-in-impi")]
+    assert rl == [plain]
+
+
+def test_leak_next_rung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # an oracle row of negi-in-impi that first proves peirce, the fixture's n3 rl-test theorem;
+    # the oracle path, since deduplication could keep a plain proof instead
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    n3 = read(data / "n3.jsonl")
+    assert [(x["key"], x["split"]) for x in n3] == [(k("peirce"), "rl-test")]
+    s = collect(runs, data)[0]
+    r = next(x for x in s if x["key"] == k("negi-in-impi"))
+    pe = proof("peirce")
+    body = pe[pe.index("START") + 6 : -4]
+    tail = "10 p ASSUME . 11 N p ASSUME . 12 N N p NEGI 11 10 11 . 13 I p N N p IMPI 10 . QED"
+    padded = f"GOAL I p N N p PREMS START {body} {tail}"
+    assert padded.count(".") == 13
+    assert check(padded).ok
+    assert skeleton(padded) == skeleton(proof("negi-in-impi"))
+    real = augment.oracle
+    monkeypatch.setattr(augment, "oracle", lambda s: [*real(s), augment.entry(r, padded)])
+    card = augment.build(runs, data)
+    assert re.search(r"^\| oracle \| \d+ \| 0 \| 0 \| 1 \|", card, re.M)
+    assert padded not in {x["text"] for x in read(data / FILES["oracle"])}
 
 
 def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(augment, "SHARD", 300)
     data, runs = home(tmp_path)
     card = augment.build(runs, data)
-    s, pooled = collect(runs, data)
+    s, pooled, _ = collect(runs, data)
+    # no leak on the fixture
     kept = dedupe(pooled)
     rs = {a: read(data / f) for a, f in FILES.items()}
     pool = read(data / POOL)
@@ -502,21 +626,25 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         for r in x:
             assert accepted(r)
     assert {(r["key"], r["text"]) for r in rs["rl"]} <= {(r["key"], r["text"]) for r in pool}
+    assert {(r["key"], r["text"]) for r in rs["rl"]} == {(x["key"], x["text"]) for x in kept}
+    # every pooled proof, in the order of deduplication
+    order = sorted(pooled, key=lambda x: (x["key"], x["seed"], x["step"], x["text"]))
     assert [(r["key"], r["text"], r["seed"], r["step"]) for r in pool] == [
-        (x["key"], x["text"], x["seed"], x["step"]) for x in kept
+        (x["key"], x["text"], x["seed"], x["step"]) for x in order
     ]
     assert n >= len(s)
     for a in ("rl", "oracle"):
         assert {r["key"] for r in rs[a]} == {r["key"] for r in s}
     assert (
-        f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after deduplication."
-        in card
+        f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after the leak rule "
+        "and deduplication; 0 theorems solved at step 0, left out." in card
     )
+    assert f"{n} rows per augmentation. Generator seed 0.\n" in card
     # one seed, the same bytes; another, another generator arm only
     raw = {f: (data / f).read_bytes() for f in [POOL, *FILES.values()]}
     assert augment.build(runs, data) == card
     assert {f: (data / f).read_bytes() for f in raw} == raw
-    augment.build(runs, data, seed=1)
+    assert f"{n} rows per augmentation. Generator seed 1.\n" in augment.build(runs, data, seed=1)
     for f, b in raw.items():
         assert ((data / f).read_bytes() == b) == (f != FILES["gen"])
 
@@ -525,7 +653,7 @@ def test_build_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(augment, "SHARD", 300)
     data, runs = home(tmp_path)
     # two arms with one digest: the oracle's rows the rl ones
-    s, pooled = collect(runs[:1], data)
+    s, pooled, _ = collect(runs[:1], data)
     by = {r["key"]: r for r in s}
     same = [augment.entry(by[x["key"]], x["text"]) for x in dedupe(pooled)]
     monkeypatch.setattr(augment, "oracle", lambda s: same)

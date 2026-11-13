@@ -1,5 +1,5 @@
 """supervised training on the proof streams: the loss on the proof lines only, stopped early on the
-validation loss, a run file per run
+validation loss, a run file per run; an augmentation drawn with the training prefix
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
@@ -35,6 +35,8 @@ seed = 0
 # data
 data_dir = "data"
 train_file = "train.jsonl"
+# '' none; else every row of it after the prefix
+aug_file = ""
 train_size = 2_000_000
 val_file = "val.jsonl"
 batch_size = 64
@@ -256,6 +258,18 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     cards = card(CARD)
     carded(tf, c["train_size"], tr_sum, cards)
     carded(vf, len(va[1]) - 1, va_sum, cards)
+    aug: dict[str, Any] = {}
+    if c["aug_file"]:
+        af = data / c["aug_file"]
+        (at, ao), a_sum = load(af)
+        n = len(ao) - 1
+        # uncarded on fixtures, recorded; listed with another digest refused
+        ok = (af.name, n) in cards
+        if ok:
+            carded(af, n, a_sum, cards)
+        aug = {"aug": {"path": str(af), "rows": n, "sha256": a_sum, "carded": ok}}
+        # one stream of rows, drawn uniformly
+        tr = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
     env = system(c["device"])
     torch.manual_seed(c["seed"])
     model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
@@ -279,6 +293,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 "rows": len(va[1]) - 1,
                 "sha256": va_sum,
             },
+            **aug,
         },
         "seed": c["seed"],
         "device": c["device"],

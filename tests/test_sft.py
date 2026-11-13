@@ -631,3 +631,62 @@ def test_grad_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert all(torch.equal(p, q) for p, q in zip(wo, wh, strict=True))
     # the tiny bound changes the update
     assert max(float((p - q).abs().max()) for p, q in zip(wt, wo, strict=True)) > 1e-4
+
+
+def test_aug_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # five prefix rows, three augmentation rows after them, the augmentation not carded
+    setup(tmp_path)
+    texts = [proof(p) for p in POS[8:11]]
+    raw = write(tmp_path / "aug.jsonl", texts)
+    seen: list[list[int]] = []
+    got: list[Any] = []
+
+    def wrap(rows: Any, ix: torch.Tensor, device: str = "cpu") -> Any:
+        if torch.is_grad_enabled():
+            seen.append(ix.tolist())
+            got.append(rows)
+        return batch(rows, ix, device)
+
+    monkeypatch.setattr(sft, "batch", wrap)
+    over = ("--train_size=5", "--aug_file=aug.jsonl", "--max_iters=20", "--eval_interval=100")
+    run = train(cfg(tmp_path, *over))
+    disk = json.loads((tmp_path / "out" / "run.json").read_text(encoding="utf-8"))
+    aug = {"path": str(tmp_path / "aug.jsonl"), "rows": 3, "sha256": sha(raw), "carded": False}
+    assert disk["data"]["aug"] == run["data"]["aug"] == aug
+    assert disk["data"]["train"]["rows"] == 5
+    assert disk["config"]["aug_file"] == "aug.jsonl"
+    ix = [i for x in seen for i in x]
+    assert len(seen) == 20
+    assert max(ix) >= 5
+    assert max(ix) < 8
+    toks, offs = got[0]
+    assert len(offs) == 9
+    assert toks[offs[5] : offs[6]].tolist() == encode(texts[0])
+    assert toks[offs[7] : offs[8]].tolist() == encode(texts[2])
+    monkeypatch.setattr(sft, "batch", batch)
+    one = ("--train_size=5", "--max_iters=0", "--lr_decay_iters=1", "--aug_file=aug.jsonl")
+    # over the block size
+    base = proof(POS[0])
+    head, rest = base.split(" ", 1)
+    long = f"{head} {'N ' * (BLOCK_SIZE - len(encode(base)) + 1)}{rest}"
+    write(tmp_path / "long.jsonl", [texts[0], long])
+    out = tmp_path / "long"
+    with pytest.raises(ValueError, match=f"long.jsonl:2: {BLOCK_SIZE + 1} tokens, block size"):
+        train(cfg(tmp_path, *one, "--aug_file=long.jsonl", f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+    # carded with this digest; listed at its rows with another refused
+    md = tmp_path / "data.md"
+    card_text = md.read_text(encoding="utf-8")
+    md.write_text(card_text + f"| aug.jsonl | 3 | `{sha(raw)}` |\n", encoding="utf-8")
+    run = train(cfg(tmp_path, *one, f"--out_dir={tmp_path / 'carded'}"))
+    assert run["data"]["aug"] == {**aug, "carded": True}
+    md.write_text(card_text + f"| aug.jsonl | 3 | `{'0' * 64}` |\n", encoding="utf-8")
+    out = tmp_path / "stale"
+    with pytest.raises(ValueError, match=r"aug\.jsonl: 3 rows, sha256 [0-9a-f]{64}, the card"):
+        train(cfg(tmp_path, *one, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+    # none: the run file's data as before
+    none = ("--train_size=5", "--max_iters=0", "--lr_decay_iters=1")
+    run = train(cfg(tmp_path, *none, f"--out_dir={tmp_path / 'none'}"))
+    assert run["config"]["aug_file"] == ""
+    assert set(run["data"]) == {"train", "val"}

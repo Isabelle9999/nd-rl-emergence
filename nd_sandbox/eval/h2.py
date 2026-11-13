@@ -1,0 +1,189 @@
+"""the h2 table from the run files of the rl driver: per rung and augmentation, fresh supervised
+models of one config but their augmentation, each carded when trained, one size of augmentation
+for every arm and one digest per arm, each rl run read with the supervised run file beside its
+checkpoint; per seed the rl-test fraction solved at the last eval and reached at step 0, and the
+first eval whose rl-train solved count reaches the last one's; per arm the mean and a 95% t
+interval across seeds, the count of seeds against the contract's
+
+python -m nd_sandbox.eval.h2 <runs dir> --out=<dir>"""
+
+import argparse
+import hashlib
+import json
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from statistics import mean, stdev
+
+from nd_sandbox.data.augment import FILES
+from nd_sandbox.eval import figures
+from nd_sandbox.eval.contract import RL_TEST_MIN, SEEDS
+from nd_sandbox.eval.figures import Run
+
+ARMS = {f: a for a, f in FILES.items()}
+# two-sided 0.975 quantiles of t, for 1 to 10 degrees of freedom
+T = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
+# config keys a run may differ in from the others of its rung
+FREE = ("seed", "out_dir", "init", "aug_file")
+COLUMNS = ("arm", "seeds", "augmentation rows", "reach", "start", "converge B")
+PER = ("arm", "seed", "reach", "start", "converge step", "converge B")
+
+
+def supervised(name: str, r: Run) -> Run:
+    # beside the checkpoint the rl run started from, that checkpoint unchanged since
+    ck = Path(r["config"]["init"])
+    h = hashlib.sha256(ck.read_bytes()).hexdigest()
+    if h != r["init"]["sha256"]:
+        raise ValueError(f"{name}: {ck} has sha256 {h}, the run {r['init']['sha256']}")
+    s: Run = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
+    if s.get("clean") is not True or s.get("stopped") is None:
+        raise ValueError(f"{name}: its supervised run is unfinished or not from a clean tree")
+    return s
+
+
+def measures(r: Run) -> Run:
+    # at the last eval and at step 0, on one set of rl-test theorems
+    ev = r["evals"]
+    if ev[0]["step"] != 0:
+        raise ValueError(f"first eval at step {ev[0]['step']}, not 0")
+    last, zero = figures.tests(ev[-1], "rl-test"), figures.tests(ev[0], "rl-test")
+    if len(last) < RL_TEST_MIN:
+        raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
+    if set(zero) != set(last):
+        raise ValueError("other rl-test theorems at step 0 than at the last eval")
+    n = [sum(figures.solved(v) for v in figures.tests(e, "rl-train").values()) for e in ev]
+    at = next(e for e, k in zip(ev, n, strict=True) if k >= n[-1])
+    return {
+        "reach": sum(figures.solved(v) for v in last.values()) / len(last),
+        "start": sum(v["c"] > 0 for v in zero.values()) / len(zero),
+        "converge": {"step": at["step"], "B": at["B"]} if n[-1] else None,
+    }
+
+
+def interval(xs: Sequence[float]) -> Run:
+    # mean plus or minus t s over root n; no interval from one seed
+    m = mean(xs)
+    if len(xs) == 1:
+        return {"mean": m, "low": None, "high": None}
+    if len(xs) - 1 > len(T):
+        raise ValueError(f"{len(xs)} seeds, the t table ends at {len(T) + 1}")
+    w = T[len(xs) - 2] * stdev(xs) / math.sqrt(len(xs))
+    return {"mean": m, "low": m - w, "high": m + w}
+
+
+def h2(root: Path) -> Run:
+    runs, skipped = figures.load(root)
+    rows: dict[tuple[str, str, int], Run] = {}
+    sizes: set[int] = set()
+    sums: dict[str, set[str]] = {}
+    cfgs: dict[str, tuple[Run, Run]] = {}
+    for name, r in runs:
+        c = r["config"]
+        if c["max_steps"] == 0:
+            skipped.append(name)
+            continue
+        s = supervised(name, r)
+        f = s["config"].get("aug_file", "")
+        if not f:
+            skipped.append(name)
+            continue
+        if f not in ARMS:
+            raise ValueError(f"{name}: augmentation {f}, not one of {', '.join(ARMS)}")
+        a, x = ARMS[f], s["data"]["aug"]
+        # against the card when trained
+        if x["carded"] is not True:
+            raise ValueError(f"{name}: its augmentation {x['path']} was not carded")
+        # one rl and one supervised config per rung, but seed, output, init and augmentation
+        same = (
+            {k: v for k, v in c.items() if k not in FREE},
+            {k: v for k, v in s["config"].items() if k not in FREE},
+        )
+        if cfgs.setdefault(c["bucket"], same) != same:
+            raise ValueError(f"{name}: other config than its rung's")
+        sizes.add(x["rows"])
+        sums.setdefault(a, set()).add(x["sha256"])
+        k = (c["bucket"], a, s["seed"])
+        if k in rows:
+            raise ValueError(f"{name}: a second run of bucket {k[0]}, arm {k[1]}, seed {k[2]}")
+        rows[k] = {"seed": s["seed"], "rows": x["rows"], "sha256": x["sha256"], **measures(r)}
+    if len(sizes) > 1:
+        raise ValueError(f"augmentations of unequal size: {sorted(sizes)} rows")
+    for a, ds in sums.items():
+        if len(ds) > 1:
+            raise ValueError(f"arm {a}: {len(ds)} augmentation digests")
+    ds = [d for x in sums.values() for d in x]
+    if len(set(ds)) < len(ds):
+        raise ValueError("two arms on one augmentation")
+    out: list[Run] = []
+    for b in sorted({k[0] for k in rows}):
+        for a in FILES:
+            g = [rows[k] for k in sorted(rows) if k[:2] == (b, a)]
+            if not g:
+                continue
+            cs = [x["converge"] for x in g]
+            out.append(
+                {
+                    "bucket": b,
+                    "arm": a,
+                    "seeds": len(g),
+                    "required": SEEDS,
+                    "rows": g[0]["rows"],
+                    "sha256": g[0]["sha256"],
+                    "reach": interval([x["reach"] for x in g]),
+                    "start": interval([x["start"] for x in g]),
+                    # unmeasured unless every seed converged
+                    "converge": None if None in cs else interval([x["B"] for x in cs if x]),
+                    "runs": g,
+                }
+            )
+    return {"skipped": sorted(skipped), "h2": out}
+
+
+def cell(x: Run | None, digits: int) -> str:
+    if x is None:
+        return "not measured"
+    m = f"{x['mean']:.{digits}f}"
+    return m if x["low"] is None else f"{m} [{x['low']:.{digits}f}, {x['high']:.{digits}f}]"
+
+
+def md(f: Run) -> str:
+    out: list[str] = []
+    for b in dict.fromkeys(x["bucket"] for x in f["h2"]):
+        xs = [x for x in f["h2"] if x["bucket"] == b]
+        out += [f"## {b}", "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+        for x in xs:
+            out.append(
+                f"| {x['arm']} | {x['seeds']} of {x['required']} | {x['rows']} | "
+                f"{cell(x['reach'], 3)} | {cell(x['start'], 3)} | {cell(x['converge'], 0)} |"
+            )
+        out += ["", "| " + " | ".join(PER) + " |", "|" + "---|" * len(PER)]
+        for x in xs:
+            for r in x["runs"]:
+                cv = r["converge"]
+                at = ("missing", "missing") if cv is None else (cv["step"], cv["B"])
+                out.append(
+                    f"| {x['arm']} | {r['seed']} | {r['reach']:.3f} | {r['start']:.3f} | "
+                    f"{at[0]} | {at[1]} |"
+                )
+        out.append("")
+    if f["skipped"]:
+        out += ["skipped: " + ", ".join(f["skipped"]), ""]
+    return "\n".join(out)
+
+
+def main(argv: Sequence[str] | None = None) -> Run:
+    a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.h2")
+    a.add_argument("runs", type=Path, help="a directory of run files")
+    a.add_argument("--out", type=Path, required=True)
+    args = a.parse_args(argv)
+    f = h2(args.runs)
+    files = {"h2.md": md(f), "h2.json": json.dumps(f, indent=2) + "\n"}
+    args.out.mkdir(parents=True, exist_ok=True)
+    for k, v in files.items():
+        # bytes, so line ends do not depend on the platform
+        (args.out / k).write_bytes(v.encode())
+    return f
+
+
+if __name__ == "__main__":
+    main()

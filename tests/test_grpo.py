@@ -684,10 +684,12 @@ def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
         return real[3](model, b, t)
 
     mixes: list[tuple[float, int]] = []
+    idxs: list[list[Index]] = []
 
     class Mix(rl.Mixture):
         def __init__(self, f: Any, b: Any, rho: float, banned: Any, idx: Any, seed: int) -> None:
             mixes.append((rho, seed))
+            idxs.append(idx)
             super().__init__(f, b, rho, banned, idx, seed)
 
     for name, f in (("rollout", roll), ("advantages", adv), ("update", up), ("logps", lps)):
@@ -698,6 +700,12 @@ def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
     run = grpo.train(c)
     # the prompt draw seeded by the run
     assert mixes == [(0.5, 2)]
+    # covers of every bucket's rl-test theorems, buckets in order
+    held = {b: read(data / f"{b}.jsonl") for b in rl.BUCKETS}
+    want = [[seq(r) for r in rows if r["split"] == "rl-test"] for rows in held.values()]
+    (idx,) = idxs
+    assert [x.seqs for x in idx] == want
+    assert all(want)
     # two steps: rollouts of four prompts at the training temperature and length
     train = [x for x in rolls if len(x[1]) == 4]
     assert len(train) == 2
@@ -791,6 +799,45 @@ def test_driver_halts_unsound(
     assert set(run["halt"]) == {"step", "B", "proof"}
     assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
     assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+
+
+def test_unsound_only_halts(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+
+    def boom(t: str) -> Result:
+        raise RuntimeError("not the guard")
+
+    # another error from scoring: raised, not recorded as a halt
+    monkeypatch.setattr(grpo, "check", boom)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="not the guard") as e:
+        grpo.train(config(data, ck, out))
+    assert not isinstance(e.value, grpo.UnsoundError)
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert "halt" not in run
+    assert (run["steps"], run["evals"], run["B"]) == ([], [], 0)
+    # the guard's own error is one
+    assert issubclass(grpo.UnsoundError, RuntimeError)
+
+
+def test_std_needs_group(tmp_path: Path):
+    one = torch.tensor([1.0, 0.0])
+    with pytest.raises(ValueError, match="std over a group of 1"):
+        advantages(one, 1, std=True)
+    # without std a group of one is zero; two is the least with std
+    assert advantages(one, 1).tolist() == [0.0, 0.0]
+    got = advantages(one, 2, std=True)
+    assert got.tolist() == pytest.approx([1 / math.sqrt(2), -1 / math.sqrt(2)])
+    assert not got.isnan().any()
+    # before the first step: no data read, no run file
+    out = tmp_path / "out"
+    c = config(tmp_path / "none", tmp_path / "none.pt", out, "--group=1", "--std=True")
+    with pytest.raises(ValueError, match="std over a group of 1"):
+        grpo.train(c)
+    assert not out.exists()
 
 
 def test_driver_halts_unsound_in_training(
@@ -1033,6 +1080,9 @@ def test_configs():
         assert (n["eval_split"], c["eval_split"]) == ("rl-test", "")
         assert n["eval_take"] == c["eval_take"]
         assert grpo.budget(c) <= n["p_samples"]
+        # samples drawn at once, a cache that fits the gpu; the count per theorem unchanged
+        assert n["eval_chunk"] == 1024
+        assert n["p_samples"] % n["eval_chunk"] == 0
         # out_dir and seed on the command line
         assert (n["out_dir"], n["seed"]) == (c["out_dir"], c["seed"])
         for a in ABLATIONS:

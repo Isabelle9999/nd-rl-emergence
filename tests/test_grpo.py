@@ -655,6 +655,33 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
     assert (tmp_path / "a" / "run.json").read_bytes() == disk
 
 
+def test_proofs_file(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    # frontier prompts only
+    run = grpo.train(config(data, ck, tmp_path / "a", "--rho=1.0"))
+    got = read(tmp_path / "a" / "proofs.jsonl")
+    assert got
+    rows = {r["key"]: r for r in read(data / "n2.jsonl")}
+    for x in got:
+        assert set(x) == {"key", "step", "B", "text"}
+        r = rows[x["key"]]
+        assert (r["bucket"], r["split"]) == ("n2", "rl-train")
+        h = header(x["text"].split())
+        assert check(x["text"]).ok
+        assert h is not None
+        assert (h[0].goal, h[0].prems) == seq(r)
+        assert x["B"] == 16 * (x["step"] + 1)
+        assert x["step"] >= run["first"][x["key"]]["step"]
+    assert {x["key"] for x in got} == {k for k, v in run["first"].items() if v["bucket"] != "train"}
+    assert len({(x["key"], x["text"]) for x in got}) == len(got)
+    # one run per directory, the proofs file alone too
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "proofs.jsonl").write_bytes(b"")
+    with pytest.raises(ValueError, match=r"proofs\.jsonl exists"):
+        grpo.train(config(data, ck, tmp_path / "b", "--rho=1.0"))
+
+
 def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data, ck = home
     card(data, monkeypatch)

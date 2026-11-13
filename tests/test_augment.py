@@ -1,0 +1,496 @@
+"""the h2 data on a fixture S: skeletons against hand-computed trees, the discovery collection and
+what it refuses, deduplication, the three arms, the leak rule, equal sizes and the card"""
+
+import hashlib
+import json
+import re
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nd_sandbox.data import augment
+from nd_sandbox.data.augment import FILES, POOL, collect, dedupe, skeleton, tree
+from nd_sandbox.data.splits import Index, hashed, seq
+from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.search import search
+from nd_sandbox.logic.verifier import Result, check, derived, header
+from nd_sandbox.model import sft
+from nd_sandbox.rl import grpo
+from nd_sandbox.rl.rollout import BUCKETS
+
+CORPUS = Path(__file__).parent / "corpus" / "pos"
+# n2 theorems of the corpus with the oracle's L*; reit-nested is rl-test
+N2 = {
+    "contraposition": 6,
+    "excluded-middle": 6,
+    "excluded-middle-deep": 6,
+    "nege-in-impi": 4,
+    "negi-in-impi": 4,
+    "ore-in-impi": 8,
+    "ore-nested-case": 10,
+    "reit-nested": 5,
+}
+# docs/format.md examples
+IMPI = (
+    "GOAL I p r PREMS I p q ; I q r ; START 1 I p q PREM . 2 I q r PREM . 3 p ASSUME . "
+    "4 q IMPE 1 3 . 5 r IMPE 2 4 . 6 I p r IMPI 3 . QED"
+)
+ORE = (
+    "GOAL r PREMS O p q ; I p r ; I q r ; START 1 O p q PREM . 2 I p r PREM . 3 I q r PREM . "
+    "4 p ASSUME . 5 r IMPE 2 4 . 6 CLOSE . 7 q ASSUME . 8 r IMPE 3 7 . 9 r ORE 1 4 7 . QED"
+)
+NEGI = (
+    "GOAL N p PREMS I p q ; N q ; START 1 I p q PREM . 2 N q PREM . 3 p ASSUME . "
+    "4 q IMPE 1 3 . 5 N p NEGI 3 4 2 . QED"
+)
+NEGE = "GOAL p PREMS N N p ; START 1 N N p PREM . 2 N p ASSUME . 3 p NEGE 2 2 1 . QED"
+IFFI = (
+    "GOAL B p q PREMS I p q ; I q p ; START 1 I p q PREM . 2 I q p PREM . 3 p ASSUME . "
+    "4 q IMPE 1 3 . 5 CLOSE . 6 q ASSUME . 7 p IMPE 2 6 . 8 B p q IFFI 3 6 . QED"
+)
+REIT = (
+    "GOAL I p I q p PREMS START 1 p ASSUME . 2 q ASSUME . 3 p REIT 1 . 4 I q p IMPI 2 . "
+    "5 I p I q p IMPI 1 . QED"
+)
+# contraposition with an unused reiteration: the same skeleton; citing it: another
+PAD = (
+    "GOAL I N q N p PREMS I p q ; START 1 I p q PREM . 2 I p q REIT 1 . 3 N q ASSUME . "
+    "4 p ASSUME . 5 q IMPE 1 4 . 6 N p NEGI 4 5 3 . 7 I N q N p IMPI 3 . QED"
+)
+VIA = PAD.replace("5 q IMPE 1 4", "5 q IMPE 2 4")
+UNSOUND = "GOAL q PREMS p ; START 1 p PREM . 2 q REIT 1 . QED"
+
+
+def proof(name: str) -> str:
+    lines = (CORPUS / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+    return " ".join(" ".join(x for x in lines if not x.startswith("#")).split())
+
+
+def row(text: str, **kw: Any) -> dict[str, Any]:
+    h = header(text.split())
+    assert h is not None
+    g, ps = h[0].goal, h[0].prems
+    return {"key": key(g, ps), "goal": show(g), "prems": [show(p) for p in ps], **kw}
+
+
+def lines(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_bytes("".join(json.dumps(r) + "\n" for r in rows).encode())
+
+
+def read(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in path.read_bytes().splitlines()]
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def k(name: str) -> str:
+    return row(proof(name))["key"]
+
+
+def home(root: Path) -> tuple[Path, list[Path]]:
+    # the bucket files, and two round-one runs over n2 with their proofs
+    data = root / "data"
+    data.mkdir(parents=True)
+    n2 = [
+        row(
+            proof(n),
+            bucket="n2",
+            lines=ln,
+            nesting=2,
+            split="rl-test" if n == "reit-nested" else "rl-train",
+        )
+        for n, ln in N2.items()
+    ]
+    lines(data / "n2.jsonl", n2)
+    lines(
+        data / "n3.jsonl", [row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")]
+    )
+    lines(
+        data / "rule.jsonl",
+        [row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")],
+    )
+    for name in ("long", "n2-long", "n3-long", "n3-control", "rule-control"):
+        lines(data / f"{name}.jsonl", [])
+    lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
+    em, ct = proof("excluded-middle"), proof("contraposition")
+    # key, step, text; first steps per key
+    plan = {
+        0: (
+            [(ct, 0), (PAD, 1), (VIA, 1), (em, 1), (proof("negi-in-impi"), 1)],
+            {k("contraposition"): 0, k("excluded-middle"): 1, k("negi-in-impi"): 1},
+        ),
+        1: (
+            [(em, 0), (proof("excluded-middle-deep"), 0), (proof("ore-in-impi"), 1)],
+            {k("excluded-middle"): 0, k("excluded-middle-deep"): 0, k("ore-in-impi"): 1},
+        ),
+    }
+    runs: list[Path] = []
+    for s, (ps, first) in plan.items():
+        out = root / f"rl-{s}"
+        out.mkdir()
+        lines(
+            out / "proofs.jsonl",
+            [{"key": row(t)["key"], "step": i, "B": 16 * (i + 1), "text": t} for t, i in ps],
+        )
+        events = {x: {"step": i, "B": 16 * (i + 1), "bucket": "n2"} for x, i in first.items()}
+        # a base row's first success
+        events[k("andi")] = {"step": 0, "B": 16, "bucket": "train"}
+        run = {
+            "config": {"out_dir": str(out), "seed": s, "bucket": "n2", "max_steps": 2, "rho": 0.5},
+            "data": {
+                b: {"path": str(data / f"{b}.jsonl"), "sha256": sha(data / f"{b}.jsonl")}
+                for b in BUCKETS
+            },
+            "seed": s,
+            "evals": [{"step": 0}, {"step": 2}],
+            "first": events,
+        }
+        (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
+        runs.append(out)
+    return data, runs
+
+
+def edit(path: Path, f: Callable[[dict[str, Any]], None]) -> None:
+    r = json.loads((path / "run.json").read_text(encoding="utf-8"))
+    f(r)
+    (path / "run.json").write_text(json.dumps(r), encoding="utf-8")
+
+
+def add(path: Path, x: str, text: str, step: int) -> None:
+    with (path / "proofs.jsonl").open("ab") as f:
+        f.write((json.dumps({"key": x, "step": step, "B": 0, "text": text}) + "\n").encode())
+
+
+def accepted(r: dict[str, Any]) -> bool:
+    h = header(r["text"].split())
+    return check(r["text"]).ok and h is not None and (h[0].goal, h[0].prems) == seq(r)
+
+
+def test_skeleton():
+    assert skeleton(IMPI) == "IMPI(ASSUME(IMPE(PREM IMPE(PREM HYP))))"
+    assert skeleton(ORE) == "ORE(PREM ASSUME(IMPE(PREM HYP)) ASSUME(IMPE(PREM HYP)))"
+    assert skeleton(NEGI) == "NEGI(ASSUME(IMPE(PREM HYP) PREM))"
+    assert skeleton(NEGE) == "NEGE(ASSUME(HYP PREM))"
+    assert skeleton(IFFI) == "IFFI(ASSUME(IMPE(PREM HYP)) ASSUME(IMPE(PREM HYP)))"
+    assert skeleton(REIT) == "IMPI(ASSUME(IMPI(ASSUME(REIT(HYP)))))"
+    assert tree(NEGE)[0] == ("NEGE", ("ASSUME", "HYP", "PREM"))
+    # two independent conditional eliminations swapped, citations renumbered
+    a = (
+        "GOAL A q r PREMS p ; I p q ; I p r ; START 1 p PREM . 2 I p q PREM . 3 I p r PREM . "
+        "4 q IMPE 2 1 . 5 r IMPE 3 1 . 6 A q r ANDI 4 5 . QED"
+    )
+    b = a.replace(
+        "4 q IMPE 2 1 . 5 r IMPE 3 1 . 6 A q r ANDI 4 5",
+        "4 r IMPE 3 1 . 5 q IMPE 2 1 . 6 A q r ANDI 5 4",
+    )
+    assert check(b).ok
+    assert skeleton(a) == skeleton(b) == "ANDI(IMPE(PREM PREM) IMPE(PREM PREM))"
+    # atoms renamed
+    swap = str.maketrans("pq", "qp")
+    assert check(IMPI.translate(swap)).ok
+    assert skeleton(IMPI.translate(swap)) == skeleton(IMPI)
+
+
+def test_used():
+    plain = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM . 3 q IMPE 2 1 . QED"
+    extra = (
+        "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM . 3 p REIT 1 . 4 q IMPE 2 1 . QED"
+    )
+    assert check(extra).ok
+    assert tree(extra) == (("IMPE", "PREM", "PREM"), {1, 2, 4})
+    assert skeleton(extra) == skeleton(plain)
+    # the close between the cases and both assumptions
+    assert tree(ORE)[1] == set(range(1, 10))
+    assert tree(IFFI)[1] == set(range(1, 9))
+    assert tree(proof("unused-premise")) == ("PREM", {2})
+
+
+def test_collect(tmp_path: Path):
+    data, runs = home(tmp_path)
+    s, pooled = collect(runs, data)
+    names = (
+        "contraposition",
+        "excluded-middle",
+        "excluded-middle-deep",
+        "negi-in-impi",
+        "ore-in-impi",
+    )
+    n2 = {r["key"]: r for r in read(data / "n2.jsonl")}
+    # the union of the runs' frontier first keys, as bucket rows by key
+    assert s == [n2[x] for x in sorted(k(n) for n in names)]
+    assert len(pooled) == 8
+    assert pooled[0] == {
+        "key": k("contraposition"),
+        "text": proof("contraposition"),
+        "seed": 0,
+        "step": 0,
+    }
+    assert [(x["seed"], x["step"]) for x in pooled] == [
+        (0, 0),
+        (0, 1),
+        (0, 1),
+        (0, 1),
+        (0, 1),
+        (1, 0),
+        (1, 0),
+        (1, 1),
+    ]
+    # the runs in either order
+    assert collect(runs[::-1], data)[0] == s
+
+
+def test_collect_refuses(tmp_path: Path):
+    xs = proof("excluded-middle")
+
+    def drop(r: dict[str, Any]) -> None:
+        r["evals"] = r["evals"][:1]
+
+    def zero(r: dict[str, Any]) -> None:
+        r["config"]["max_steps"] = 0
+        r["evals"] = [{"step": 0}]
+
+    def rho(r: dict[str, Any]) -> None:
+        r["config"]["rho"] = 0.25
+
+    def seed(r: dict[str, Any]) -> None:
+        r["config"]["seed"] = 0
+
+    def digest(r: dict[str, Any]) -> None:
+        r["data"]["n2"]["sha256"] = "0" * 64
+
+    def zeros(rs: list[Path]) -> None:
+        for p in rs:
+            edit(p, zero)
+
+    def halt(r: dict[str, Any]) -> None:
+        r["halt"] = {"step": 1, "B": 16, "proof": xs}
+
+    def extra(r: dict[str, Any]) -> None:
+        r["first"][k("nege-in-impi")] = {"step": 1, "B": 32, "bucket": "n2"}
+
+    cases: list[tuple[Any, str, Callable[[list[Path]], None]]] = [
+        (ValueError, "unfinished, last eval at step 0", lambda rs: edit(rs[1], drop)),
+        (ValueError, "max_steps 0", zeros),
+        (ValueError, "config rho 0.25", lambda rs: edit(rs[1], rho)),
+        (ValueError, "seed 0 repeated", lambda rs: edit(rs[1], seed)),
+        (ValueError, "n2.jsonl has sha256", lambda rs: edit(rs[1], digest)),
+        (ValueError, "halted by the guard", lambda rs: edit(rs[0], halt)),
+        (RuntimeError, "not an rl-train theorem", lambda rs: add(rs[0], k("reit-nested"), REIT, 1)),
+        (
+            RuntimeError,
+            "not an rl-train theorem",
+            lambda rs: add(rs[0], k("nege"), proof("nege"), 1),
+        ),
+        (
+            ValueError,
+            "rejected",
+            lambda rs: add(rs[0], k("excluded-middle"), xs.removesuffix(" QED"), 1),
+        ),
+        (
+            ValueError,
+            "another sequent",
+            lambda rs: add(rs[0], k("excluded-middle"), proof("contraposition"), 1),
+        ),
+        (ValueError, "differ on", lambda rs: edit(rs[0], extra)),
+        (
+            ValueError,
+            "before its first",
+            lambda rs: add(rs[0], k("negi-in-impi"), proof("negi-in-impi"), 0),
+        ),
+        (
+            ValueError,
+            "before its first",
+            lambda rs: add(rs[0], k("ore-in-impi"), proof("ore-in-impi"), 1),
+        ),
+    ]
+    for i, (err, msg, f) in enumerate(cases):
+        data, runs = home(tmp_path / str(i))
+        f(runs)
+        with pytest.raises(err, match=re.escape(msg)):
+            collect(runs, data)
+    with pytest.raises(ValueError, match="no run"):
+        collect([], tmp_path)
+
+
+def test_unsound_halts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, runs = home(tmp_path)
+    add(runs[0], k("negi-in-impi"), UNSOUND, 1)
+    monkeypatch.setattr(augment, "check", lambda t: Result(True, 0, ""))
+    with pytest.raises(RuntimeError, match=re.escape("accepted and invalid: " + UNSOUND)):
+        collect(runs, data)
+
+
+def test_dedupe():
+    ct, em = proof("contraposition"), proof("excluded-middle")
+    x = [
+        {"key": "b", "text": PAD, "seed": 0, "step": 1},
+        {"key": "b", "text": ct, "seed": 0, "step": 0},
+        # the same skeleton under another key
+        {"key": "c", "text": ct, "seed": 1, "step": 0},
+        # the same key with another skeleton
+        {"key": "b", "text": VIA, "seed": 1, "step": 0},
+        {"key": "a", "text": em, "seed": 2, "step": 5},
+        {"key": "a", "text": em, "seed": 1, "step": 5},
+    ]
+    assert skeleton(PAD) == skeleton(ct) != skeleton(VIA)
+    got = dedupe(x)
+    # the earliest per key and skeleton
+    assert [(r["key"], r["seed"], r["step"]) for r in got] == [
+        ("a", 1, 5),
+        ("b", 0, 0),
+        ("b", 1, 0),
+        ("c", 1, 0),
+    ]
+    assert got[1] == {**x[1], "skeleton": skeleton(ct)}
+
+
+def test_oracle_arm(tmp_path: Path):
+    data, runs = home(tmp_path)
+    s = collect(runs, data)[0]
+    got = augment.oracle(s)
+    want: list[tuple[str, str]] = []
+    for r in s:
+        seen: set[str] = set()
+        for t in search(*seq(r)).proofs:
+            if skeleton(t) not in seen:
+                seen.add(skeleton(t))
+                want.append((r["key"], t))
+    assert [(r["key"], r["text"]) for r in got] == want
+    for r in got:
+        assert set(r) == {"key", "goal", "prems", "text", "skeleton"}
+        assert accepted(r)
+        assert r["skeleton"] == skeleton(r["text"])
+    # the label must reproduce
+    off = [{**s[0], "lines": s[0]["lines"] + 1}]
+    ln = s[0]["lines"]
+    with pytest.raises(ValueError, match=re.escape(f"the oracle gives L* {ln}, the row {ln + 1}")):
+        augment.oracle(off)
+
+
+def held(data: Path, s: set[str]) -> Index:
+    return Index(
+        [seq(r) for b in augment.MAIN for r in read(data / f"{b}.jsonl") if r["key"] not in s]
+    )
+
+
+def test_gen_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    s = {r["key"] for r in collect(runs, data)[0]}
+    avoid = held(data, s)
+    skip = {r["key"] for r in read(data / "n2-control.jsonl")}
+    drops: Counter[str] = Counter()
+    got = augment.gen(40, 0, avoid, skip, drops)
+    assert len(got) == 40
+    for r in got:
+        assert set(r) == {"key", "goal", "prems", "text", "skeleton"}
+        assert accepted(r)
+        assert grpo.nesting(r["text"]) == 2
+        assert hashed(r["key"]) != 0
+        assert r["key"] not in skip
+        n = r["text"].split().count(".")
+        assert not any(avoid.hit(g, ps) for a in range(1, n + 1) for g, ps in derived(r["text"], a))
+    assert drops["nesting below 2"] > 0
+    # one seed, the same rows; another, others
+    assert augment.gen(40, 0, avoid, skip, Counter()) == got
+    assert augment.gen(40, 1, avoid, skip, Counter()) != got
+
+
+def test_leak_drop(tmp_path: Path):
+    data, runs = home(tmp_path)
+    s = collect(runs, data)[0]
+    avoid = held(data, {r["key"] for r in s})
+    r = next(x for x in s if x["key"] == k("negi-in-impi"))
+    plain = proof("negi-in-impi")
+    # the five lines of the nested reiteration first, closed and unused
+    padded = (
+        "GOAL I p N N p PREMS START 1 p ASSUME . 2 q ASSUME . 3 p REIT 1 . 4 I q p IMPI 2 . "
+        "5 I p I q p IMPI 1 . 6 p ASSUME . 7 N p ASSUME . 8 N N p NEGI 7 6 7 . "
+        "9 I p N N p IMPI 6 . QED"
+    )
+    assert check(padded).ok
+    assert skeleton(padded) == skeleton(plain)
+    drops: Counter[str] = Counter()
+    rows = [augment.entry(r, padded), augment.entry(r, plain)]
+    assert augment.clean(rows, avoid, drops) == rows[1:]
+    assert drops == {"covers a held-out theorem": 1}
+    assert augment.clean(rows[1:], avoid, Counter()) == rows[1:]
+
+
+def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    card = augment.build(runs, data)
+    s, pooled = collect(runs, data)
+    kept = dedupe(pooled)
+    rs = {a: read(data / f) for a, f in FILES.items()}
+    pool = read(data / POOL)
+    n = len(rs["rl"])
+    assert n > 0
+    assert all(len(x) == n for x in rs.values())
+    # pre-cut counts from the card
+    pre = dict(re.findall(r"^\| (rl|oracle|gen) \| (\d+) \|", card, re.M))
+    assert n == min(int(pre["rl"]), int(pre["oracle"]))
+    # by hand: eight proofs less the padded contraposition and seed 1's excluded middle; the
+    # oracle's one, two, two, one and one per theorem, one skeleton each
+    assert (len(s), len(pooled), len(kept), pre["rl"], pre["oracle"], n) == (5, 8, 6, "6", "7", 6)
+    assert int(pre["gen"]) == n
+    ds = {f: sha(data / f) for f in FILES.values()}
+    assert len(set(ds.values())) == 3
+    md = tmp_path / "card.md"
+    md.write_text(card, encoding="utf-8")
+    assert sft.card(md) == {(f, n): d for f, d in ds.items()} | {
+        (POOL, len(pool)): sha(data / POOL)
+    }
+    for x in rs.values():
+        for r in x:
+            assert accepted(r)
+    assert {(r["key"], r["text"]) for r in rs["rl"]} <= {(r["key"], r["text"]) for r in pool}
+    assert [(r["key"], r["text"], r["seed"], r["step"]) for r in pool] == [
+        (x["key"], x["text"], x["seed"], x["step"]) for x in kept
+    ]
+    assert n >= len(s)
+    for a in ("rl", "oracle"):
+        assert {r["key"] for r in rs[a]} == {r["key"] for r in s}
+    assert (
+        f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after deduplication."
+        in card
+    )
+    # one seed, the same bytes; another, another generator arm only
+    raw = {f: (data / f).read_bytes() for f in [POOL, *FILES.values()]}
+    assert augment.build(runs, data) == card
+    assert {f: (data / f).read_bytes() for f in raw} == raw
+    augment.build(runs, data, seed=1)
+    for f, b in raw.items():
+        assert ((data / f).read_bytes() == b) == (f != FILES["gen"])
+
+
+def test_build_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    # two arms with one digest: the oracle's rows the rl ones
+    s, pooled = collect(runs[:1], data)
+    by = {r["key"]: r for r in s}
+    same = [augment.entry(by[x["key"]], x["text"]) for x in dedupe(pooled)]
+    monkeypatch.setattr(augment, "oracle", lambda s: same)
+    with pytest.raises(RuntimeError, match="two augmentations with one sha-256"):
+        augment.build(runs[:1], data)
+    monkeypatch.setattr(augment, "oracle", lambda s: [])
+    with pytest.raises(ValueError, match=r"no rows to cut to: rl \d+, oracle 0"):
+        augment.build(runs[:1], data)
+
+
+def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    card = augment.main([*map(str, runs), f"--data={data}", "--seed=0"])
+    assert capsys.readouterr().out == card
+    assert card.startswith("### h2\n")
+    for f in [POOL, *FILES.values()]:
+        assert f"| {f} | " in card
+        assert f"`{sha(data / f)}`" in card

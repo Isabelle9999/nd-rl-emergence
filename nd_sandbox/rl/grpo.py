@@ -4,7 +4,7 @@ separate low and high clip ranges, the reference penalty off by default; what a 
 successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
 covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
 intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
-it with its proof
+it with its proof, every accepted training proof of a frontier row in a proofs file beside it
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -239,6 +239,26 @@ def first(
             }
 
 
+def keep(
+    path: Path,
+    kept: set[tuple[str, str]],
+    b: Batch,
+    rew: Tensor,
+    rows: Sequence[Row],
+    step: int,
+    spent: int,
+) -> None:
+    # every rewarded rollout of a frontier row, in batch order, once per key and text; bytes, so
+    # line ends do not depend on the platform
+    with path.open("ab") as f:
+        for i, text in enumerate(b.texts):
+            r = rows[int(b.row[i])]
+            if rew[i] > 0 and r.get("bucket", "train") != "train" and (r["key"], text) not in kept:
+                kept.add((r["key"], text))
+                x = {"key": r["key"], "step": step, "B": spent, "text": text}
+                f.write((json.dumps(x, separators=(",", ":")) + "\n").encode())
+
+
 def covered(
     events: dict[str, dict[str, Any]],
     b: Batch,
@@ -299,7 +319,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory
-    for f in ("run.json", "ckpt.pt"):
+    for f in ("run.json", "ckpt.pt", "proofs.jsonl"):
         if (out / f).exists():
             raise ValueError(f"{out}: {f} exists")
     device_type = "cuda" if "cuda" in c["device"] else "cpu"
@@ -389,6 +409,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "covered": {},
     }
     save(out / "run.json", run)
+    # accepted frontier proofs from training, the texts run.json does not hold
+    (out / "proofs.jsonl").write_bytes(b"")
+    kept: set[tuple[str, str]] = set()
     dev = next(model.parameters()).device
     g = torch.Generator(device=dev).manual_seed(c["seed"])
     gm = torch.Generator().manual_seed(c["seed"])
@@ -457,6 +480,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         for r in prompts:
             seen[r["key"]] += c["group"]
         first(run["first"], b, rew, prompts, it, run["B"], seen)
+        keep(out / "proofs.jsonl", kept, b, rew, prompts, it, run["B"])
         # counted, still rewarded
         cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad(), ctx:

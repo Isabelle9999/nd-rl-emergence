@@ -1,7 +1,11 @@
-"""the h1 table, the ladder and the discovery order, from the run files of the rl driver: per rung
-and seed, rl-test theorems the rung's one baseline bounds below the rule of three at the run's
-budget and the run solves at its last eval; the solved fraction and pass@k per split against
-budget; the median budget of the first success per class of the discovery order
+"""the h1 table, the ladder and the discovery order, from the run files of the rl driver: every rl
+seed of a rung starts from one sft checkpoint and shares its one baseline, paired by the
+checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
+bounds below the rule of three at the run's budget and the run solves at its last eval, with every
+rl-test theorem and without those a rewarded rollout covered, a count of seeds only from the
+contract's seeds; the solved fraction and pass@k per split against budget, rl-train without the
+theorems never prompted; the median rollouts on a theorem until its first success per class of the
+discovery order, over every prompted theorem
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -25,6 +29,7 @@ from nd_sandbox.eval.contract import (
     SOLVED,
 )
 from nd_sandbox.eval.passk import KS, estimate
+from nd_sandbox.model import sft
 
 Run = dict[str, Any]
 Series = tuple[str, int, list[tuple[float, float]], str]
@@ -40,47 +45,82 @@ SPLITS = ("rl-train", "rl-test")
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
-    # every run file under root, by relative path; other run files skipped, an unfinished run or
-    # one sampled off the contract's temperature refused
+    # every run file under root, by relative path; other run files skipped; a run from a dirty
+    # tree, halted by the guard, unfinished, sampled off the contract's temperature or on data
+    # the card does not hold refused
     if not root.is_dir():
         raise ValueError(f"{root}: not a directory")
+    cards = sft.card(sft.CARD)
     runs: list[tuple[str, Run]] = []
     skipped: list[str] = []
+    commits: set[str] = set()
     for p in sorted(root.rglob("run.json"), key=lambda p: p.relative_to(root).as_posix()):
         name = p.parent.relative_to(root).as_posix()
         r = json.loads(p.read_text(encoding="utf-8"))
         if "first" not in r:
             skipped.append(name)
             continue
+        if r.get("clean") is not True:
+            raise ValueError(f"{name}: not run on a clean tree")
+        if "halt" in r:
+            h = r["halt"]
+            raise ValueError(f"{name}: halted by the guard at step {h['step']}: {h['proof']}")
+        if "covered" not in r:
+            raise ValueError(f"{name}: no covered theorems recorded")
         last = r["evals"][-1]["step"] if r["evals"] else None
         if last != r["config"]["max_steps"]:
             raise ValueError(f"{name}: unfinished, last eval at step {last}")
-        t = r["config"]["p_temperature"]
-        if t != P_TEMPERATURE:
-            raise ValueError(f"{name}: evaluated at temperature {t}, p is at {P_TEMPERATURE}")
+        # as each eval recorded it
+        for e in r["evals"]:
+            t = e["temperature"]
+            if t != P_TEMPERATURE:
+                raise ValueError(f"{name}: evaluated at temperature {t}, p is at {P_TEMPERATURE}")
+        for v in r["data"].values():
+            try:
+                sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
+            except (RuntimeError, ValueError) as e:
+                raise ValueError(f"{name}: {e}") from e
+        commits.add(r["commit"])
         runs.append((name, r))
+    if len(commits) > 1:
+        raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
     return runs, skipped
 
 
 def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
-    # by bucket and init; one rl run per seed, each with the one baseline of its bucket and init
-    rl: dict[tuple[str, str, int], Run] = {}
+    # by bucket and init path, one checkpoint each; one rl run per seed, each with the one
+    # baseline of its bucket and checkpoint, by sha-256, on the same bucket file
+    rl: dict[tuple[str, str, int], tuple[str, Run]] = {}
     base: dict[tuple[str, str], Run] = {}
     for name, r in runs:
         c = r["config"]
-        k = (c["bucket"], c["init"])
         if c["max_steps"] == 0:
+            k = (c["bucket"], r["init"]["sha256"])
             if k in base:
-                raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init {k[1]}")
+                raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init sha256 {k[1]}")
             base[k] = r
             continue
-        s = (*k, r["seed"])
+        s = (c["bucket"], c["init"], r["seed"])
         if s in rl:
-            raise ValueError(f"{name}: a second run of bucket {k[0]}, init {k[1]}, seed {s[2]}")
-        rl[s] = r
+            raise ValueError(f"{name}: a second run of bucket {s[0]}, init {s[1]}, seed {s[2]}")
+        rl[s] = (name, r)
+    sums: dict[tuple[str, str], str] = {}
+    cfgs: dict[tuple[str, str], Run] = {}
     groups: dict[tuple[str, str], list[tuple[Run, Run | None]]] = {}
     for k in sorted(rl):
-        groups.setdefault((k[0], k[1]), []).append((rl[k], base.get((k[0], k[1]))))
+        name, r = rl[k]
+        b, h = k[0], r["init"]["sha256"]
+        if sums.setdefault(k[:2], h) != h:
+            raise ValueError(f"{name}: init sha256 {h}, another seed of its rung {sums[k[:2]]}")
+        # all but seed and output directory
+        same = {x: v for x, v in r["config"].items() if x not in ("seed", "out_dir")}
+        if cfgs.setdefault(k[:2], same) != same:
+            raise ValueError(f"{name}: other config than its rung's")
+        x = base.get((b, h))
+        d = r["data"][b]["sha256"]
+        if x is not None and x["data"][b]["sha256"] != d:
+            raise ValueError(f"{name}: {b} sha256 {d}, its baseline's {x['data'][b]['sha256']}")
+        groups.setdefault((b, k[1]), []).append((r, x))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]
     return [(b if bs.count(b) == 1 else f"{b} {i}", i, g) for (b, i), g in groups.items()]
@@ -118,17 +158,19 @@ def solved(v: dict[str, Any]) -> bool:
     return v["c"] / v["n"] >= SOLVED
 
 
-def h1(rl: Run, base: Run | None) -> Run:
-    # at the run's final budget and last eval; no baseline, no bound
+def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
+    # at the run's final budget and last eval; no baseline, no bound; with drop, without the
+    # theorems a rewarded rollout covered, the minimum on every one evaluated
     last = tests(rl["evals"][-1], "rl-test")
     if len(last) < RL_TEST_MIN:
         raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
-    sol = {k for k, v in last.items() if solved(v)}
+    keep = set(last) - set(rl["covered"]) if drop else set(last)
+    sol = {k for k, v in last.items() if solved(v)} & keep
     row = {
         "seed": rl["seed"],
         "B": rl["B"],
         "N": None,
-        "evaluated": len(last),
+        "evaluated": len(keep),
         "bounded": None,
         "solved": len(sol),
         "both": None,
@@ -140,25 +182,33 @@ def h1(rl: Run, base: Run | None) -> Run:
     if miss:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
     n = samples({k: bt[k] for k in last})
-    # no accepted proof in at least the budget's samples, as the contract defines reach
-    bnd = {k for k in last if bt[k]["c"] == 0 and n >= SAMPLES_PER_CALL * rl["B"]}
+    # at least the budget's samples, as the contract defines reach
+    if n < SAMPLES_PER_CALL * rl["B"]:
+        raise ValueError(f"baseline N {n} below the budget {SAMPLES_PER_CALL * rl['B']}")
+    bnd = {k for k in keep if bt[k]["c"] == 0}
     return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
+
+
+def found(rows: Sequence[Run]) -> Run:
+    # none unless the seeds are the contract's, each with its baseline
+    seeds = sorted(x["seed"] for x in rows)
+    if seeds != list(range(SEEDS)) or any(x["both"] is None for x in rows):
+        return {"rows": list(rows), "found": None, "fraction": None}
+    n = sum(x["both"] >= 1 for x in rows)
+    return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
 
 
 def table(groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]]) -> list[Run]:
     out: list[Run] = []
     for label, init, g in groups:
-        rows = [h1(r, b) for r, b in g]
-        found = sum((x["both"] or 0) >= 1 for x in rows)
         out.append(
             {
                 "rung": label,
                 "init": init,
-                "rows": rows,
-                "found": found,
-                "fraction": found / len(rows),
-                "seeds": len(rows),
+                **found([h1(r, b) for r, b in g]),
+                "seeds": len(g),
                 "required": SEEDS,
+                "uncovered": found([h1(r, b, True) for r, b in g]),
             }
         )
     return out
@@ -189,11 +239,11 @@ def cls(ev: Run) -> int:
 
 
 def order(rl: Run) -> Run:
-    # frontier theorems only; pairs of classes whose medians run against the order
+    # every prompted theorem, frontier and base, by its own rollouts, not the run's budget, which
+    # follows pool size and rho; pairs of classes whose medians run against the order
     bs: dict[int, list[int]] = {}
     for ev in rl["first"].values():
-        if ev["bucket"] != "train":
-            bs.setdefault(cls(ev), []).append(ev["B"])
+        bs.setdefault(cls(ev), []).append(ev["tries"])
     med = [[i, median(bs[i])] for i in sorted(bs)]
     disc = sum(a[1] > b[1] for a, b in combinations(med, 2))
     return {"seed": rl["seed"], "median": med, "discordant": disc}
@@ -307,7 +357,12 @@ def draw(f: Run) -> tuple[str, str]:
     names = [(float(i), " ".join(g)) for i, g in enumerate(ORDER)]
     return (
         svg(lad, "log10 B, budget 0 at 0", "rl-test theorems solved"),
-        svg(odr, "class of the first accepted proof", "log10 median B of first success", names),
+        svg(
+            odr,
+            "class of the first accepted proof",
+            "log10 median rollouts until first success",
+            names,
+        ),
     )
 
 
@@ -315,16 +370,22 @@ def md(f: Run) -> str:
     out: list[str] = []
     for x in f["h1"]:
         out += [f"## {x['rung']}", "", f"from `{x['init']}`", ""]
-        out += ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-        for r in x["rows"]:
-            cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
-            out.append("| " + " | ".join(cells) + " |")
-        out += [
-            "",
-            f"seeds with a theorem both bounded and solved: {x['found']} of {x['seeds']}"
-            f" ({x['fraction']:.2f}); seeds run {x['seeds']}, the contract asks {x['required']}",
-            "",
-        ]
+        for t, head in (
+            (x, "every rl-test theorem"),
+            (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),
+        ):
+            out += [head, "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+            for r in t["rows"]:
+                cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
+                out.append("| " + " | ".join(cells) + " |")
+            n = t["found"]
+            got = "not measured" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
+            out += [
+                "",
+                f"seeds with a theorem both bounded and solved: {got}; seeds run {x['seeds']},"
+                f" the contract asks {x['required']}",
+                "",
+            ]
     return "\n".join(out)
 
 

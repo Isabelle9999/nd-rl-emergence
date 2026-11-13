@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 LIMIT = (
-    "import resource\nimport conftest\nr = resource.RLIMIT_DATA\n"
+    "import resource\nimport conftest\nr = resource.RLIMIT_DATA\nh = bytearray(1 << 29)\n"
     "a = resource.getrlimit(r)[0]\nwith open('/proc/self/status') as f:\n"
     "    v = [int(s.split()[1]) << 10 for s in f if s.startswith('VmData:')]\n"
     "conftest.pytest_configure()\n"
@@ -42,6 +42,8 @@ def test_cap(mutant: str) -> None:
     if capped:
         before, after, cap, held = map(int, r.stdout.split())
         if mutant:
+            # 512 mib held, so a cap not counted from it is off by more
+            assert held >= 1 << 29
             assert abs(after - cap - held) <= 64 << 20
         else:
             assert after == before

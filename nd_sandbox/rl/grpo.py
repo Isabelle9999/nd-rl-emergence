@@ -1,30 +1,32 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
-sequent, advantages centred on the group mean, a token sum over a constant, separate low and high
-clip ranges, the reference penalty off by default; what a step logs, and first successes; the run
-driver, rl-train and rl-test theorems scored at fixed intervals, a run file per run
+sequent or with an invalid line, advantages centred on the group mean, a token sum over a constant,
+separate low and high clip ranges, the reference penalty off by default; what a step logs, first
+successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
+covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
+intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
+it with its proof
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
 import hashlib
 import json
-import platform
 import sys
 import time
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 from torch import Tensor
 
-from nd_sandbox.data.splits import Row, seq
+from nd_sandbox.data.splits import Index, Row, seq
 from nd_sandbox.data.tokenizer import IDS
-from nd_sandbox.logic.formulas import key
+from nd_sandbox.logic.formulas import covers, key
 from nd_sandbox.logic.truth import valid
-from nd_sandbox.logic.verifier import REFS, check, header, step
+from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import DTYPES, git, save
@@ -32,6 +34,8 @@ from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
+# the guard's message, before the proof
+UNSOUND = "accepted and invalid: "
 
 # lowercase globals are the config
 out_dir = "runs/rl"
@@ -65,6 +69,8 @@ max_steps = 1024
 eval_interval = 64
 # at least the contract's rl-test minimum on n2 and rule
 eval_take = 450
+# one split of the take, '' all
+eval_split = ""
 p_samples = 200
 p_temperature = 1.0
 eval_chunk = 200
@@ -80,13 +86,16 @@ CONFIG = {
 
 
 def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
-    # 1 for an accepted proof of its own row's sequent; every acceptance against truth first
+    # 1 for an accepted proof of its own row's sequent; every acceptance against truth first, its
+    # sequent and each derived line from its dependencies
     out: list[float] = []
     for i, text in enumerate(b.texts):
         r = check(text)
         h = header(text.split()) if r.ok else None
-        if h is not None and not valid(h[0].goal, h[0].prems):
-            raise RuntimeError(f"accepted and invalid: {text}")
+        if h is not None and not (
+            valid(h[0].goal, h[0].prems) and all(valid(f, ps) for f, ps in derived(text))
+        ):
+            raise RuntimeError(UNSOUND + text)
         ok = h is not None and (h[0].goal, h[0].prems) == seq(rows[int(b.row[i])])
         out.append(1.0 if ok else 0.0)
     return torch.tensor(out, device=b.ids.device)
@@ -213,18 +222,56 @@ def first(
     rows: Sequence[Row],
     step: int,
     spent: int,
+    seen: dict[str, int],
 ) -> None:
-    # the first rewarded rollout per key, in batch order; never overwritten
+    # the first rewarded rollout per key, in batch order, with the rollouts on its key so far;
+    # never overwritten
     for i, text in enumerate(b.texts):
         r = rows[int(b.row[i])]
         if rew[i] > 0 and r["key"] not in events:
             events[r["key"]] = {
                 "step": step,
                 "B": spent,
+                "tries": seen[r["key"]],
                 "bucket": r.get("bucket", "train"),
                 "rules": sorted({x for x in text.split() if x in REFS}),
                 "nesting": nesting(text),
             }
+
+
+def covered(
+    events: dict[str, dict[str, Any]],
+    b: Batch,
+    rew: Tensor,
+    rows: Sequence[Row],
+    step: int,
+    spent: int,
+    idx: dict[str, Index],
+    own: str,
+    keys: Sequence[str],
+) -> dict[str, int]:
+    # rewarded rollouts with a closed segment that covers an rl-test theorem, per bucket; the
+    # first per theorem of the own bucket, keys in the order of its index, as exercises marks them
+    bs = [rows[int(i)].get("bucket", "train") for i in b.row]
+    out = dict.fromkeys(bs, 0)
+    for i, text in enumerate(b.texts):
+        if rew[i] <= 0:
+            continue
+        n = text.split().count(".")
+        segs = [d for a in range(1, n + 1) for d in derived(text, a)]
+        out[bs[i]] += any(x.hit(g, ps) for g, ps in segs for x in idx.values())
+        mine = [(g, ps) for g, ps in segs if idx[own].hit(g, ps)]
+        if not mine:
+            continue
+        for k, (tg, tps) in zip(keys, idx[own].seqs, strict=True):
+            if k not in events and any(covers(g, ps, tg, tps) for g, ps in mine):
+                events[k] = {"step": step, "B": spent}
+    return out
+
+
+def hits(idx: dict[str, Index], rows: Sequence[Row]) -> list[list[str]]:
+    # per row, the buckets with an rl-test theorem its sequent covers
+    return [[b for b, x in idx.items() if x.hit(*seq(r))] for r in rows]
 
 
 def budget(c: dict[str, Any]) -> int:
@@ -267,28 +314,47 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     data = Path(c["data_dir"])
     held, sums, tests = heldout(data)
     banned = {k for t in tests.values() for k in t}
+    # the rl-test theorems of every bucket, by the build's leak rule
+    tested = {b: [r for r in rs if r.get("split") == "rl-test"] for b, rs in held.items()}
+    idx = {b: Index([seq(r) for r in rs]) for b, rs in tested.items()}
     pooled, lines, digest = pool(data / c["mix_file"], c["mix_size"])
-    # rl-test sequents out of the base pool, counted under every bucket that holds them
-    ks = [key(*seq(r)) for r in pooled]
-    base = [r for r, k in zip(pooled, ks, strict=True) if k not in banned]
+    # a cover of the own bucket halts, as its build never writes one; other covers out of the
+    # base pool, counted under every bucket they cover
+    hb = hits(idx, pooled)
+    for r, h in zip(pooled, hb, strict=True):
+        if c["bucket"] in h:
+            t = next(t for t in tested[c["bucket"]] if covers(*seq(r), *seq(t)))
+            raise RuntimeError(f"an rl-test theorem of {c['bucket']} in the base pool: {t['key']}")
+    base = [r for r, h in zip(pooled, hb, strict=True) if not h]
     files = {k: (data / f"{k}.jsonl", len(rs), sums[k]) for k, rs in held.items()}
     files["mix"] = (data / c["mix_file"], lines, digest)
     # against the dataset card
     cards = sft.card(sft.CARD)
-    info = {
-        k: {"path": str(p), "rows": n, "sha256": d, "carded": sft.carded(p, n, d, cards)}
-        for k, (p, n, d) in files.items()
-    }
-    info["mix"]["dropped"] = {b: sum(k in t for k in ks) for b, t in tests.items()}
+    for p, n, d in files.values():
+        sft.carded(p, n, d, cards)
+    info = {k: {"path": str(p), "rows": n, "sha256": d} for k, (p, n, d) in files.items()}
+    info["mix"]["dropped"] = {b: sum(b in h for h in hb) for b in idx}
     rows = held[c["bucket"]]
     front = [r for r in rows if r["split"] == "rl-train"]
-    mix = Mixture(front, base, c["rho"], banned, c["seed"])
+    hf = hits(idx, front)
+    info[c["bucket"]]["covered"] = {b: sum(b in h for h in hf) for b in idx}
+    # covers out of the frontier; an rl-test sequent itself stays, for the guard to trip on
+    front = [r for r, h in zip(front, hf, strict=True) if not h or key(*seq(r)) in banned]
+    # rl-train rows outside it are never prompted
+    fk = {r["key"] for r in front}
+    mix = Mixture(front, base, c["rho"], banned, list(idx.values()), c["seed"])
+    own = [r["key"] for r in tested[c["bucket"]]]
     # the take rule of passk: the first row per key, keys by sha-256
     keys: dict[str, Row] = {}
     for r in rows:
         keys.setdefault(r["key"], r)
     order = sorted(keys, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
     ev = [keys[k] for k in order[: c["eval_take"] or None]]
+    # the split's rows after the take, so the theorems are the rl runs' own
+    ev = [r for r in ev if not c["eval_split"] or r["split"] == c["eval_split"]]
+    if not ev:
+        raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
+    env = sft.system(c["device"])
     torch.manual_seed(c["seed"])
     ck = torch.load(c["init"], map_location=c["device"])
 
@@ -314,25 +380,34 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "data": info,
         "seed": c["seed"],
         "device": c["device"],
-        "gpu": torch.cuda.get_device_name(c["device"]) if device_type == "cuda" else None,
         "dtype": dt,
-        "versions": {
-            "python": platform.python_version(),
-            "torch": str(torch.__version__),
-            "numpy": np.__version__,
-        },
+        **env,
         "B": 0,
         "steps": [],
         "evals": [],
         "first": {},
+        "covered": {},
     }
     save(out / "run.json", run)
     dev = next(model.parameters()).device
     g = torch.Generator(device=dev).manual_seed(c["seed"])
     gm = torch.Generator().manual_seed(c["seed"])
+    # training rollouts per key
+    seen: Counter[str] = Counter()
 
-    def evaluate(it: int) -> dict[str, dict[str, Any]]:
-        # a stream per theorem and step; accepted proofs counted, texts not kept
+    def scored(b: Batch, rows: Sequence[Row], it: int) -> Tensor:
+        # a halt by the guard on record, with its proof, before it stops the run
+        try:
+            return reward(b, rows)
+        except RuntimeError as e:
+            run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
+            save(out / "run.json", run)
+            raise
+
+    def evaluate(it: int) -> dict[str, Any]:
+        # a stream per theorem and step, at the temperature it records; accepted proofs counted,
+        # texts not kept
+        tp = c["p_temperature"]
         per: dict[str, dict[str, Any]] = {}
         for r in ev:
             h = hashlib.sha256(f"{c['seed']} {it} {r['key']}".encode()).digest()
@@ -342,21 +417,22 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
                 with ctx:
-                    b = rollout(model, [r], m, c["p_temperature"], model.config.block_size, ge)
+                    b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
-                k += int(reward(b, [r]).sum())
-            per[r["key"]] = {"split": r["split"], "n": n, "c": k}
-        return per
+                k += int(scored(b, [r], it).sum())
+            s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
+            per[r["key"]] = {"split": s, "n": n, "c": k}
+        return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):
         if it % c["eval_interval"] == 0 or it == c["max_steps"]:
             t = time.perf_counter()
-            per = evaluate(it)
+            e = evaluate(it)
             run["evals"].append(
-                {"step": it, "B": run["B"], "seconds": time.perf_counter() - t, "theorem": per}
+                {"step": it, "B": run["B"], "seconds": time.perf_counter() - t, **e}
             )
-            got = sum(v["c"] > 0 for v in per.values())
-            print(f"step {it}: B {run['B']}, {got} of {len(per)} theorems reached")
+            got = sum(v["c"] > 0 for v in e["theorem"].values())
+            print(f"step {it}: B {run['B']}, {got} of {len(e['theorem'])} theorems reached")
             torch.save(
                 {
                     "model": model.state_dict(),
@@ -375,15 +451,20 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         with ctx:
             b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
         # the guard halts here, nothing scored after it
-        rew = reward(b, prompts)
+        rew = scored(b, prompts, it)
         # one checker call per rollout
         run["B"] += len(b.texts)
-        first(run["first"], b, rew, prompts, it, run["B"])
+        for r in prompts:
+            seen[r["key"]] += c["group"]
+        first(run["first"], b, rew, prompts, it, run["B"], seen)
+        # counted, still rewarded
+        cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad(), ctx:
             ent = logps(model, b, c["temperature"])[1]
         # float32, no backward under autocast
         x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
-        run["steps"].append({"step": it, "B": run["B"], "loss": x, **stats(b, rew, ent, prompts)})
+        s = stats(b, rew, ent, prompts)
+        run["steps"].append({"step": it, "B": run["B"], "loss": x, **s, "covered": cov})
     save(out / "run.json", run)
     return run
 

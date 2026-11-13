@@ -115,8 +115,10 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 - `mutation`: `mutmut` on `nd_sandbox/logic`. Every mutant that survives,
   or that no test runs, is listed in `tests/survivors.txt` with the reason
   it is kept; the gate fails on such a mutant not listed, a listed mutant
-  now caught, a line without a reason or listed twice, a mutant the run
-  left unfinished, or a score below the minimum. Skipped while `logic/`
+  now caught, after it is run again alone and caught again (one that
+  survives alone counts as survived and is reported as flaky), a line
+  without a reason or listed twice, a mutant the run left unfinished, or a
+  score below the minimum. Skipped while `logic/`
   has no source files; on a branch where no file a mutation run reads
   (`nd_sandbox/`, `docs/`, `data/halbach/`, `tests/`, `pyproject.toml`,
   `requirements-dev.txt`, `.python-version`, `check.py`) differs from

@@ -72,6 +72,11 @@ def tests() -> Result:
     return run((PY, "-X", "dev", "-m", "pytest", "-q", "--cov=nd_sandbox", "tests"))
 
 
+def results() -> list[list[str]]:
+    _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
+    return [[x.strip() for x in line.rsplit(":", 1)] for line in res.splitlines() if ":" in line]
+
+
 def mutation() -> Result:
     if not [p for p in LOGIC.rglob("*.py") if p.name != "__init__.py"]:
         return "SKIP", "no source under nd_sandbox/logic yet"
@@ -89,8 +94,19 @@ def mutation() -> Result:
     rc, out = sh(PY, "-m", "mutmut", "run")
     if rc:
         return "FAIL", out
-    _, res = sh(PY, "-m", "mutmut", "results", "--all", "true")
-    rows = [[x.strip() for x in line.rsplit(":", 1)] for line in res.splitlines() if ":" in line]
+    rows = results()
+    # a listed survivor caught once is run again alone; caught again, it is caught
+    lines = SURVIVORS.read_text(encoding="utf-8").splitlines()
+    listed = {x.partition(" ")[0] for x in lines if x[:1] not in "#"}
+    flips = sorted(m for m, s in rows if m in listed and s not in {"survived", "no tests"})
+    flaky: list[str] = []
+    if flips:
+        rc, out = sh(PY, "-m", "mutmut", "run", *flips)
+        if rc:
+            return "FAIL", out
+        again = dict(results())
+        flaky = [m for m in flips if again.get(m) == "survived"]
+        rows = [[m, "survived" if m in flaky else s] for m, s in rows]
     status = [s for _, s in rows]
     hit = {"killed", "timeout", "segfault", "caught by type check"}
     miss = {"survived", "no tests"}
@@ -99,8 +115,8 @@ def mutation() -> Result:
     other = len(status) - caught - missed
     score = 100.0 * caught / (caught + missed) if caught + missed else 0.0
     note = f"{score:.2f} ({caught} caught, {missed} survived, {other} other)"
+    note += "".join(f"\nflaky: {m} was caught once and survived alone" for m in flaky)
     # each kept survivor with its reason
-    lines = SURVIVORS.read_text(encoding="utf-8").splitlines()
     kept = {m: why.strip() for m, _, why in (x.partition(" ") for x in lines if x[:1] not in "#")}
     alive = {m for m, s in rows if s in miss}
     names = [x.partition(" ")[0] for x in lines if x[:1] not in "#"]

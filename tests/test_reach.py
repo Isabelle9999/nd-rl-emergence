@@ -5,6 +5,7 @@ from itertools import pairwise
 
 import pytest
 
+from nd_sandbox.eval import reach
 from nd_sandbox.eval.contract import CONFIDENCE, RULE_OF_THREE
 from nd_sandbox.eval.reach import bounded, upper
 
@@ -36,10 +37,22 @@ def test_upper_monotone():
             upper(n, c)
 
 
-def test_bounded():
+def test_bounded(monkeypatch: pytest.MonkeyPatch):
     b = 10**4
     assert bounded(b, 0, b)
-    assert bounded(10 * b, 3, b)
+    assert bounded(10 * b, 0, b)
+    # fewer samples than calls, though the bound alone is below
+    assert upper(b - 1, 0) < RULE_OF_THREE / b
+    assert not bounded(b - 1, 0, b)
+    assert upper(10**6, 0) < RULE_OF_THREE / 1001000
+    assert not bounded(10**6, 0, 1001000)
     assert not bounded(b - 100, 0, b)
-    assert not bounded(b, 1, b)
     assert not bounded(10**6, 0, 10**6 + 10**5)
+    # an accepted proof, though the bound alone is below
+    assert upper(10 * b, 3) < RULE_OF_THREE / b
+    assert not bounded(10 * b, 3, b)
+    assert not bounded(b, 1, b)
+    # samples per call scale the samples needed
+    monkeypatch.setattr(reach, "SAMPLES_PER_CALL", 2)
+    assert not bounded(2 * b - 1, 0, b)
+    assert bounded(2 * b, 0, b)

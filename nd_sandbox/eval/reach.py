@@ -3,7 +3,7 @@ approximates at zero accepted"""
 
 import math
 
-from nd_sandbox.eval.contract import CONFIDENCE, RULE_OF_THREE
+from nd_sandbox.eval.contract import CONFIDENCE, RULE_OF_THREE, SAMPLES_PER_CALL
 
 
 def tail(n: int, c: int, p: float) -> float:
@@ -34,5 +34,5 @@ def upper(n: int, c: int, confidence: float = CONFIDENCE) -> float:
 
 
 def bounded(n: int, c: int, b: int) -> bool:
-    # p below the rule of three for budget b
-    return upper(n, c) < RULE_OF_THREE / b
+    # none accepted in samples_per_call per call of budget b, p below the rule of three for b
+    return n >= SAMPLES_PER_CALL * b and c == 0 and upper(n, c) < RULE_OF_THREE / b

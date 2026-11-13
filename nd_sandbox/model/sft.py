@@ -1,10 +1,12 @@
-"""supervised training on the proof streams: the loss on the proof lines only, a run file per run
+"""supervised training on the proof streams: the loss on the proof lines only, stopped early on the
+validation loss, a run file per run
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
 import hashlib
 import json
 import math
+import os
 import platform
 import re
 import subprocess
@@ -12,7 +14,7 @@ import sys
 from array import array
 from ast import literal_eval
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ seed = 0
 data_dir = "data"
 train_file = "train.jsonl"
 train_size = 2_000_000
+val_file = "val.jsonl"
 batch_size = 64
 gradient_accumulation_steps = 1
 # model
@@ -42,15 +45,20 @@ n_head = 6
 n_embd = 384
 # adamw
 learning_rate = 1e-3
-max_iters = 31_250
+# -1: max_epochs passes
+max_iters = -1
 weight_decay = 1e-1
 beta1 = 0.9
 beta2 = 0.99
 grad_clip = 1.0
 # schedule
 warmup_iters = 500
-lr_decay_iters = 31_250
+# -1: max_iters
+lr_decay_iters = -1
 min_lr = 1e-4
+# stopping
+patience = 5
+max_epochs = 10
 # system, no cuda probe on import
 device = "cuda"
 dtype = "bfloat16"
@@ -79,7 +87,7 @@ def typed(key: str, val: Any, cfg: dict[str, Any]) -> Any:
 
 def configure(args: Sequence[str], defaults: dict[str, Any] = CONFIG) -> dict[str, Any]:
     # the defaults, then config files and --key=value in order, each type kept
-    cfg = dict(defaults)
+    cfg: dict[str, Any] = dict(defaults)
     for arg in args:
         if "=" not in arg:
             if arg.startswith("--"):
@@ -98,6 +106,12 @@ def configure(args: Sequence[str], defaults: dict[str, Any] = CONFIG) -> dict[st
         except (SyntaxError, ValueError):
             v = val
         cfg[key] = typed(key, v, cfg)
+    # rows per iteration, rounded up; sft keys only
+    if cfg.get("max_iters") == -1:
+        rows = cfg["batch_size"] * cfg["gradient_accumulation_steps"]
+        cfg["max_iters"] = math.ceil(cfg["max_epochs"] * cfg["train_size"] / rows)
+    if cfg.get("lr_decay_iters") == -1:
+        cfg["lr_decay_iters"] = cfg["max_iters"]
     return cfg
 
 
@@ -130,12 +144,13 @@ def card(path: Path) -> dict[tuple[str, int], str]:
     return {(f, int(n)): d for f, n, d in rows}
 
 
-def carded(path: Path, rows: int, digest: str, cards: dict[tuple[str, int], str]) -> bool:
-    # listed with this row count: the digest must match
+def carded(path: Path, rows: int, digest: str, cards: dict[tuple[str, int], str]) -> None:
+    # listed with this row count and this digest
     want = cards.get((path.name, rows))
-    if want is not None and want != digest:
+    if want is None:
+        raise RuntimeError(f"{path}: {rows} rows, sha256 {digest}, not in the card")
+    if want != digest:
         raise ValueError(f"{path}: {rows} rows, sha256 {digest}, the card has {want}")
-    return want is not None
 
 
 def batch(rows: Rows, ix: Tensor, device: str = "cpu") -> tuple[Tensor, Tensor]:
@@ -163,6 +178,47 @@ def get_lr(it: int, c: dict[str, Any]) -> float:
     assert 0 <= decay_ratio <= 1
     coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
     return c["min_lr"] + coeff * (c["learning_rate"] - c["min_lr"])
+
+
+@torch.no_grad()
+def estimate_loss(
+    model: GPT, splits: dict[str, Rows], c: dict[str, Any], ctx: AbstractContextManager[Any]
+) -> dict[str, float]:
+    # the same batches at every eval, a stream apart from training's
+    ge = torch.Generator().manual_seed(c["seed"] + 1)
+    res: dict[str, float] = {}
+    model.eval()
+    for split, rows in splits.items():
+        losses = torch.zeros(c["eval_iters"])
+        for k in range(c["eval_iters"]):
+            ix = torch.randint(len(rows[1]) - 1, (c["batch_size"],), generator=ge)
+            x, y = batch(rows, ix, c["device"])
+            with ctx:
+                _, loss, _ = model(x, y)
+            assert loss is not None
+            losses[k] = loss.item()
+        res[split] = losses.mean().item()
+    model.train()
+    return res
+
+
+def system(device: str) -> dict[str, Any]:
+    # deterministic on cuda; the gpu and the versions, cuda fields null off cuda
+    cuda = device.startswith("cuda")
+    if cuda:
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    return {
+        "gpu": torch.cuda.get_device_name(device) if cuda else None,
+        "deterministic": torch.are_deterministic_algorithms_enabled(),
+        "versions": {
+            "python": platform.python_version(),
+            "torch": str(torch.__version__),
+            "numpy": np.__version__,
+            "cuda": torch.version.cuda if cuda else None,
+            "cudnn": torch.backends.cudnn.version() if cuda else None,
+        },
+    }
 
 
 def git(*args: str) -> str:
@@ -193,12 +249,14 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
     data = Path(c["data_dir"])
     tf = data / c["train_file"]
+    vf = data / c["val_file"]
     tr, tr_sum = load(tf, c["train_size"])
-    va, va_sum = load(data / "val.jsonl")
+    va, va_sum = load(vf)
     # against the dataset card
     cards = card(CARD)
-    tr_card = carded(tf, c["train_size"], tr_sum, cards)
-    va_card = carded(data / "val.jsonl", len(va[1]) - 1, va_sum, cards)
+    carded(tf, c["train_size"], tr_sum, cards)
+    carded(vf, len(va[1]) - 1, va_sum, cards)
+    env = system(c["device"])
     torch.manual_seed(c["seed"])
     model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
     model.to(c["device"])
@@ -215,68 +273,57 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 "path": str(tf),
                 "rows": c["train_size"],
                 "sha256": tr_sum,
-                "carded": tr_card,
             },
             "val": {
-                "path": str(data / "val.jsonl"),
+                "path": str(vf),
                 "rows": len(va[1]) - 1,
                 "sha256": va_sum,
-                "carded": va_card,
             },
         },
         "seed": c["seed"],
         "device": c["device"],
         "dtype": dt,
-        "versions": {
-            "python": platform.python_version(),
-            "torch": str(torch.__version__),
-            "numpy": np.__version__,
-        },
+        **env,
         "checkpoint": str(ckpt),
         "train_loss": None,
         "val_loss": None,
+        "best_iter": None,
+        "best_val_loss": None,
+        "epochs": None,
+        "stopped": None,
         "evals": [],
     }
     save(out / "run.json", run)
     g = torch.Generator().manual_seed(c["seed"])
-
-    @torch.no_grad()
-    def estimate_loss() -> dict[str, float]:
-        # the same batches at every eval
-        ge = torch.Generator().manual_seed(c["seed"])
-        res: dict[str, float] = {}
-        model.eval()
-        for split, rows in (("train", tr), ("val", va)):
-            losses = torch.zeros(c["eval_iters"])
-            for k in range(c["eval_iters"]):
-                ix = torch.randint(len(rows[1]) - 1, (c["batch_size"],), generator=ge)
-                x, y = batch(rows, ix, c["device"])
-                with ctx:
-                    _, loss, _ = model(x, y)
-                assert loss is not None
-                losses[k] = loss.item()
-            res[split] = losses.mean().item()
-        model.train()
-        return res
-
+    per = c["batch_size"] * c["gradient_accumulation_steps"]
+    # evals since the best
+    bad = 0
     losses: dict[str, float] = {}
     for it in range(c["max_iters"] + 1):
         lr = get_lr(it, c)
         if it % c["eval_interval"] == 0 or it == c["max_iters"]:
-            losses = estimate_loss()
+            losses = estimate_loss(model, {"train": tr, "val": va}, c, ctx)
             run["evals"].append({"iter": it, "lr": lr, **losses})
             print(f"step {it}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-            torch.save(
-                {
-                    "model": model.state_dict(),
-                    "optimizer": opt.state_dict(),
-                    "model_args": asdict(model.config),
-                    "iter_num": it,
-                    "config": c,
-                },
-                ckpt,
-            )
-        if it == c["max_iters"]:
+            # the best checkpoint kept
+            if run["best_val_loss"] is None or losses["val"] < run["best_val_loss"]:
+                run["best_iter"], run["best_val_loss"], bad = it, losses["val"], 0
+                torch.save(
+                    {
+                        "model": model.state_dict(),
+                        "optimizer": opt.state_dict(),
+                        "model_args": asdict(model.config),
+                        "iter_num": it,
+                        "best_val_loss": losses["val"],
+                        "config": c,
+                    },
+                    ckpt,
+                )
+            else:
+                bad += 1
+        if it == c["max_iters"] or bad == c["patience"]:
+            run["epochs"] = it * per / c["train_size"]
+            run["stopped"] = "max_iters" if it == c["max_iters"] else "early"
             break
         for group in opt.param_groups:
             group["lr"] = lr

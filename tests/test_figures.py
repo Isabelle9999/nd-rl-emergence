@@ -1,6 +1,7 @@
 """the h1 table, the ladder and the discovery order from run files written by hand in the rl
 driver's shape: the counts, the points, the classes and medians, the svg, the command"""
 
+import hashlib
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from nd_sandbox.eval import contract, figures
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
 from nd_sandbox.eval.passk import estimate
+from nd_sandbox.model import sft
 
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
@@ -25,6 +27,10 @@ RL = {
 Theorems = dict[str, tuple[str, int, int]]
 
 
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
 def make(
     seed: int,
     evals: list[tuple[int, Theorems]],
@@ -32,14 +38,14 @@ def make(
     init: str = INIT,
     first: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # one eval per step; a single eval is a baseline
+    # one eval per step; a single eval is a baseline; digests of the init path and bucket name
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
     return {
         "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
         "clean": True,
-        "init": {"path": init, "sha256": "0" * 64},
-        "data": {},
+        "init": {"path": init, "sha256": sha(init)},
+        "data": {bucket: {"path": f"data/{bucket}.jsonl", "rows": 12, "sha256": sha(bucket)}},
         "seed": seed,
         "device": "cpu",
         "gpu": None,
@@ -52,11 +58,13 @@ def make(
                 "step": i,
                 "B": b,
                 "seconds": 1.0,
+                "temperature": P_TEMPERATURE,
                 "theorem": {k: {"split": s, "n": n, "c": x} for k, (s, n, x) in t.items()},
             }
             for i, (b, t) in enumerate(evals)
         ],
         "first": first or {},
+        "covered": {},
     }
 
 
@@ -76,21 +84,34 @@ def few(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
 
 
+@pytest.fixture(autouse=True)
+def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the fixture's bucket files, and another n2 file of thirteen rows
+    rows = [("n2", 12, sha("n2")), ("rule", 12, sha("rule")), ("n2", 13, sha("n2 13"))]
+    md = tmp_path / "card.md"
+    md.write_text("".join(f"| {b}.jsonl | {n} | `{d}` |\n" for b, n, d in rows), "utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+
+
 def write(root: Path, name: str, r: dict[str, Any]) -> None:
     (root / name).mkdir(parents=True)
     (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
 
 
-def ev(rules: list[str], nesting: int, b: int, bucket: str = "n2") -> dict[str, Any]:
-    return {"step": b // 16 - 1, "B": b, "bucket": bucket, "rules": rules, "nesting": nesting}
+def ev(rules: list[str], nesting: int, tries: int, bucket: str = "n2") -> dict[str, Any]:
+    # one budget for every event, so the order reads the rollouts alone
+    e = {"step": BUDGET // 16 - 1, "B": BUDGET, "tries": tries, "bucket": bucket}
+    return {**e, "rules": rules, "nesting": nesting}
 
 
 def test_h1_counts(tmp_path: Path):
     row = {"seed": 0, "B": BUDGET, "evaluated": 3, "solved": 2}
     assert figures.h1(rl(), base(BUDGET)) == {**row, "N": BUDGET, "bounded": 2, "both": 1}
-    # fewer samples than the budget: no bound
-    got = figures.h1(rl(), base(BUDGET - 100))
-    assert got == {**row, "N": BUDGET - 100, "bounded": 0, "both": 0}
+    # fewer samples than the budget, one short: refused, not read as unbounded
+    with pytest.raises(ValueError, match=f"baseline N {BUDGET - 1} below the budget {BUDGET}"):
+        figures.h1(rl(), base(BUDGET - 1))
+    with pytest.raises(ValueError, match="below the budget"):
+        figures.h1(rl(), base(BUDGET - 1), True)
     # more samples than the budget: b, with one accepted proof, still not bounded
     got = figures.h1(rl(), base(4 * BUDGET))
     assert got == {**row, "N": 4 * BUDGET, "bounded": 2, "both": 1}
@@ -109,43 +130,170 @@ def test_h1_counts(tmp_path: Path):
     none = make(0, [(BUDGET, {"d": RL["d"]})])
     with pytest.raises(ValueError, match="no rl-test theorem in the eval at step 0"):
         figures.h1(none, None)
-    # one baseline of seed 0 for both seeds; the rule rung without one
+    # one baseline of seed 0 for every seed; the rule rung without one
     write(tmp_path, "base", base(BUDGET))
     write(tmp_path, "rl-0", rl())
     write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rl-2", rl(2))
     write(tmp_path, "rule-0", rl(0, "rule"))
     f = figures.figures(tmp_path)
+    n2 = {
+        "rows": [
+            {**row, "N": BUDGET, "bounded": 2, "both": 1},
+            {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
+            {**row, "seed": 2, "N": BUDGET, "bounded": 2, "both": 1},
+        ],
+        "found": 3,
+        "fraction": 1.0,
+    }
+    bare = {**row, "N": None, "bounded": None, "both": None}
+    # unmeasured, not a negative
+    rule = {"rows": [bare], "found": None, "fraction": None}
+    # nothing covered: the same without
     assert f["h1"] == [
-        {
-            "rung": "n2",
-            "init": INIT,
-            "rows": [
-                {**row, "N": BUDGET, "bounded": 2, "both": 1},
-                {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
-            ],
-            "found": 2,
-            "fraction": 1.0,
-            "seeds": 2,
-            "required": SEEDS,
-        },
-        {
-            "rung": "rule",
-            "init": INIT,
-            "rows": [{**row, "N": None, "bounded": None, "both": None}],
-            "found": 0,
-            "fraction": 0.0,
-            "seeds": 1,
-            "required": SEEDS,
-        },
+        {"rung": "n2", "init": INIT, **n2, "seeds": 3, "required": SEEDS, "uncovered": n2},
+        {"rung": "rule", "init": INIT, **rule, "seeds": 1, "required": SEEDS, "uncovered": rule},
     ]
     text = figures.md(f)
     assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
     assert "| seed | B | N | evaluated | bounded | solved | both |" in text
     assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
+    assert "| 2 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
-    assert "both bounded and solved: 2 of 2 (1.00); seeds run 2, the contract asks 3" in text
-    assert "both bounded and solved: 0 of 1 (0.00); seeds run 1, the contract asks 3" in text
+    assert "both bounded and solved: 3 of 3 (1.00); seeds run 3, the contract asks 3" in text
+    assert "both bounded and solved: not measured; seeds run 1, the contract asks 3" in text
+    # one seed without its baseline leaves the rung unmeasured
+    one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
+    rows = [one, one, bare]
+    assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
+    rows = [{**one, "seed": s} for s in range(SEEDS)]
+    assert figures.found(rows) == {"rows": rows, "found": 0, "fraction": 0.0}
+
+
+def test_found_needs_three_seeds(tmp_path: Path):
+    # every seed with its baseline, one seed short of the contract
+    one = figures.h1(rl(), base(BUDGET))
+    assert one["both"] == 1
+    rows = [{**one, "seed": s} for s in range(SEEDS - 1)]
+    assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
+    assert figures.found([*rows, {**one, "seed": SEEDS - 1}])["found"] == SEEDS
+    # the contract's count of seeds, not its seeds: a gap, others, one more, one twice
+    for ss in ((0, 1, 3), (5, 17, 42), (0, 1, 2, 3), (0, 1, 1)):
+        rows = [{**one, "seed": s} for s in ss]
+        assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
+    # in the report, not measured rather than a count of two seeds
+    write(tmp_path, "base", base(BUDGET))
+    for s in range(SEEDS - 1):
+        write(tmp_path, f"rl-{s}", rl(s))
+    f = figures.figures(tmp_path)
+    (x,) = f["h1"]
+    assert (x["seeds"], x["found"], x["uncovered"]["found"]) == (SEEDS - 1, None, None)
+    assert all(r["both"] == 1 for r in x["rows"])
+    text = figures.md(f)
+    assert text.count(f"both bounded and solved: not measured; seeds run {SEEDS - 1}") == 2
+    assert "of 2 (" not in text
+    # the review's probe: seeds 5, 17 and 42 with the one baseline, three of three if counted
+    for s in (5, 17, 42):
+        write(tmp_path / "others", f"rl-{s}", rl(s))
+    write(tmp_path / "others", "base", base(BUDGET))
+    f = figures.figures(tmp_path / "others")
+    (x,) = f["h1"]
+    assert (x["seeds"], x["found"], x["uncovered"]["found"]) == (3, None, None)
+    assert [r["both"] for r in x["rows"]] == [1, 1, 1]
+    text = figures.md(f)
+    assert text.count("both bounded and solved: not measured; seeds run 3") == 2
+    assert "of 3 (" not in text
+
+
+def test_one_config_per_rung(tmp_path: Path):
+    # the review's probe: a seed ablated in kl, rho and temperature among the rung's seeds
+    r0 = rl()
+    r0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/a"}
+    ablated = rl(1)
+    ablated["config"] |= {"kl": 0.01, "rho": 1.0, "temperature": 1.2, "out_dir": "runs/b"}
+    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+        write(tmp_path / "ablated", name, r)
+    with pytest.raises(ValueError, match="rl-1: other config than its rung's"):
+        figures.figures(tmp_path / "ablated")
+    # seed and output directory alone differ: one rung
+    ablated["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
+    r2 = rl(2)
+    r2["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/c"}
+    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
+        write(tmp_path / "same", name, r)
+    (x,) = figures.figures(tmp_path / "same")["h1"]
+    assert (x["seeds"], x["found"]) == (3, 3)
+    # a seed, then a baseline, at another commit
+    for other in ("rl-1", "base"):
+        runs = {"base": base(BUDGET), "rl-0": rl(), "rl-1": rl(1)}
+        runs[other]["commit"] = "1" * 40
+        for name, r in runs.items():
+            write(tmp_path / other, name, r)
+        msg = f"run files from 2 commits: {'0' * 40}, {'1' * 40}"
+        with pytest.raises(ValueError, match=msg):
+            figures.figures(tmp_path / other)
+
+
+def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a rewarded rollout covered a, of both, and c, bounded and not solved; d is rl-train and z
+    # not evaluated
+    r = rl()
+    r["covered"] = {k: {"step": 3, "B": 64} for k in ("a", "c", "d", "z")}
+    row = {"seed": 0, "B": BUDGET, "N": BUDGET}
+    assert figures.h1(r, base(BUDGET)) == {
+        **row,
+        "evaluated": 3,
+        "bounded": 2,
+        "solved": 2,
+        "both": 1,
+    }
+    got = figures.h1(r, base(BUDGET), True)
+    assert got == {**row, "evaluated": 1, "bounded": 0, "solved": 1, "both": 0}
+    none = figures.h1(r, None, True)
+    assert none == {**row, "N": None, "evaluated": 1, "bounded": None, "solved": 1, "both": None}
+    # the minimum on every theorem evaluated, before the drop
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 4)
+    with pytest.raises(ValueError, match="3 rl-test theorems evaluated, the contract asks 4"):
+        figures.h1(r, base(BUDGET), True)
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+    # every theorem covered: none left, none found
+    r["covered"] = {k: {"step": 0, "B": 16} for k in RL}
+    assert figures.h1(r, base(BUDGET), True) == {
+        **row,
+        "evaluated": 0,
+        "bounded": 0,
+        "solved": 0,
+        "both": 0,
+    }
+    # one seed with a cover, two without
+    write(tmp_path, "base", base(BUDGET))
+    r["covered"] = {"a": {"step": 3, "B": 64}}
+    write(tmp_path, "rl-0", r)
+    write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rl-2", rl(2))
+    f = figures.figures(tmp_path)
+    x = f["h1"][0]
+    assert (x["found"], x["fraction"]) == (3, 1.0)
+    assert x["uncovered"]["rows"] == [
+        {**row, "evaluated": 2, "bounded": 1, "solved": 1, "both": 0},
+        {**row, "seed": 1, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
+        {**row, "seed": 2, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
+    ]
+    assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (2, 2 / 3)
+    text = figures.md(f)
+    every, without = text.split("without the rl-test theorems a rewarded rollout covered\n")
+    assert "every rl-test theorem\n" in every
+    assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in every
+    assert "both bounded and solved: 3 of 3 (1.00)" in every
+    assert "| 0 | 10000 | 10000 | 2 | 1 | 1 | 0 |" in without
+    assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in without
+    assert "both bounded and solved: 2 of 3 (0.67); seeds run 3, the contract asks 3" in without
+    # a run file of the driver before covers were recorded
+    del r["covered"]
+    write(tmp_path / "old", "rl-0", r)
+    with pytest.raises(ValueError, match="rl-0: no covered theorems recorded"):
+        figures.figures(tmp_path / "old")
 
 
 def test_rl_test_min(monkeypatch: pytest.MonkeyPatch):
@@ -220,9 +368,6 @@ def test_order():
         "k3": ev(["ASSUME", "IMPI"], 1, 40),
         "k4": ev(["ASSUME", "ORE", "IMPI"], 1, 50),
         "k5": ev(["ASSUME", "IMPI"], 3, 90),
-        # not frontier
-        "k6": ev(["ANDI"], 0, 1, "train"),
-        "k7": ev(["ASSUME", "IMPI"], 3, 1, "train"),
     }
     got = figures.order(rl(first=first))
     assert got == {"seed": 0, "median": [[0, 20], [1, 40], [3, 50], [4, 90]], "discordant": 0}
@@ -230,6 +375,124 @@ def test_order():
     assert swap["median"][1] == [1, 60]
     assert swap["discordant"] == 1
     assert figures.order(rl())["median"] == []
+
+
+def test_order_mixed():
+    # flat and nested first successes on frontier and base prompts alike
+    first = {
+        "f1": ev(["ANDI"], 0, 16, "train"),
+        "f2": ev(["ASSUME", "IMPI"], 1, 48),
+        "n1": ev(["ASSUME", "IMPI"], 2, 64, "train"),
+        "n2": ev(["ASSUME", "IMPI"], 3, 320),
+    }
+    got = figures.order(rl(first=first))
+    assert got == {"seed": 0, "median": [[0, 16], [1, 48], [4, 192]], "discordant": 0}
+    # a nested base theorem first, a flat frontier one late: against the order
+    late = {**first, "n1": ev(["IMPI"], 2, 8, "train"), "f2": ev(["IMPI"], 1, 400)}
+    got = figures.order(rl(first=late))
+    assert got["median"] == [[0, 16], [1, 400], [4, 164]]
+    assert got["discordant"] == 1
+    # base prompts alone still give an order
+    base = {k: v for k, v in first.items() if v["bucket"] == "train"}
+    assert figures.order(rl(first=base))["median"] == [[0, 16], [4, 64]]
+
+
+def test_halt_recorded(tmp_path: Path):
+    # a halt by the guard, not an unfinished run, even with its evals cut short
+    proof = "GOAL I p q PREMS START 1 q PREM . QED"
+    for name, r in (("rl-0", rl()), ("base", base(BUDGET))):
+        r["halt"] = {"step": 0, "B": 0, "proof": proof}
+        r["evals"] = r["evals"][:1]
+        write(tmp_path / name, name, r)
+        msg = f"{name}: halted by the guard at step 0: {proof}"
+        with pytest.raises(ValueError, match=msg):
+            figures.figures(tmp_path / name)
+        del r["halt"]
+        write(tmp_path / f"{name}-ok", name, r)
+        if name == "rl-0":
+            with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
+                figures.figures(tmp_path / f"{name}-ok")
+        else:
+            assert figures.figures(tmp_path / f"{name}-ok")["h1"] == []
+
+
+def test_solved_boundary():
+    # at the contract's threshold, not below it
+    assert contract.SOLVED == 0.5
+    assert figures.solved({"n": P_SAMPLES, "c": 100})
+    assert not figures.solved({"n": P_SAMPLES, "c": 99})
+    at = make(0, [(BUDGET, {**RL, "c": ("rl-test", 200, 100)})])
+    assert figures.h1(at, None)["solved"] == 3
+    assert figures.h1(rl(), None)["solved"] == 2
+
+
+def test_refuses_dirty(tmp_path: Path):
+    write(tmp_path / "ok", "rl-0", rl())
+    assert len(figures.figures(tmp_path / "ok")["h1"]) == 1
+    dirty = rl()
+    dirty["clean"] = False
+    write(tmp_path / "dirty", "rl-0", dirty)
+    with pytest.raises(ValueError, match="rl-0: not run on a clean tree"):
+        figures.figures(tmp_path / "dirty")
+    # a baseline too
+    dirty = base(BUDGET)
+    del dirty["clean"]
+    write(tmp_path / "unknown", "base", dirty)
+    with pytest.raises(ValueError, match="base: not run on a clean tree"):
+        figures.figures(tmp_path / "unknown")
+    # rows the card does not list, then a digest it does not hold
+    more = rl()
+    more["data"]["n2"]["rows"] = 14
+    write(tmp_path / "rows", "rl-0", more)
+    with pytest.raises(
+        ValueError, match=r"rl-0: .*n2\.jsonl: 14 rows, sha256 \w+, not in the card"
+    ):
+        figures.figures(tmp_path / "rows")
+    stale = rl(0, "rule")
+    stale["data"]["mix"] = {"path": "data/n2.jsonl", "rows": 12, "sha256": sha("x")}
+    write(tmp_path / "stale", "rule-0", stale)
+    with pytest.raises(ValueError, match=rf"rule-0: .*n2\.jsonl: 12 rows, sha256 {sha('x')}, the"):
+        figures.figures(tmp_path / "stale")
+
+
+def test_baseline_digest_mismatch(tmp_path: Path):
+    # paired by content: a copy of the checkpoint elsewhere pairs, another one at its path not
+    moved = base(BUDGET)
+    moved["config"]["init"] = moved["init"]["path"] = "elsewhere/ckpt.pt"
+    write(tmp_path / "moved", "base", moved)
+    write(tmp_path / "moved", "rl-0", rl())
+    assert figures.figures(tmp_path / "moved")["h1"][0]["rows"][0]["N"] == BUDGET
+    other = base(BUDGET)
+    other["init"]["sha256"] = sha("retrained")
+    write(tmp_path / "other", "base", other)
+    write(tmp_path / "other", "rl-0", rl())
+    assert figures.figures(tmp_path / "other")["h1"][0]["rows"][0]["N"] is None
+    # the same checkpoint scored on another n2 file
+    bad = base(BUDGET)
+    bad["data"]["n2"] = {"path": "data/n2.jsonl", "rows": 13, "sha256": sha("n2 13")}
+    write(tmp_path / "bad", "base", bad)
+    write(tmp_path / "bad", "rl-0", rl())
+    msg = f"rl-0: n2 sha256 {sha('n2')}, its baseline's {sha('n2 13')}"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(tmp_path / "bad")
+
+
+def test_one_init_per_rung(tmp_path: Path):
+    # two seeds from one path, the checkpoint changed between them
+    write(tmp_path, "base", base(BUDGET))
+    write(tmp_path, "rl-0", rl())
+    two = rl(1)
+    two["init"]["sha256"] = sha("retrained")
+    write(tmp_path, "rl-1", two)
+    msg = f"rl-1: init sha256 {sha('retrained')}, another seed of its rung {sha(INIT)}"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(tmp_path)
+    # the same checkpoint: one rung of two seeds with one baseline
+    write(tmp_path / "same", "base", base(BUDGET))
+    write(tmp_path / "same", "rl-0", rl())
+    write(tmp_path / "same", "rl-1", rl(1))
+    (x,) = figures.figures(tmp_path / "same")["h1"]
+    assert (x["seeds"], [r["N"] for r in x["rows"]]) == (2, [BUDGET, BUDGET])
 
 
 def tree(root: Path) -> None:
@@ -305,12 +568,13 @@ def test_main(tmp_path: Path):
     # a second baseline of a rung, even at another seed
     write(tmp_path / "bases", "base-0", base(BUDGET))
     write(tmp_path / "bases", "base-1", base(BUDGET, 1))
-    with pytest.raises(ValueError, match=rf"base-1: a second baseline of bucket n2, init {INIT}"):
+    msg = rf"base-1: a second baseline of bucket n2, init sha256 {sha(INIT)}"
+    with pytest.raises(ValueError, match=msg):
         figures.figures(tmp_path / "bases")
-    # off the contract's temperature, an rl run or a baseline
+    # off the contract's temperature at its last eval, an rl run or a baseline
     for t in (0.1, 3.0):
         for name, r in (("rl-0", rl()), ("base", base(BUDGET))):
-            r["config"]["p_temperature"] = t
+            r["evals"][-1]["temperature"] = t
             write(tmp_path / f"t{t}-{name}", name, r)
             msg = rf"{name}: evaluated at temperature {t}, p is at 1"
             with pytest.raises(ValueError, match=msg):

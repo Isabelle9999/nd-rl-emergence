@@ -26,8 +26,9 @@ KEYS = {
     "n_layer",
     "n_head",
     "n_embd",
-    "max_iters",
-    "lr_decay_iters",
+    # max_iters and lr_decay_iters from the epochs
+    "patience",
+    "max_epochs",
     "warmup_iters",
     "learning_rate",
     "min_lr",

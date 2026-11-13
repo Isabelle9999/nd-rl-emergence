@@ -15,11 +15,11 @@ from torch import Tensor
 from torch.nn import functional
 
 from nd_sandbox.bounds import BLOCK_SIZE
-from nd_sandbox.data.splits import seq
+from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, PAD, decode, encode
 from nd_sandbox.eval.likelihood import logprob
 from nd_sandbox.eval.passk import sample
-from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.formulas import covers, key, show
 from nd_sandbox.logic.verifier import header
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.rl import rollout as rl
@@ -230,7 +230,7 @@ def test_heldout_keys(tmp_path: Path):
 
 def test_mixture_ratio():
     front, base = fake(10, "rl-train", bucket="n2"), fake(40, "")
-    m = rl.Mixture(front, base, 0.25, {"x"}, 0)
+    m = rl.Mixture(front, base, 0.25, {"x"}, [], 0)
     fk = {r["key"] for r in front}
     seen: set[str] = set()
     draws: list[list[str]] = []
@@ -242,17 +242,17 @@ def test_mixture_ratio():
         seen |= set(ks[:4])
         draws.append(ks)
     assert seen == fk
-    again = rl.Mixture(front, base, 0.25, set(), 0)
+    again = rl.Mixture(front, base, 0.25, set(), [], 0)
     assert [[r["key"] for r in again.draw(16)] for _ in range(1000)] == draws
-    other = rl.Mixture(front, base, 0.25, set(), 1)
+    other = rl.Mixture(front, base, 0.25, set(), [], 1)
     assert [[r["key"] for r in other.draw(16)] for _ in range(1000)] != draws
     # one pool, the other may be empty
-    assert all(r in base for r in rl.Mixture([], base, 0, set(), 0).draw(16))
-    assert all(r in front for r in rl.Mixture(front, [], 1, set(), 0).draw(10))
+    assert all(r in base for r in rl.Mixture([], base, 0, set(), [], 0).draw(16))
+    assert all(r in front for r in rl.Mixture(front, [], 1, set(), [], 0).draw(10))
     with pytest.raises(ValueError, match="11 rows from a pool of 10"):
-        rl.Mixture(front, base, 1, set(), 0).draw(11)
+        rl.Mixture(front, base, 1, set(), [], 0).draw(11)
     with pytest.raises(ValueError, match=re.escape("rho 1.5")):
-        rl.Mixture(front, base, 1.5, set(), 0)
+        rl.Mixture(front, base, 1.5, set(), [], 0)
 
 
 def test_mixture_trips_on_rl_test():
@@ -264,12 +264,12 @@ def test_mixture_trips_on_rl_test():
 
     for r in (base[2], front[1]):
         with trip(r["key"]):
-            rl.Mixture(front, base, 0.5, {r["key"]}, 0)
+            rl.Mixture(front, base, 0.5, {r["key"]}, [], 0)
     t = fake(1, "rl-test")[0]
     msg = f"a frontier row not in rl-train: {t['key']}"
     with pytest.raises(RuntimeError, match=re.escape(msg)):
-        rl.Mixture([*front, t], base, 0.5, set(), 0)
-    m = rl.Mixture(front, base, 0, {t["key"]}, 0)
+        rl.Mixture([*front, t], base, 0.5, set(), [], 0)
+    m = rl.Mixture(front, base, 0, {t["key"]}, [], 0)
     m.base.append(t)
     # all five base rows drawn
     with trip(t["key"]):
@@ -279,8 +279,31 @@ def test_mixture_trips_on_rl_test():
     k = key(*seq(r))
     hide = {**r, "key": base[0]["key"], "split": ""}
     with trip(k):
-        rl.Mixture(front, [*base, hide], 0.5, {k}, 0)
-    m = rl.Mixture(front, base, 0, {k}, 0)
+        rl.Mixture(front, [*base, hide], 0.5, {k}, [], 0)
+    m = rl.Mixture(front, base, 0, {k}, [], 0)
     m.base.append(hide)
     with trip(k):
+        m.draw(5)
+
+
+def test_guard_covers():
+    # the review's pair: the prompt's sequent covers the rl-test theorem under another key
+    c = {"goal": "I A r q I p r", "prems": [], "split": "rl-train"}
+    t = {"goal": "I A p s I I s p p", "prems": ["O q I I s p p"]}
+    k = key(*seq(c))
+    assert k != key(*seq(t))
+    assert covers(*seq(c), *seq(t))
+    cover = {"key": k, **c}
+    front, base = fake(4, "rl-train"), fake(4, "")
+    idx = [Index([]), Index([seq(t)])]
+    msg = re.escape(f"an rl-test theorem in an rl prompt: {k}")
+    # its key alone passes
+    rl.Mixture([*front, cover], [*base, cover], 0.5, {key(*seq(t))}, [], 0)
+    for f, b in (([*front, cover], base), (front, [*base, cover])):
+        with pytest.raises(RuntimeError, match=msg):
+            rl.Mixture(f, b, 0.5, set(), idx, 0)
+    # appended after the start, all five base rows drawn
+    m = rl.Mixture(front, base, 0, set(), idx, 0)
+    m.base.append(cover)
+    with pytest.raises(RuntimeError, match=msg):
         m.draw(5)

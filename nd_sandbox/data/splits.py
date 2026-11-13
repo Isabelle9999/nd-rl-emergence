@@ -361,16 +361,30 @@ def build(
     sums: dict[str, dict[str, str]] = {}
     vdrops: Counter[str] = Counter({"covers a held-out theorem": 0})
 
-    def vals() -> Iterator[Row]:
+    def vals() -> Iterator[Proof]:
         for k in count():
             for x in generate(TRAIN, SHARD, (seed + 4) * 1_000_003 + k):
                 if hashed(x.key) == 0:
                     if main.covered(x):
                         vdrops["covers a held-out theorem"] += 1
                     else:
-                        yield row(x, text=x.text)
+                        yield x
 
-    sums["val"] = write(out / "val.jsonl", (r for _, r in zip(range(val), vals(), strict=False)))
+    vs = [x for _, x in zip(range(val), vals(), strict=False)]
+    sums["val"] = write(out / "val.jsonl", (row(x, text=x.text) for x in vs))
+    # the rule split's validation: the same rows without NEGE
+    rvdrops: Counter[str] = Counter({"uses NEGE": 0, "covers a held-out theorem": 0})
+
+    def rvals() -> Iterator[Row]:
+        for x in vs:
+            if "NEGE" in x.text:
+                rvdrops["uses NEGE"] += 1
+            elif rule.covered(x):
+                rvdrops["covers a held-out theorem"] += 1
+            else:
+                yield row(x, text=x.text)
+
+    sums["rule-val"] = write(out / "rule-val.jsonl", rvals())
     drops: Counter[str] = Counter()
     rdrops: Counter[str] = Counter()
     keys = {c["key"] for cs in ctl.values() for c in cs}
@@ -416,6 +430,7 @@ def build(
         "### drops",
         "",
         *table("validation", "proofs", dict(vdrops)),
+        *table("rule validation", "proofs", dict(rvdrops)),
         *table("training", "proofs", dict(drops)),
         *table("rule training", "proofs", dict(rdrops)),
     ]

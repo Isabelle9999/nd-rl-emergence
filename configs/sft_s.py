@@ -14,14 +14,15 @@ n_head = 4
 n_embd = 128
 # adamw
 learning_rate = 1e-3
-max_iters = 31_250
 weight_decay = 1e-1
 beta1 = 0.9
 beta2 = 0.99
 grad_clip = 1.0
 # schedule
 warmup_iters = 500
-lr_decay_iters = 31_250
 min_lr = 1e-4
+# stopping
+patience = 5
+max_epochs = 10
 # system
 dtype = "bfloat16"

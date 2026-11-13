@@ -104,11 +104,17 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert all("NEGE" not in x["text"] for x in rows["rule-train"])
     seqs = [seq(r) for rs in held.values() for r in rs]
     ctl = {c["key"] for k, v in rows.items() if k.endswith("-control") for c in v}
+    rseqs = [seq(r) for r in rows.get("rule", [])]
+    rval = []
     for r in rows["val"]:
         assert hashed(r["key"]) == 0
         n = r["text"].split().count(".")
         segs = [d for a in range(1, n + 1) for d in derived(r["text"], a)]
         assert not any(covers(a, b, *h) for a, b in segs for h in seqs)
+        if "NEGE" not in r["text"] and not any(covers(a, b, *h) for a, b in segs for h in rseqs):
+            rval.append(r)
+    assert rows["rule-val"] == rval
+    assert 0 < len(rval) < len(rows["val"])
     for r in rows["train"]:
         g, ps = seq(r)
         assert r["key"] == key(g, ps)
@@ -298,3 +304,36 @@ def test_validation_drops_covers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             break
     assert want > 0
     assert f"| validation | covers a held-out theorem |\n|---|---|\n| proofs | {want} |" in card
+
+
+def test_rule_validation_drops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def odd(key: str) -> bool:
+        return hashlib.sha256(key.encode()).digest()[0] % 2 == 1
+
+    made: list[Index] = []
+    make = Index.__init__
+
+    def track(self: Index, seqs: list[splits.Seq]) -> None:
+        make(self, seqs)
+        made.append(self)
+
+    # only the rule split's index, the second built, covers
+    monkeypatch.setattr(splits, "SHARD", 300)
+    monkeypatch.setattr(Index, "__init__", track)
+    monkeypatch.setattr(Index, "covered", lambda self, x: self is made[1] and odd(x.key))
+    card = splits.build(
+        tmp_path, samples=600, sizes=(50,), rule_size=10, val=30, ctrl=300, procs=1, rl_min=0
+    )
+    rows = {
+        f: [json.loads(x) for x in (tmp_path / f).read_text(encoding="utf-8").splitlines()]
+        for f in ("val.jsonl", "rule-val.jsonl")
+    }
+    val = rows["val.jsonl"]
+    nege = [r for r in val if "NEGE" in r["text"]]
+    cov = [r for r in val if "NEGE" not in r["text"] and odd(r["key"])]
+    assert len(val) == 30
+    assert nege
+    assert cov
+    assert rows["rule-val.jsonl"] == [r for r in val if r not in nege and r not in cov]
+    head = "| rule validation | uses NEGE | covers a held-out theorem |\n|---|---|---|\n"
+    assert f"{head}| proofs | {len(nege)} | {len(cov)} |" in card

@@ -1047,6 +1047,9 @@ def test_configs():
     s = sft.configure([str(CONFIGS / "sft_m.py"), str(CONFIGS / "sft_rule.py")])
     assert (s["train_file"], s["train_size"]) == ("rule-train.jsonl", 2_000_000)
     assert ("rule-train.jsonl", 2_000_000) in sft.card(sft.CARD)
+    # stopped and chosen on validation without NEGE
+    assert (m["val_file"], s["val_file"]) == ("val.jsonl", "rule-val.jsonl")
+    assert ("rule-val.jsonl", 8338) in sft.card(sft.CARD)
     assert s["out_dir"].startswith("runs/")
     assert s["out_dir"] != m["out_dir"]
     rule = base["rl_rule.py"]

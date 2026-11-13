@@ -113,6 +113,10 @@ Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
 3. Validation. A key whose hash falls in one of a hundred classes belongs
    to validation; training never holds it. Validation drops a proof that
    covers a held-out theorem of the main experiment, and counts it.
+   `rule-val.jsonl`, the rule split's validation, holds the rows of
+   `val.jsonl` without `NEGE` that cover no theorem of `rule`, so the
+   rule-split model is stopped and its checkpoint chosen on proofs without
+   `NEGE`; the card counts both drops.
 4. Training. `train.jsonl` is one stream from `TRAIN`, and the scaling sizes
    are its prefixes; `rule-train.jsonl` is one stream from `RULE`, without
    `NEGE`. A stream drops a proof that covers a held-out theorem of its
@@ -290,6 +294,10 @@ processes, so a rebuild on any machine prints them unchanged.
 |---|---|
 | proofs | 0 |
 
+| rule validation | uses NEGE | covers a held-out theorem |
+|---|---|---|
+| proofs | 1662 | 0 |
+
 | training | validation key | control key | covers a held-out theorem |
 |---|---|---|---|
 | proofs | 106833 | 144382 | 221 |
@@ -303,6 +311,7 @@ processes, so a rebuild on any machine prints them unchanged.
 | file | lines | SHA-256 |
 |---|---|---|
 | val.jsonl | 10000 | `6ac9765289b4730a46e06e94ec7dc0f73d770c095e9201ec823a7b4bdb563ca0` |
+| rule-val.jsonl | 8338 | `a457a44e15f4c69bcbd9a875de63c2a3a902eb1d58540c71d20c74578c645a22` |
 | train.jsonl | 100000 | `a5fbf165887355cbe92ec829838cf8a4bcc5144ee3c888232cb8fcf2a6a1dbc6` |
 | train.jsonl | 500000 | `e0576f1c47b2cdaead803ca73b951f5b874ff0a665063752babce40403dafbc9` |
 | train.jsonl | 2000000 | `3e441862ab6a8d3a95f95ce6981d6aea1f21e476e87b62ad8865d2c671ffdf31` |

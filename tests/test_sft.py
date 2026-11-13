@@ -360,7 +360,7 @@ def test_card(tmp_path: Path):
     assert Path("docs/data.md") == CARD
     cards = card(CARD)
     assert {("train.jsonl", n) for n in SIZES} | {("val.jsonl", VAL)} <= set(cards)
-    assert len(cards) == 16
+    assert len(cards) == 17
     assert all(len(d) == 64 for d in cards.values())
     setup(tmp_path)
     tr = sha((tmp_path / "train.jsonl").read_bytes())
@@ -425,6 +425,29 @@ def test_train_file(tmp_path: Path):
     listed(md, ("other.jsonl", 10, "0" * 64), ("val.jsonl", 8, va))
     out = tmp_path / "stale"
     with pytest.raises(ValueError, match=r"other\.jsonl: 10 rows, sha256 [0-9a-f]{64}, the card"):
+        train(cfg(tmp_path, *over, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+
+
+def test_val_file(tmp_path: Path):
+    # eight rows in val.jsonl, five in the other, only the other carded
+    setup(tmp_path)
+    raw = write(tmp_path / "other.jsonl", [proof(p) for p in POS[8:13]])
+    tr = sha((tmp_path / "train.jsonl").read_bytes())
+    md = tmp_path / "data.md"
+    listed(md, ("train.jsonl", 8, tr), ("other.jsonl", 5, sha(raw)))
+    over = ("--max_iters=0", "--lr_decay_iters=1", "--train_size=8", "--val_file=other.jsonl")
+    run = train(cfg(tmp_path, *over))
+    assert run["config"]["val_file"] == "other.jsonl"
+    assert run["data"]["val"] == {
+        "path": str(tmp_path / "other.jsonl"),
+        "rows": 5,
+        "sha256": sha(raw),
+    }
+    # listed with this row count, another digest
+    listed(md, ("train.jsonl", 8, tr), ("other.jsonl", 5, "0" * 64))
+    out = tmp_path / "stale"
+    with pytest.raises(ValueError, match=r"other\.jsonl: 5 rows, sha256 [0-9a-f]{64}, the card"):
         train(cfg(tmp_path, *over, f"--out_dir={out}"))
     assert not (out / "run.json").exists()
 

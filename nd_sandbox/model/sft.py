@@ -36,6 +36,7 @@ seed = 0
 data_dir = "data"
 train_file = "train.jsonl"
 train_size = 2_000_000
+val_file = "val.jsonl"
 batch_size = 64
 gradient_accumulation_steps = 1
 # model
@@ -248,12 +249,13 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
     data = Path(c["data_dir"])
     tf = data / c["train_file"]
+    vf = data / c["val_file"]
     tr, tr_sum = load(tf, c["train_size"])
-    va, va_sum = load(data / "val.jsonl")
+    va, va_sum = load(vf)
     # against the dataset card
     cards = card(CARD)
     carded(tf, c["train_size"], tr_sum, cards)
-    carded(data / "val.jsonl", len(va[1]) - 1, va_sum, cards)
+    carded(vf, len(va[1]) - 1, va_sum, cards)
     env = system(c["device"])
     torch.manual_seed(c["seed"])
     model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
@@ -273,7 +275,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 "sha256": tr_sum,
             },
             "val": {
-                "path": str(data / "val.jsonl"),
+                "path": str(vf),
                 "rows": len(va[1]) - 1,
                 "sha256": va_sum,
             },

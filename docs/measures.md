@@ -173,11 +173,21 @@ sampled from the supervised model per theorem.
 
 - Reach: N ≥ `SAMPLES_PER_CALL` × B samples with no accepted proof bound P
   below `RULE_OF_THREE` / N at confidence `CONFIDENCE`.
-- Solved: P after RL is at least `SOLVED`.
+- Solved: P after RL is at least `SOLVED`. P is estimated as the accepted
+  fraction c / `P_SAMPLES` of `P_SAMPLES` proofs sampled per theorem at
+  temperature `P_TEMPERATURE`, the model's own sampling distribution, as
+  RL samples it; a proof counts only when `check` accepts it and its header
+  is the theorem's sequent. Its standard error is at most
+  0.5 / √`P_SAMPLES`, reached at P = 0.5.
 - Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
   `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction
-  of seeds.
+  of seeds. `nd_sandbox/eval/table.py` builds them from run files: per
+  size, training rows, scored file and bucket, every seed's values and the
+  seeds whose bucket is bounded. It refuses run files from a dirty tree or
+  from more than one commit, a seed trained or scored twice, a seed trained
+  with another config or other data than its condition's, a checkpoint
+  changed since scoring, and a file scored two ways.
 - RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not rungs and have no minimum.
@@ -187,3 +197,12 @@ sampled from the supervised model per theorem.
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,
 and another the splits' bucket minimum and tolerance to the contract.
+
+## Seeds
+
+Training (`nd_sandbox/model/sft.py`) and scoring (`nd_sandbox/eval/passk.py`
+and `likelihood.py`) repeat exactly from their seeds on the CPU. On a GPU
+they turn on torch's deterministic algorithms, warning where an operation
+has none, with `CUBLAS_WORKSPACE_CONFIG=:4096:8`, and repeat within the
+tolerance their results report. Every `run.json` records the CUDA and
+cuDNN versions, the GPU and whether deterministic algorithms were on.

@@ -296,6 +296,29 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         figures.figures(tmp_path / "old")
 
 
+def test_below_minimum_note(tmp_path: Path):
+    # a seed whose drop leaves two of three: the uncovered summary says so, every one's not
+    write(tmp_path, "base", base(BUDGET))
+    r = rl()
+    r["covered"] = {"a": {"step": 3, "B": 64}}
+    write(tmp_path, "rl-0", r)
+    write(tmp_path, "rl-1", rl(1))
+    write(tmp_path, "rl-2", rl(2))
+    f = figures.figures(tmp_path)
+    head = "without the rl-test theorems a rewarded rollout covered\n"
+    every, without = figures.md(f).split(head)
+    note = "; theorems evaluated below the contract's minimum of 3"
+    assert "the contract asks 3\n" in every
+    assert note not in every
+    got = "both bounded and solved: 2 of 3 (0.67); seeds run 3, the contract asks 3"
+    assert f"{got}{note}\n" in without
+    # at the minimum: no note
+    write(tmp_path / "none", "base", base(BUDGET))
+    for s in range(3):
+        write(tmp_path / "none", f"rl-{s}", rl(s))
+    assert note not in figures.md(figures.figures(tmp_path / "none"))
+
+
 def test_rl_test_min(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(figures, "RL_TEST_MIN", contract.RL_TEST_MIN)
     with pytest.raises(ValueError, match="3 rl-test theorems evaluated, the contract asks 200"):

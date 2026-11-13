@@ -348,7 +348,8 @@ def draw(f: Run) -> tuple[str, str]:
         lad.append((x["rung"], slot[x["rung"]], [(lg(b), y) for b, y in x["points"]], "line"))
         if x["baseline"] is not None:
             b, y = x["baseline"]
-            lad.append((f"{x['rung']} baseline", slot[x["rung"]], [(lg(b), y)], "ring"))
+            # reached, not solved
+            lad.append((f"{x['rung']} baseline reached", slot[x["rung"]], [(lg(b), y)], "ring"))
     m = len(f["order"])
     odr: list[Series] = []
     for j, x in enumerate(f["order"]):
@@ -380,10 +381,14 @@ def md(f: Run) -> str:
                 out.append("| " + " | ".join(cells) + " |")
             n = t["found"]
             got = "not measured" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
+            note = ""
+            # the drop can leave fewer
+            if any(r["evaluated"] < RL_TEST_MIN for r in t["rows"]):
+                note = f"; theorems evaluated below the contract's minimum of {RL_TEST_MIN}"
             out += [
                 "",
                 f"seeds with a theorem both bounded and solved: {got}; seeds run {x['seeds']},"
-                f" the contract asks {x['required']}",
+                f" the contract asks {x['required']}{note}",
                 "",
             ]
     return "\n".join(out)

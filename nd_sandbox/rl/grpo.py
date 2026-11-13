@@ -37,6 +37,11 @@ RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
 # the guard's message, before the proof
 UNSOUND = "accepted and invalid: "
 
+
+class UnsoundError(RuntimeError):
+    pass
+
+
 # lowercase globals are the config
 out_dir = "runs/rl"
 seed = 0
@@ -95,14 +100,17 @@ def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
         if h is not None and not (
             valid(h[0].goal, h[0].prems) and all(valid(f, ps) for f, ps in derived(text))
         ):
-            raise RuntimeError(UNSOUND + text)
+            raise UnsoundError(UNSOUND + text)
         ok = h is not None and (h[0].goal, h[0].prems) == seq(rows[int(b.row[i])])
         out.append(1.0 if ok else 0.0)
     return torch.tensor(out, device=b.ids.device)
 
 
 def advantages(rew: Tensor, group: int, std: bool = False) -> Tensor:
-    # one per rollout, minus its group's mean; with std, over the group's deviation too
+    # one per rollout, minus its group's mean; with std, over the group's deviation too, of two
+    # or more
+    if std and group < 2:
+        raise ValueError(f"std over a group of {group}")
     r = rew.view(-1, group)
     adv = r - r.mean(1, keepdim=True)
     if std:
@@ -316,6 +324,9 @@ def pool(path: Path, n: int) -> tuple[list[Row], int, str]:
 
 
 def train(c: dict[str, Any]) -> dict[str, Any]:
+    # as advantages refuses, before any run file
+    if c["std"] and c["group"] < 2:
+        raise ValueError(f"std over a group of {c['group']}")
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory
@@ -422,7 +433,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         # a halt by the guard on record, with its proof, before it stops the run
         try:
             return reward(b, rows)
-        except RuntimeError as e:
+        except UnsoundError as e:
             run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
             save(out / "run.json", run)
             raise

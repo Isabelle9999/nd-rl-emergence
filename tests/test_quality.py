@@ -4,13 +4,14 @@ augmentation fixture"""
 
 import json
 import random
+import re
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_augment import IMPI, home, proof, read, row, sha
+from test_augment import IMPI, UNSOUND, home, proof, read, row, sha
 
 from nd_sandbox.data import augment
 from nd_sandbox.data.augment import FILES, Tree, draw, tree
@@ -18,6 +19,7 @@ from nd_sandbox.data.splits import seq
 from nd_sandbox.eval import quality
 from nd_sandbox.eval.quality import arm, measure, nearest, ted, training
 from nd_sandbox.logic.search import Labels, search
+from nd_sandbox.logic.verifier import Result
 from nd_sandbox.model import sft
 
 # docs/format.md conditional elimination, with an unused reiteration, with a cited one
@@ -117,6 +119,12 @@ def test_rows(monkeypatch: pytest.MonkeyPatch):
     assert got == {**want, "lstar": None, "gap": None}
     x = arm([full(EXTRA)], {draw(tree(PLAIN)[0]): tree(PLAIN)[0]}, {})
     assert (x["unknown"], x["mean gap"], x["gaps"]) == (1, None, {})
+    # rejected, and accepted with an invalid sequent: the halt
+    with pytest.raises(ValueError, match=r"rejected \(.*\): " + re.escape(UNSOUND)):
+        measure(full(UNSOUND), {})
+    monkeypatch.setattr(augment, "check", lambda t: Result(True, 0, ""))
+    with pytest.raises(RuntimeError, match=re.escape("accepted and invalid: " + UNSOUND)):
+        measure(full(UNSOUND), {})
 
 
 def test_arm_stats(tmp_path: Path):

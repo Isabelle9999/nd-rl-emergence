@@ -2,8 +2,9 @@
 models of one config but their augmentation, each carded when trained, one size of augmentation
 for every arm and one digest per arm, each rl run read with the supervised run file beside its
 checkpoint; per seed the rl-test fraction solved at the last eval and reached at step 0, and the
-first eval whose rl-train solved count reaches the last one's; per arm the mean and a 95% t
-interval across seeds, the count of seeds against the contract's
+first eval whose rl-train solved count reaches the last one's, the rl seed its supervised seed;
+per arm the mean and a 95% t interval across seeds, none unless the seeds are exactly the
+contract's 0 to SEEDS - 1
 
 python -m nd_sandbox.eval.h2 <runs dir> --out=<dir>"""
 
@@ -89,6 +90,8 @@ def h2(root: Path) -> Run:
             continue
         if f not in ARMS:
             raise ValueError(f"{name}: augmentation {f}, not one of {', '.join(ARMS)}")
+        if r["seed"] != s["seed"]:
+            raise ValueError(f"{name}: seed {r['seed']}, its supervised run's {s['seed']}")
         a, x = ARMS[f], s["data"]["aug"]
         # against the card when trained
         if x["carded"] is not True:
@@ -121,6 +124,8 @@ def h2(root: Path) -> Run:
             if not g:
                 continue
             cs = [x["converge"] for x in g]
+            # none unless the seeds are the contract's
+            ok = sorted(x["seed"] for x in g) == list(range(SEEDS))
             out.append(
                 {
                     "bucket": b,
@@ -129,10 +134,12 @@ def h2(root: Path) -> Run:
                     "required": SEEDS,
                     "rows": g[0]["rows"],
                     "sha256": g[0]["sha256"],
-                    "reach": interval([x["reach"] for x in g]),
-                    "start": interval([x["start"] for x in g]),
+                    "reach": interval([x["reach"] for x in g]) if ok else None,
+                    "start": interval([x["start"] for x in g]) if ok else None,
                     # unmeasured unless every seed converged
-                    "converge": None if None in cs else interval([x["B"] for x in cs if x]),
+                    "converge": interval([x["B"] for x in cs if x])
+                    if ok and None not in cs
+                    else None,
                     "runs": g,
                 }
             )

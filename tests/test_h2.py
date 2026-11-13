@@ -242,7 +242,11 @@ def test_main(tmp_path: Path):
     f = h2.h2(root)
     rl, oracle, gen = f["h2"]
     assert (gen["seeds"], gen["required"]) == (2, SEEDS)
+    # a seed short: no means, the per-seed rows kept
+    assert (gen["reach"], gen["start"], gen["converge"]) == (None, None, None)
+    assert [r["seed"] for r in gen["runs"]] == [0, 1]
     assert oracle["converge"] is None
+    assert oracle["reach"] is not None
     assert rl["converge"] is not None
     text = h2.md(f)
     assert "| gen | 2 of 3 |" in text
@@ -252,6 +256,37 @@ def test_main(tmp_path: Path):
     write(root, "h2-rl-0-n3b", make(0, root / "h2-rl-0" / "ckpt.pt"))
     with pytest.raises(ValueError, match="h2-rl-0-n3b: a second run of bucket n3, arm rl, seed 0"):
         h2.h2(root)
+
+
+def test_seeds(tmp_path: Path):
+    # three seeds, not the contract's
+    root = tmp_path / "other"
+    for s in (5, 6, 7):
+        write(root, f"h2-rl-{s}-n3", make(s, sup(root, "rl", s)))
+    (x,) = h2.h2(root)["h2"]
+    assert (x["seeds"], x["reach"], x["start"], x["converge"]) == (3, None, None, None)
+    assert [r["seed"] for r in x["runs"]] == [5, 6, 7]
+    text = h2.md(h2.h2(root))
+    assert f"| rl | 3 of 3 | {AUG} | not measured | not measured | not measured |" in text
+    assert "| rl | 5 | 0.667 | 0.333 | 2 | 200 |" in text
+    # an rl seed from another seed's supervised run
+    root = tmp_path / "cross"
+    tree(root, ("rl",), 1)
+    write(root, "h2-rl-0-n3b", make(1, root / "h2-rl-0" / "ckpt.pt"))
+    with pytest.raises(ValueError, match="h2-rl-0-n3b: seed 1, its supervised run's 0"):
+        h2.h2(root)
+
+
+def test_unfinished(tmp_path: Path):
+    tree(tmp_path, ("rl",), 1)
+    p = tmp_path / "h2-rl-0" / "run.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    for bad in ({"stopped": None}, {"clean": False}):
+        p.write_text(json.dumps({**s, **bad}), "utf-8")
+        with pytest.raises(ValueError, match="h2-rl-0-n3: its supervised run is unfinished or not"):
+            h2.h2(tmp_path)
+    p.write_text(json.dumps(s), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
 
 
 def test_configs():

@@ -160,6 +160,43 @@ to `quality.md`, with a histogram of the gap and of the distance; and every
 number, with the rows and SHA-256 of each input, to `quality.json`. The
 same inputs give the same bytes.
 
+## Data equivalence
+
+`python -m nd_sandbox.eval.h2 <runs dir> --out <dir>` builds the H2 table
+(`nd_sandbox/eval/h2.py`) from the run files of fresh supervised models
+trained with one augmentation of `data.md` each, and of the RL runs on the
+next rung that start from them. An RL run is read with the supervised run
+file beside its checkpoint. Per RL run:
+
+- **Reach**: the fraction of the RL-test theorems solved at the last eval,
+  solved as the contract defines it; at least `RL_TEST_MIN` of them.
+- **Start**: the fraction of the same RL-test theorems with at least one
+  accepted proof among the `P_SAMPLES` sampled at step 0, before any
+  update. A theorem counts here at c > 0, not only when solved.
+- **Converge B**: the B of the first eval whose count of solved RL-train
+  theorems reaches the count at the last eval, and that eval's step; none
+  when the last eval solves no RL-train theorem.
+
+Per rung and arm the table gives the mean of each measure over seeds with a
+95% interval, the mean plus or minus the 0.975 quantile of t with one
+degree of freedom fewer than the seeds, times the sample standard deviation
+over the root of the number of seeds; one seed gives a mean and no
+interval. Converge B is not measured unless every seed converged. An arm
+whose seeds are not exactly 0 to `SEEDS` − 1, fewer, more or others,
+reports reach, start and converge B as not measured, as the H1 table does,
+and still lists each seed's values. Every RL run's seed is its supervised
+run's seed.
+
+The command refuses a supervised run that is unfinished or from a dirty
+tree, a checkpoint changed since the RL run read it, an augmentation not
+carded when its model was trained or of no arm, augmentations of unequal
+size, an arm on two digests or two arms on one, a run of a rung with
+another config than the rung's but for its seed, output, start and
+augmentation, and a second run of one rung, arm and seed. Supervised
+training (`nd_sandbox/model/sft.py`) refuses an augmentation the card lists
+under its name at another row count or with another digest, before it
+trains.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

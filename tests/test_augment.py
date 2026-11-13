@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ from nd_sandbox.data import augment
 from nd_sandbox.data.augment import FILES, POOL, collect, dedupe, skeleton, tree
 from nd_sandbox.data.splits import Index, hashed, seq
 from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.generator import Params, Proof
 from nd_sandbox.logic.search import search
 from nd_sandbox.logic.verifier import Result, check, derived, header
 from nd_sandbox.model import sft
@@ -263,6 +264,10 @@ def test_collect_refuses(tmp_path: Path):
     def digest(r: dict[str, Any]) -> None:
         r["data"]["n2"]["sha256"] = "0" * 64
 
+    def main(r: dict[str, Any]) -> None:
+        # a main-experiment file other than the bucket
+        r["data"]["n3"]["sha256"] = "0" * 64
+
     def zeros(rs: list[Path]) -> None:
         for p in rs:
             edit(p, zero)
@@ -279,6 +284,7 @@ def test_collect_refuses(tmp_path: Path):
         (ValueError, "config rho 0.25", lambda rs: edit(rs[1], rho)),
         (ValueError, "seed 0 repeated", lambda rs: edit(rs[1], seed)),
         (ValueError, "n2.jsonl has sha256", lambda rs: edit(rs[1], digest)),
+        (ValueError, "n3.jsonl has sha256", lambda rs: edit(rs[1], main)),
         (ValueError, "halted by the guard", lambda rs: edit(rs[0], halt)),
         (RuntimeError, "not an rl-train theorem", lambda rs: add(rs[0], k("reit-nested"), REIT, 1)),
         (
@@ -401,7 +407,17 @@ def test_gen_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert augment.gen(40, 1, avoid, skip, Counter()) != got
 
 
-def test_leak_drop(tmp_path: Path):
+def test_cut():
+    # three texts in sha-256 order, the first two of one theorem
+    ts = sorted(map(str, range(3)), key=lambda t: hashlib.sha256(t.encode()).hexdigest())
+    rows = [{"key": "a", "text": ts[0]}, {"key": "a", "text": ts[1]}, {"key": "b", "text": ts[2]}]
+    # every theorem once before any twice
+    assert augment.cut(rows, 2) == [rows[0], rows[2]]
+    assert augment.cut(rows[::-1], 3) == [rows[0], rows[2], rows[1]]
+    assert augment.cut(rows, 1) == rows[:1]
+
+
+def test_leak_drop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data, runs = home(tmp_path)
     s = collect(runs, data)[0]
     avoid = held(data, {r["key"] for r in s})
@@ -420,6 +436,25 @@ def test_leak_drop(tmp_path: Path):
     assert augment.clean(rows, avoid, drops) == rows[1:]
     assert drops == {"covers a held-out theorem": 1}
     assert augment.clean(rows[1:], avoid, Counter()) == rows[1:]
+    # through build: an rl proof of negi-in-impi with the four lines of nege-in-impi first, an
+    # rl-train theorem outside s; it sorts before the plain proof, so deduplication keeps it
+    monkeypatch.setattr(augment, "SHARD", 300)
+    n2 = {x["key"]: x for x in read(data / "n2.jsonl")}
+    assert n2[k("nege-in-impi")]["split"] == "rl-train"
+    assert k("nege-in-impi") not in {x["key"] for x in s}
+    leak = (
+        "GOAL I p N N p PREMS START 1 N N p ASSUME . 2 N p ASSUME . 3 p NEGE 2 2 1 . "
+        "4 I N N p p IMPI 1 . 5 p ASSUME . 6 N p ASSUME . 7 N N p NEGI 6 5 6 . "
+        "8 I p N N p IMPI 5 . QED"
+    )
+    assert check(leak).ok
+    add(runs[0], k("negi-in-impi"), leak, 1)
+    card = augment.build(runs, data)
+    pool = [x["text"] for x in read(data / POOL)]
+    assert leak in pool
+    assert plain not in pool
+    assert re.search(r"^\| rl \| 5 \| 0 \| 0 \| 0 \| 1 \|", card, re.M)
+    assert k("negi-in-impi") not in {x["key"] for x in read(data / FILES["rl"])}
 
 
 def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -483,6 +518,31 @@ def test_build_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(augment, "oracle", lambda s: [])
     with pytest.raises(ValueError, match=r"no rows to cut to: rl \d+, oracle 0"):
         augment.build(runs[:1], data)
+
+
+def test_build_checks_gen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a generator proof checked and its sequent's truth table read before any file is written
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    bad = "GOAL A p q PREMS p ; START 1 p PREM . 2 A p q REIT 1 . QED"
+    g, ps = ("A", "p", "q"), (("p",),)
+    x = Proof(bad, g, ps, 2, 2, key(g, ps))
+    assert hashed(x.key) != 0
+    real, cover = augment.generate, Index.covered
+
+    def first(p: Params, n: int, seed: int) -> Iterator[Proof]:
+        yield x
+        yield from real(p, n, seed)
+
+    monkeypatch.setattr(augment, "generate", first)
+    # the leak index reads accepted proofs only; this one passes it
+    monkeypatch.setattr(Index, "covered", lambda i, y: y != x and cover(i, y))
+    with pytest.raises(ValueError, match=r"rejected \(.*\): " + re.escape(bad)):
+        augment.build(runs, data)
+    monkeypatch.setattr(augment, "check", lambda t: Result(True, 0, ""))
+    with pytest.raises(RuntimeError, match=re.escape("accepted and invalid: " + bad)):
+        augment.build(runs, data)
+    assert not any((data / f).exists() for f in [POOL, *FILES.values()])
 
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):

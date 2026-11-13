@@ -685,6 +685,12 @@ def test_aug_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValueError, match=r"aug\.jsonl: 3 rows, sha256 [0-9a-f]{64}, the card"):
         train(cfg(tmp_path, *one, f"--out_dir={out}"))
     assert not (out / "run.json").exists()
+    # listed at another row count, from an earlier build
+    md.write_text(card_text + f"| aug.jsonl | 4 | `{sha(raw)}` |\n", encoding="utf-8")
+    out = tmp_path / "count"
+    with pytest.raises(RuntimeError, match=r"aug\.jsonl: 3 rows, sha256 [0-9a-f]{64}, not in the"):
+        train(cfg(tmp_path, *one, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
     # none: the run file's data as before
     none = ("--train_size=5", "--max_iters=0", "--lr_decay_iters=1")
     run = train(cfg(tmp_path, *none, f"--out_dir={tmp_path / 'none'}"))

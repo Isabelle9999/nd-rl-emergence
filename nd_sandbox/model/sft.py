@@ -263,8 +263,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         af = data / c["aug_file"]
         (at, ao), a_sum = load(af)
         n = len(ao) - 1
-        # uncarded on fixtures, recorded; listed with another digest refused
-        ok = (af.name, n) in cards
+        # uncarded on fixtures, recorded; listed at another count or digest refused
+        ok = any(f == af.name for f, _ in cards)
         if ok:
             carded(af, n, a_sum, cards)
         aug = {"aug": {"path": str(af), "rows": n, "sha256": a_sum, "carded": ok}}

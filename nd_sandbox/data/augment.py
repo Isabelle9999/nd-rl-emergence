@@ -135,6 +135,8 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
             raise ValueError(f"{p}: max_steps {c['max_steps']}, nothing trained")
         if last != c["max_steps"]:
             raise ValueError(f"{p}: unfinished, last eval at step {last}")
+        if r["evals"][0]["step"] != 0:
+            raise ValueError(f"{p}: first eval at step {r['evals'][0]['step']}, not 0")
         for k in [*c0, *(k for k in c if k not in c0)]:
             if k not in ("seed", "out_dir") and c.get(k) != c0.get(k):
                 raise ValueError(f"{p}: config {k} {c.get(k)!r}, {runs[0]} has {c0.get(k)!r}")
@@ -173,9 +175,16 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
         front = {k for k, v in r["first"].items() if v["bucket"] != "train"}
         if front != got:
             raise ValueError(f"{p}: first successes and proofs differ on {sorted(front ^ got)}")
-    # the supervised model's, before any update
+    # the supervised model's, before any update: a first success at step 0, or one in the step-0
+    # eval of an rl-train theorem
     zero = {
         k for r in rs for k, v in r["first"].items() if v["bucket"] != "train" and v["step"] == 0
+    }
+    zero |= {
+        k
+        for r in rs
+        for k, v in r["evals"][0]["theorem"].items()
+        if v["split"] in ("rl-train", "unprompted") and v["c"] > 0
     }
     out = [x for x in out if x["key"] not in zero]
     return [s[k] for k in sorted(s) if k not in zero], out, len(zero)
@@ -301,12 +310,18 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     ds = [sums[f][str(k)] for f in FILES.values()]
     if len(set(ds)) < len(ds):
         raise RuntimeError(f"two augmentations with one sha-256: {ds}")
+    rs = [run(p) for p in runs]
+    # s with no step-0 evidence: outside the step-0 eval, or solved on its first draw
+    evald = {k for r in rs for k in r["evals"][0]["theorem"]}
+    once = {k for r in rs for k, v in r["first"].items() if v["tries"] == r["config"]["group"]}
     card = ["### h2", "", "| run | seed |", "|---|---|"]
-    card += [f"| {p} | {run(p)['config']['seed']} |" for p in runs]
+    card += [f"| {p} | {r['config']['seed']} |" for p, r in zip(runs, rs, strict=True)]
     card += [
         "",
         f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after the leak rule "
-        f"and deduplication; {zero} theorems solved at step 0, left out.",
+        f"and deduplication; {zero} theorems solved at step 0, left out. Of S, "
+        f"{sum(r['key'] not in evald for r in s)} not in the step-0 eval, "
+        f"{sum(r['key'] in once for r in s)} solved the first time they were drawn.",
         "",
         "| arm | rows before the cut | " + " | ".join(DROPS) + " | tokens |",
         "|---" * (len(DROPS) + 3) + "|",

@@ -140,11 +140,28 @@ def home(root: Path) -> tuple[Path, list[Path]]:
             out / "proofs.jsonl",
             [{"key": row(t)["key"], "step": i, "B": 16 * (i + 1), "text": t} for t, i in ps],
         )
-        events = {x: {"step": i, "B": 16 * (i + 1), "bucket": "n2"} for x, i in first.items()}
+        # four rollouts a draw, one draw a step: a first at step 1 on the first draw
+        events = {
+            x: {"step": i, "B": 16 * (i + 1), "tries": 4 * i, "bucket": "n2"}
+            for x, i in first.items()
+        }
         # a base row's first success
-        events[k("andi")] = {"step": 0, "B": 16, "bucket": "train"}
+        events[k("andi")] = {"step": 0, "B": 16, "tries": 4, "bucket": "train"}
+        # every n2 theorem but ore-in-impi at step 0, none solved
+        zero = {
+            x["key"]: {"split": x["split"], "n": 4, "c": 0}
+            for x in n2
+            if x["key"] != k("ore-in-impi")
+        }
         run = {
-            "config": {"out_dir": str(out), "seed": s, "bucket": "n2", "max_steps": 3, "rho": 0.5},
+            "config": {
+                "out_dir": str(out),
+                "seed": s,
+                "bucket": "n2",
+                "max_steps": 3,
+                "rho": 0.5,
+                "group": 4,
+            },
             "commit": "0" * 40,
             "clean": True,
             "data": {
@@ -152,7 +169,7 @@ def home(root: Path) -> tuple[Path, list[Path]]:
                 for b in BUCKETS
             },
             "seed": s,
-            "evals": [{"step": 0}, {"step": 3}],
+            "evals": [{"step": 0, "theorem": zero}, {"step": 3}],
             "first": events,
         }
         (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
@@ -258,7 +275,7 @@ def test_step0_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # seed 1 solves excluded middle before any update, seed 0 only at step 2
         r["first"][em]["step"] = 0
         # a theorem outside s, solved at step 0 and again later
-        r["first"][k("nege-in-impi")] = {"step": 0, "B": 16, "bucket": "n2"}
+        r["first"][k("nege-in-impi")] = {"step": 0, "B": 16, "tries": 4, "bucket": "n2"}
 
     edit(runs[1], early)
     ne = proof("nege-in-impi")
@@ -281,6 +298,28 @@ def test_step0_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert len(read(data / POOL)) == 6
     for a in ("rl", "oracle"):
         assert {x["key"] for x in read(data / FILES[a])} <= {k(n) for n in names}
+    # solved in a step-0 eval: the deep excluded middle by seed 0, which never proves it in
+    # training, first proved by seed 1 at step 1; an unprompted theorem; an rl-test one not
+    data, runs = home(tmp_path / "eval")
+    dp, ne, rt = k("excluded-middle-deep"), k("nege-in-impi"), k("reit-nested")
+
+    def solved(x: str, split: str) -> Callable[[dict[str, Any]], None]:
+        def f(r: dict[str, Any]) -> None:
+            r["evals"][0]["theorem"][x] = {"split": split, "n": 4, "c": 1}
+
+        return f
+
+    assert dp not in augment.run(runs[0])["first"]
+    assert augment.run(runs[1])["first"][dp]["step"] == 1
+    edit(runs[0], solved(dp, "rl-train"))
+    edit(runs[1], solved(ne, "unprompted"))
+    edit(runs[1], solved(rt, "rl-test"))
+    s, pooled, zero = collect(runs, data)
+    names = ("contraposition", "excluded-middle", "negi-in-impi", "ore-in-impi")
+    assert [r["key"] for r in s] == sorted(k(n) for n in names)
+    assert zero == 2
+    assert {x["key"] for x in pooled} == {k(n) for n in names}
+    assert len(pooled) == 7
 
 
 def test_collect_refuses_dirty(tmp_path: Path):
@@ -317,6 +356,9 @@ def test_collect_refuses(tmp_path: Path):
     def drop(r: dict[str, Any]) -> None:
         r["evals"] = r["evals"][:1]
 
+    def late(r: dict[str, Any]) -> None:
+        r["evals"][0]["step"] = 1
+
     def zero(r: dict[str, Any]) -> None:
         r["config"]["max_steps"] = 0
         r["evals"] = [{"step": 0}]
@@ -346,6 +388,7 @@ def test_collect_refuses(tmp_path: Path):
 
     cases: list[tuple[Any, str, Callable[[list[Path]], None]]] = [
         (ValueError, "unfinished, last eval at step 0", lambda rs: edit(rs[1], drop)),
+        (ValueError, "first eval at step 1, not 0", lambda rs: edit(rs[1], late)),
         (ValueError, "max_steps 0", zeros),
         (ValueError, "config rho 0.25", lambda rs: edit(rs[1], rho)),
         (ValueError, "seed 0 repeated", lambda rs: edit(rs[1], seed)),
@@ -515,6 +558,21 @@ def test_gen_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert drops["control key"] >= 1
 
 
+def test_gen_leak(monkeypatch: pytest.MonkeyPatch):
+    # a generated sequent held out: it and every proof covering it dropped and counted
+    monkeypatch.setattr(augment, "SHARD", 300)
+    base = augment.gen(2, 0, Index([]), set(), Counter())
+    avoid = Index([seq(base[0])])
+    drops: Counter[str] = Counter()
+    got = augment.gen(40, 0, avoid, set(), drops)
+    assert len(got) == 40
+    assert base[0]["key"] not in {r["key"] for r in got}
+    assert drops["covers a held-out theorem"] >= 1
+    for r in got:
+        n = r["text"].split().count(".")
+        assert not any(avoid.hit(g, ps) for a in range(1, n + 1) for g, ps in derived(r["text"], a))
+
+
 def test_cut():
     # three texts in sha-256 order, the first two of one theorem
     ts = sorted(map(str, range(3)), key=lambda t: hashlib.sha256(t.encode()).hexdigest())
@@ -639,6 +697,9 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f"{len(s)} theorems in S, {len(pooled)} accepted proofs, {len(kept)} after the leak rule "
         "and deduplication; 0 theorems solved at step 0, left out." in card
     )
+    # by hand: ore-in-impi outside the step-0 eval; contraposition and both excluded middles
+    # first at step 1, one draw of four
+    assert "Of S, 1 not in the step-0 eval, 3 solved the first time they were drawn.\n" in card
     assert f"{n} rows per augmentation. Generator seed 0.\n" in card
     # one seed, the same bytes; another, another generator arm only
     raw = {f: (data / f).read_bytes() for f in [POOL, *FILES.values()]}

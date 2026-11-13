@@ -158,10 +158,12 @@ training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
 once per theorem and text. S is the set of theorems the runs discovered,
 pooled across seeds: every run must be finished, run on a clean tree, from
 one commit, with equal configs except seed and output directory, distinct
-seeds, and the bucket files the runs recorded by SHA-256. A theorem first
-solved at step 0 in any run, before any update, is the supervised model's,
-not a discovery: it and all its proofs are left out of S and counted on the
-card. Every collected proof must be of an RL-train theorem,
+seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
+at step 0 in any run, before any update, is the supervised model's, not a
+discovery: one first solved by a step-0 rollout, or an RL-train theorem
+(prompted or not) with at least one accepted sample in the step-0 eval. It
+and all its proofs are left out of S and counted on the card; each run's
+first eval must be at step 0. Every collected proof must be of an RL-train theorem,
 accepted by `check` for that theorem's sequent and valid by truth table
 with every derived line, at or after its theorem's first success; an
 accepted proof of an invalid sequent stops the build. Each run's frontier
@@ -200,7 +202,9 @@ when two augmentations share a SHA-256.
 `python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
 writes the four files and prints their card: the runs pooled, the size of
 S, its proofs before and after the leak rule and deduplication, the
-theorems solved at step 0, each augmentation's rows before the cut, drops
+theorems solved at step 0, the theorems of S with no step-0 evidence
+(outside every step-0 eval, or solved on their first draw of one group),
+each augmentation's rows before the cut, drops
 and tokens, K, the generator seed, and the SHA-256 of every file.
 
 ## The build

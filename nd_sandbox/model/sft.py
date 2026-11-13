@@ -1,5 +1,6 @@
 """supervised training on the proof streams: the loss on the proof lines only, stopped early on the
-validation loss, a run file per run; an augmentation drawn with the training prefix
+validation loss, a run file per run; or fine-tuning from a trained checkpoint, an augmentation a
+fixed share of every batch for a fixed number of passes, the learning rate decayed linearly to 0
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
@@ -24,6 +25,7 @@ import torch
 from torch import Tensor
 
 from nd_sandbox.bounds import BLOCK_SIZE
+from nd_sandbox.data.augment import FILES
 from nd_sandbox.data.tokenizer import IDS, PAD, encode
 from nd_sandbox.model.gpt import GPT, GPTConfig
 
@@ -35,8 +37,14 @@ seed = 0
 # data
 data_dir = "data"
 train_file = "train.jsonl"
-# '' none; else every row of it after the prefix
+# '' a fresh model; else the checkpoint fine-tuned
+init = ""
+# '' no arm; else rl, oracle, gen or none, recorded
+arm = ""
+# '' none; else with init, aug_share of each batch for aug_passes passes
 aug_file = ""
+aug_share = 0.3
+aug_passes = 4
 train_size = 2_000_000
 val_file = "val.jsonl"
 batch_size = 64
@@ -171,6 +179,9 @@ def batch(rows: Rows, ix: Tensor, device: str = "cpu") -> tuple[Tensor, Tensor]:
 
 
 def get_lr(it: int, c: dict[str, Any]) -> float:
+    # fine-tuning: linear decay to 0, no warmup
+    if c["init"]:
+        return c["learning_rate"] * (1 - it / c["max_iters"])
     # linear warmup, then cosine decay to min_lr
     if it < c["warmup_iters"]:
         return c["learning_rate"] * (it + 1) / (c["warmup_iters"] + 1)
@@ -258,21 +269,54 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     cards = card(CARD)
     carded(tf, c["train_size"], tr_sum, cards)
     carded(vf, len(va[1]) - 1, va_sum, cards)
+    if c["aug_file"] and not c["init"]:
+        raise ValueError(f"aug_file {c['aug_file']} without init")
     aug: dict[str, Any] = {}
-    if c["aug_file"]:
-        af = data / c["aug_file"]
-        (at, ao), a_sum = load(af)
-        n = len(ao) - 1
-        # uncarded on fixtures, recorded; listed at another count or digest refused
-        ok = any(f == af.name for f, _ in cards)
-        if ok:
+    # augmentation rows per batch, and in the file
+    k, na = round(c["aug_share"] * c["batch_size"]), 0
+    ck: dict[str, Any] = {}
+    if c["init"]:
+        if not 0 < k <= c["batch_size"]:
+            raise ValueError(f"aug_share {c['aug_share']}: {k} of {c['batch_size']} rows a batch")
+        if c["aug_file"]:
+            af = data / c["aug_file"]
+            (at, ao), a_sum = load(af)
+            n = na = len(ao) - 1
             carded(af, n, a_sum, cards)
-        aug = {"aug": {"path": str(af), "rows": n, "sha256": a_sum, "carded": ok}}
-        # one stream of rows, drawn uniformly
-        tr = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
+            # after the training rows, drawn by index
+            tr = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
+            aug = {"aug": {"path": str(af), "rows": na, "tokens": len(at), "sha256": a_sum}}
+        else:
+            # the none arm: the rl arm's rows, as its card line lists them
+            ns = [m for f, m in cards if f == FILES["rl"]]
+            if len(ns) != 1:
+                raise ValueError(f"{FILES['rl']}: {len(ns)} card lines, the none arm needs 1")
+            n = ns[0]
+        acc = c["gradient_accumulation_steps"]
+        steps = math.ceil(c["aug_passes"] * n / (k * acc))
+        if aug:
+            aug["aug"] |= {"share": k / c["batch_size"], "passes": c["aug_passes"], "steps": steps}
+        ck = torch.load(c["init"], map_location=c["device"])
+        got = {x: ck["model_args"][x] for x in ("n_layer", "n_head", "n_embd")}
+        if got != {x: c[x] for x in got}:
+            raise ValueError(f"{c['init']}: model_args {got}, not the config's")
+        # the start lr: the init run's at its best eval
+        p = Path(c["init"]).parent / "run.json"
+        if not p.exists():
+            raise ValueError(f"{p}: no run file beside the init checkpoint")
+        s = json.loads(p.read_text(encoding="utf-8"))
+        if s["stopped"] is None or s["best_iter"] is None:
+            raise ValueError(f"{p}: unfinished or without a best_iter")
+        lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
+        sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}
+        c = {**c, "learning_rate": lr, "max_iters": steps, **sched}
     env = system(c["device"])
     torch.manual_seed(c["seed"])
-    model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
+    if ck:
+        model = GPT(GPTConfig(**ck["model_args"]))
+        model.load_state_dict(ck["model"])
+    else:
+        model = GPT(GPTConfig(n_layer=c["n_layer"], n_head=c["n_head"], n_embd=c["n_embd"]))
     model.to(c["device"])
     opt = model.configure_optimizers(
         c["weight_decay"], c["learning_rate"], (c["beta1"], c["beta2"]), device_type
@@ -282,6 +326,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "config": c,
         "commit": git("rev-parse", "HEAD"),
         "clean": git("status", "--porcelain") == "",
+        "init": {
+            "path": c["init"],
+            "sha256": hashlib.sha256(Path(c["init"]).read_bytes()).hexdigest(),
+        }
+        if c["init"]
+        else None,
         "data": {
             "train": {
                 "path": str(tf),
@@ -311,18 +361,29 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     save(out / "run.json", run)
     g = torch.Generator().manual_seed(c["seed"])
     per = c["batch_size"] * c["gradient_accumulation_steps"]
+    # every augmentation row once a pass, each pass shuffled
+    order = torch.zeros(0, dtype=torch.long)
+    if na:
+        order = torch.cat([torch.randperm(na, generator=g) for _ in range(c["aug_passes"])])
+    ft, pos = bool(c["init"]), 0
     # evals since the best
     bad = 0
     losses: dict[str, float] = {}
     for it in range(c["max_iters"] + 1):
         lr = get_lr(it, c)
-        if it % c["eval_interval"] == 0 or it == c["max_iters"]:
+        # fine-tuning: at the start and the end only
+        due = it == 0 if ft else it % c["eval_interval"] == 0
+        if due or it == c["max_iters"]:
             losses = estimate_loss(model, {"train": tr, "val": va}, c, ctx)
             run["evals"].append({"iter": it, "lr": lr, **losses})
             print(f"step {it}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-            # the best checkpoint kept
-            if run["best_val_loss"] is None or losses["val"] < run["best_val_loss"]:
+            # the best checkpoint kept; fine-tuning keeps the last, no early stop
+            best = run["best_val_loss"] is None or losses["val"] < run["best_val_loss"]
+            if not ft and best:
                 run["best_iter"], run["best_val_loss"], bad = it, losses["val"], 0
+            elif not ft:
+                bad += 1
+            if run["best_iter"] == it or (ft and it == c["max_iters"]):
                 torch.save(
                     {
                         "model": model.state_dict(),
@@ -334,8 +395,6 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                     },
                     ckpt,
                 )
-            else:
-                bad += 1
         if it == c["max_iters"] or bad == c["patience"]:
             run["epochs"] = it * per / c["train_size"]
             run["stopped"] = "max_iters" if it == c["max_iters"] else "early"
@@ -344,7 +403,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             group["lr"] = lr
         # gradient accumulation
         for _ in range(c["gradient_accumulation_steps"]):
-            ix = torch.randint(len(tr[1]) - 1, (c["batch_size"],), generator=g)
+            # the next k augmentation rows, fewer at the end, the rest training rows
+            a = c["train_size"] + order[pos : pos + k]
+            pos += len(a)
+            rest = torch.randint(c["train_size"], (c["batch_size"] - len(a),), generator=g)
+            ix = torch.cat([a, rest])
             x, y = batch(tr, ix, c["device"])
             with ctx:
                 _, loss, _ = model(x, y)

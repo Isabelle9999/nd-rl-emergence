@@ -10,7 +10,7 @@ from nd_sandbox.data import splits
 from nd_sandbox.eval import contract
 from nd_sandbox.logic.verifier import LOCAL, REFS
 
-FROZEN = "71e71234e538a52e8ae0ecff4c74f13f9ff2a7bd47f73d8eaf85c5fd11b654eb"
+FROZEN = "96d83d29cca7ab209b945e0a87d15627dca8df77b04fd203cd3327757e64706f"
 
 
 def test_frozen():

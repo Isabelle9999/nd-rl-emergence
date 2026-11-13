@@ -1,10 +1,11 @@
-"""the h2 table from the run files of the rl driver: per rung and augmentation, fresh supervised
-models of one config but their augmentation, each carded when trained, one size of augmentation
-for every arm and one digest per arm, each rl run read with the supervised run file beside its
-checkpoint; per seed the rl-test fraction solved at the last eval and reached at step 0, and the
-first eval whose rl-train solved count reaches the last one's, the rl seed its supervised seed;
-per arm the mean and a 95% t interval across seeds, none unless the seeds are exactly the
-contract's 0 to SEEDS - 1
+"""the h2 table from the run files of the rl driver: per rung and arm, supervised runs fine-tuned
+from one checkpoint, of one config but their arm and augmentation, at the contract's share and
+passes, the none arm first and on no augmentation, one size of augmentation for every other arm
+and one digest per arm, each in the current card; each rl run read with the supervised run file
+beside its checkpoint; per seed the rl-test fraction solved at the last eval and reached at step
+0, and the first eval whose rl-train solved count reaches the last one's, the rl seed its
+supervised seed; per arm the mean and a 95% t interval across seeds, none unless the seeds are
+exactly the contract's 0 to SEEDS - 1
 
 python -m nd_sandbox.eval.h2 <runs dir> --out=<dir>"""
 
@@ -18,16 +19,27 @@ from statistics import mean, stdev
 
 from nd_sandbox.data.augment import FILES
 from nd_sandbox.eval import figures
-from nd_sandbox.eval.contract import RL_TEST_MIN, SEEDS
+from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, RL_TEST_MIN, SEEDS
 from nd_sandbox.eval.figures import Run
+from nd_sandbox.model import sft
 
-ARMS = {f: a for a, f in FILES.items()}
+# the reference first, on no augmentation
+ARMS = ("none", *FILES)
+NONE = {"rows": 0, "tokens": 0, "sha256": None}
 # two-sided 0.975 quantiles of t, for 1 to 10 degrees of freedom
 T = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
 # config keys a run may differ in from the others of its rung
-FREE = ("seed", "out_dir", "init", "aug_file")
-COLUMNS = ("arm", "seeds", "augmentation rows", "reach", "start", "converge B")
-PER = ("arm", "seed", "reach", "start", "converge step", "converge B")
+FREE = ("seed", "out_dir", "init", "arm", "aug_file")
+COLUMNS = (
+    "arm",
+    "seeds",
+    "augmentation rows",
+    "augmentation tokens",
+    "solved",
+    "start",
+    "converge B",
+)
+PER = ("arm", "seed", "solved", "start", "converge step", "converge B")
 
 
 def supervised(name: str, r: Run) -> Run:
@@ -55,7 +67,7 @@ def measures(r: Run) -> Run:
     n = [sum(figures.solved(v) for v in figures.tests(e, "rl-train").values()) for e in ev]
     at = next(e for e, k in zip(ev, n, strict=True) if k >= n[-1])
     return {
-        "reach": sum(figures.solved(v) for v in last.values()) / len(last),
+        "solved": sum(figures.solved(v) for v in last.values()) / len(last),
         "start": sum(v["c"] > 0 for v in zero.values()) / len(zero),
         "converge": {"step": at["step"], "B": at["B"]} if n[-1] else None,
     }
@@ -77,6 +89,8 @@ def h2(root: Path) -> Run:
     rows: dict[tuple[str, str, int], Run] = {}
     sizes: set[int] = set()
     sums: dict[str, set[str]] = {}
+    augs: dict[str, Run] = {}
+    inits: set[str] = set()
     cfgs: dict[str, tuple[Run, Run]] = {}
     for name, r in runs:
         c = r["config"]
@@ -84,31 +98,43 @@ def h2(root: Path) -> Run:
             skipped.append(name)
             continue
         s = supervised(name, r)
-        f = s["config"].get("aug_file", "")
-        if not f:
+        a = s["config"].get("arm", "")
+        if not a:
             skipped.append(name)
             continue
-        if f not in ARMS:
-            raise ValueError(f"{name}: augmentation {f}, not one of {', '.join(ARMS)}")
+        if a not in ARMS:
+            raise ValueError(f"{name}: arm {a}, not one of {', '.join(ARMS)}")
+        f, want = s["config"]["aug_file"], FILES.get(a, "")
+        if f != want:
+            no = "no augmentation"
+            raise ValueError(f"{name}: arm {a} on {f or no}, not {want or no}")
         if r["seed"] != s["seed"]:
             raise ValueError(f"{name}: seed {r['seed']}, its supervised run's {s['seed']}")
-        a, x = ARMS[f], s["data"]["aug"]
-        # against the card when trained
-        if x["carded"] is not True:
-            raise ValueError(f"{name}: its augmentation {x['path']} was not carded")
-        # one rl and one supervised config per rung, but seed, output, init and augmentation
+        if s.get("init") is None:
+            raise ValueError(f"{name}: its supervised run is not fine-tuned")
+        inits.add(s["init"]["sha256"])
+        got, want = (s["config"]["aug_share"], s["config"]["aug_passes"]), (AUG_SHARE, AUG_PASSES)
+        if got != want:
+            raise ValueError(f"{name}: share and passes {got}, the contract's {want}")
+        x = s["data"]["aug"] if f else NONE
+        # one rl and one supervised config per rung, but seed, output, init, arm and augmentation
         same = (
             {k: v for k, v in c.items() if k not in FREE},
             {k: v for k, v in s["config"].items() if k not in FREE},
         )
         if cfgs.setdefault(c["bucket"], same) != same:
             raise ValueError(f"{name}: other config than its rung's")
-        sizes.add(x["rows"])
-        sums.setdefault(a, set()).add(x["sha256"])
+        if f:
+            sizes.add(x["rows"])
+            sums.setdefault(a, set()).add(x["sha256"])
+            augs.setdefault(a, x)
         k = (c["bucket"], a, s["seed"])
         if k in rows:
             raise ValueError(f"{name}: a second run of bucket {k[0]}, arm {k[1]}, seed {k[2]}")
-        rows[k] = {"seed": s["seed"], "rows": x["rows"], "sha256": x["sha256"], **measures(r)}
+        keep = {"seed": s["seed"], **{v: x[v] for v in ("rows", "tokens", "sha256")}}
+        rows[k] = {**keep, **measures(r)}
+    if len(inits) > 1:
+        raise ValueError(f"supervised runs from {len(inits)} init checkpoints")
     if len(sizes) > 1:
         raise ValueError(f"augmentations of unequal size: {sorted(sizes)} rows")
     for a, ds in sums.items():
@@ -117,9 +143,13 @@ def h2(root: Path) -> Run:
     ds = [d for x in sums.values() for d in x]
     if len(set(ds)) < len(ds):
         raise ValueError("two arms on one augmentation")
+    # each arm's augmentation in the current card
+    cards = sft.card(sft.CARD)
+    for x in augs.values():
+        sft.carded(Path(x["path"]), x["rows"], x["sha256"], cards)
     out: list[Run] = []
     for b in sorted({k[0] for k in rows}):
-        for a in FILES:
+        for a in ARMS:
             g = [rows[k] for k in sorted(rows) if k[:2] == (b, a)]
             if not g:
                 continue
@@ -133,8 +163,9 @@ def h2(root: Path) -> Run:
                     "seeds": len(g),
                     "required": SEEDS,
                     "rows": g[0]["rows"],
+                    "tokens": g[0]["tokens"],
                     "sha256": g[0]["sha256"],
-                    "reach": interval([x["reach"] for x in g]) if ok else None,
+                    "solved": interval([x["solved"] for x in g]) if ok else None,
                     "start": interval([x["start"] for x in g]) if ok else None,
                     # unmeasured unless every seed converged
                     "converge": interval([x["B"] for x in cs if x])
@@ -160,8 +191,8 @@ def md(f: Run) -> str:
         out += [f"## {b}", "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
         for x in xs:
             out.append(
-                f"| {x['arm']} | {x['seeds']} of {x['required']} | {x['rows']} | "
-                f"{cell(x['reach'], 3)} | {cell(x['start'], 3)} | {cell(x['converge'], 0)} |"
+                f"| {x['arm']} | {x['seeds']} of {x['required']} | {x['rows']} | {x['tokens']} | "
+                f"{cell(x['solved'], 3)} | {cell(x['start'], 3)} | {cell(x['converge'], 0)} |"
             )
         out += ["", "| " + " | ".join(PER) + " |", "|" + "---|" * len(PER)]
         for x in xs:
@@ -169,7 +200,7 @@ def md(f: Run) -> str:
                 cv = r["converge"]
                 at = ("missing", "missing") if cv is None else (cv["step"], cv["B"])
                 out.append(
-                    f"| {x['arm']} | {r['seed']} | {r['reach']:.3f} | {r['start']:.3f} | "
+                    f"| {x['arm']} | {r['seed']} | {r['solved']:.3f} | {r['start']:.3f} | "
                     f"{at[0]} | {at[1]} |"
                 )
         out.append("")

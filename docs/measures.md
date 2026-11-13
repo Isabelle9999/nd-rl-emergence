@@ -124,6 +124,42 @@ proofs differ: p, p→q ⊢ p∧q and p, p→q ⊢ q∧p are different theorems,
 while ⊢ p∧q and ⊢ q∧p are the same one, since renaming p and q turns one
 into the other.
 
+## Proof quality
+
+`python -m nd_sandbox.eval.quality --data data --train_size N --out <dir>`
+measures the three augmentations of `data.md` against the first N rows of
+`train.jsonl`, the training reference. Every arm file, whole, and that
+prefix must be listed in `data.md` with their row counts and SHA-256, and
+every arm proof must pass `check` for its row's sequent with every derived
+line valid, before anything is written. The skeleton of a proof is its rule
+tree with formulas erased, as `data.md` defines it for deduplication.
+
+- **Gap**: the numbered lines of the proof minus the L\* of its sequent, by
+  the oracle for every arm. L\* depends on the order of the premises, since
+  the last line must be the goal, so it is computed per sequent. It can be
+  negative, since L\* is an upper bound; such rows are counted, and so are
+  rows whose L\* is `unknown`, which have no gap.
+- **Redundant lines**: the numbered lines that are neither premises nor
+  reached from the last line through the skeleton's tree, with the `CLOSE`
+  and assumption lines of every subproof the tree enters; an unused
+  reiteration is one.
+- **Skeleton diversity**: the distinct skeletons of an arm over its rows,
+  and the mean, over its theorems, of the distinct skeletons per theorem.
+- **Distance to training**: the ordered tree edit distance from a proof's
+  skeleton to the nearest skeleton of the training reference, each node
+  inserted, deleted or relabelled at cost 1; 0 when the skeleton is in the
+  reference. The reference skeletons are visited in increasing lower bound,
+  the larger of their difference in size and half the difference in label
+  counts, rounded up, and the distance is computed exactly only while that
+  bound is below the best found.
+
+Per arm the command writes the rows, theorems, mean gap, the rows below 0
+and unknown, the mean redundant lines and the rows with any, the distinct
+skeletons, the diversity, the skeletons per theorem and the mean distance
+to `quality.md`, with a histogram of the gap and of the distance; and every
+number, with the rows and SHA-256 of each input, to `quality.json`. The
+same inputs give the same bytes.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

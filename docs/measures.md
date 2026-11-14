@@ -320,6 +320,33 @@ rewarded rollout covered (`nd_sandbox/eval/figures.py`). An RL-train
 theorem dropped from the frontier is never prompted, so the evals score it
 under the label `unprompted`, outside the RL-train pass@k.
 
+## RL runs
+
+An RL run (`nd_sandbox/rl/grpo.py`) samples its rollouts, computes the
+entropy at sampled tokens, takes its update and samples its evals all in
+float32, with no autocast, so the policy that samples is the one the update
+scores and the one the evals score, as pass@k samples it. The run is
+evaluated at step 0, every `eval_interval` steps and at its last step. At
+every eval the weights of the policy and its model arguments are kept as
+`ckpt-<step>.pt`, with their SHA-256 in that eval's entry of `run.json` as
+`policy`, beside `ckpt.pt`, the latest full checkpoint; a directory that
+already holds one is refused, as it is for `run.json`.
+
+The learning rate of the RL configs comes from a sweep (`configs/lr_sweep.py`):
+one run per rate of `RATES` in `nd_sandbox/eval/sweep.py`, on `n2` from
+the rung's checkpoint at seed 0 for the config's steps, evaluated on the
+RL-train theorems of the take alone, so the sweep never samples an RL-test
+theorem. `python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>` reads
+the run files as the H1 table does and refuses runs whose configs differ
+but for the learning rate and output directory, that start from different
+checkpoints, that repeat a rate, or that are evaluated on another split.
+Per run it gives the RL-train theorems solved at each eval and at the last,
+solved as the contract defines it, and p, the mean accepted fraction over
+them at the last eval. The chosen rate solves the most RL-train theorems at
+the last eval; a tie goes to the larger p, then to the smaller rate. No
+rate is chosen unless the rates run are exactly `RATES`, and every run is
+still listed. The RL configs then use the chosen rate.
+
 ## The frozen contract
 
 `nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,

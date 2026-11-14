@@ -108,12 +108,10 @@ def test_unknown():
 
 def test_longer():
     # the same labels, and the proofs one line longer apart from them
-    full = 0
+    full = cuts = 0
     for path in POS:
         g, ps = sequent(proof(path))
         got = search(g, ps)
-        if got.lines > 6:
-            continue
         more = search(g, ps, longer=True)
         assert more[:4] == got[:4]
         assert (got.longer, got.cut) == ((), False)
@@ -123,10 +121,10 @@ def test_longer():
             assert check(x).ok, x
             assert sequent(x) == (g, ps)
             assert shape(x)[0] == got.lines + 1
-        assert more.cut is False
+        cuts += more.cut
         full += bool(more.longer)
-    # the corpus has no proof one line longer: a detour costs two
-    assert full == 0
+    # ore-derived-disjunction alone, cut at the budget
+    assert (full, cuts) == (1, 1)
 
 
 # p and q, p -> q |- q: and elimination, or both conjuncts through implication elimination

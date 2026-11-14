@@ -78,9 +78,8 @@ With `longer`, the same search runs once more at L\* + 1 lines, even past
 `MAX_LINES`, and lists the proofs it finds there too (`longer`). It shares
 the sequent's one budget: when the budget runs out in that run, `cut` is
 set and the proofs found until then are kept, while L\* and its proofs
-stand. A goal-directed proof rarely has exactly one line more: a detour
-through a subproof adds its assumption and the line that closes it, so the
-list at L\* + 1 is often empty (`test_longer`).
+stand. The list at L\* + 1 can be empty: a detour through a subproof adds
+two lines, its assumption and the line that closes it.
 
 An audit measures that gap over candidate proofs
 (`nd_sandbox/eval/audit.py`). It writes the rules of `format.md` as an

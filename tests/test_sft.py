@@ -2,6 +2,7 @@
 the dataset card, the overrides, the block limit, early stopping, the learning rate, gradient
 accumulation and clipping"""
 
+import copy
 import hashlib
 import json
 import math
@@ -246,6 +247,7 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "config",
         "commit",
         "clean",
+        "init",
         "data",
         "seed",
         "device",
@@ -268,6 +270,8 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
     assert run["commit"] == head.stdout.strip()
     assert isinstance(run["clean"], bool)
+    # a fresh model
+    assert run["init"] is None
     raw = (tmp_path / "train.jsonl").read_bytes()
     lines = raw.splitlines(keepends=True)
     assert run["data"]["train"]["sha256"] == hashlib.sha256(b"".join(lines[:5])).hexdigest()
@@ -631,3 +635,240 @@ def test_grad_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert all(torch.equal(p, q) for p, q in zip(wo, wh, strict=True))
     # the tiny bound changes the update
     assert max(float((p - q).abs().max()) for p, q in zip(wt, wo, strict=True)) > 1e-4
+
+
+def first(tmp: Path) -> Path:
+    # a finished fresh run to fine-tune from, at learning rates of its own
+    over = ("--max_iters=4", "--eval_interval=2", "--learning_rate=0.01", "--min_lr=0.002")
+    return Path(train(cfg(tmp, *over, f"--out_dir={tmp / 'init'}"))["checkpoint"])
+
+
+def aug(tmp: Path, name: str = "aug.jsonl", n: int = 6) -> bytes:
+    # n augmentation rows, carded
+    raw = write(tmp / name, [proof(p) for p in POS[8 : 8 + n]])
+    md = tmp / "data.md"
+    md.write_text(md.read_text(encoding="utf-8") + f"| {name} | {n} | `{sha(raw)}` |\n", "utf-8")
+    return raw
+
+
+def drawn(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
+    # the rows of every training batch
+    seen: list[list[int]] = []
+
+    def wrap(rows: Any, ix: torch.Tensor, device: str = "cpu") -> Any:
+        if torch.is_grad_enabled():
+            seen.append(ix.tolist())
+        return batch(rows, ix, device)
+
+    monkeypatch.setattr(sft, "batch", wrap)
+    return seen
+
+
+def test_aug_file(tmp_path: Path):
+    # a fine-tuning run's augmentation against the block size and the card
+    setup(tmp_path)
+    ck = first(tmp_path)
+    texts = [proof(p) for p in POS[8:11]]
+    raw = write(tmp_path / "aug.jsonl", texts)
+    one = ("--train_size=5", f"--init={ck}", "--aug_file=aug.jsonl")
+    # over the block size
+    base = proof(POS[0])
+    head, rest = base.split(" ", 1)
+    long = f"{head} {'N ' * (BLOCK_SIZE - len(encode(base)) + 1)}{rest}"
+    write(tmp_path / "long.jsonl", [texts[0], long])
+    out = tmp_path / "long"
+    with pytest.raises(ValueError, match=f"long.jsonl:2: {BLOCK_SIZE + 1} tokens, block size"):
+        train(cfg(tmp_path, *one, "--aug_file=long.jsonl", f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+    # carded with this digest; listed at its rows with another refused
+    md = tmp_path / "data.md"
+    card_text = md.read_text(encoding="utf-8")
+    md.write_text(card_text + f"| aug.jsonl | 3 | `{sha(raw)}` |\n", encoding="utf-8")
+    run = train(cfg(tmp_path, *one, f"--out_dir={tmp_path / 'carded'}"))
+    disk = json.loads((tmp_path / "carded" / "run.json").read_text(encoding="utf-8"))
+    assert disk["data"]["aug"] == run["data"]["aug"]
+    assert (run["data"]["aug"]["rows"], run["data"]["aug"]["sha256"]) == (3, sha(raw))
+    assert (disk["data"]["train"]["rows"], disk["config"]["aug_file"]) == (5, "aug.jsonl")
+    md.write_text(card_text + f"| aug.jsonl | 3 | `{'0' * 64}` |\n", encoding="utf-8")
+    out = tmp_path / "stale"
+    with pytest.raises(ValueError, match=r"aug\.jsonl: 3 rows, sha256 [0-9a-f]{64}, the card"):
+        train(cfg(tmp_path, *one, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+    # listed at another row count, from an earlier build
+    md.write_text(card_text + f"| aug.jsonl | 4 | `{sha(raw)}` |\n", encoding="utf-8")
+    out = tmp_path / "count"
+    with pytest.raises(RuntimeError, match=r"aug\.jsonl: 3 rows, sha256 [0-9a-f]{64}, not in the"):
+        train(cfg(tmp_path, *one, f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
+    # none: the run file's data as before
+    none = ("--train_size=5", "--max_iters=0", "--lr_decay_iters=1")
+    run = train(cfg(tmp_path, *none, f"--out_dir={tmp_path / 'none'}"))
+    assert run["config"]["aug_file"] == ""
+    assert set(run["data"]) == {"train", "val"}
+
+
+def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # 6 augmentation rows, 2 of every batch of 8: 4 passes in 12 steps
+    setup(tmp_path)
+    ck = first(tmp_path)
+    src = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
+    lr = next(e["lr"] for e in src["evals"] if e["iter"] == src["best_iter"])
+    assert lr != configure([str(CONFIGS / "sft_s.py")])["learning_rate"]
+    raw = aug(tmp_path)
+    seen = drawn(monkeypatch)
+    steps, _ = record(monkeypatch)
+    over = (f"--init={ck}", "--arm=rl", "--aug_file=aug.jsonl")
+    run = train(cfg(tmp_path, *over, f"--out_dir={tmp_path / 'a'}"))
+    assert run["config"]["max_iters"] == run["config"]["lr_decay_iters"] == 12
+    assert len(seen) == len(steps) == 12
+    # two augmentation rows, after the 8 training rows, then 6 training rows
+    assert all(len(x) == 8 and min(x[:2]) >= 8 and max(x[2:]) < 8 for x in seen)
+    order = [i - 8 for x in seen for i in x[:2]]
+    passes = [order[p : p + 6] for p in range(0, 24, 6)]
+    # every row once a pass, the passes shuffled apart
+    assert all(sorted(p) == list(range(6)) for p in passes)
+    assert len({tuple(p) for p in passes}) > 1
+    # from the init run's best-iter lr linearly to 0, no warmup
+    assert [s["lr"] for s in steps] == [[lr * (1 - i / 12)] * 2 for i in range(12)]
+    assert [(e["iter"], e["lr"]) for e in run["evals"]] == [(0, lr), (12, 0.0)]
+    assert (run["config"]["warmup_iters"], run["config"]["min_lr"]) == (0, 0.0)
+    # the init's weights at the start: its best eval's validation loss, and its training loss on
+    # the training rows alone
+    best = next(e for e in src["evals"] if e["iter"] == src["best_iter"])
+    assert run["evals"][0]["val"] == src["best_val_loss"]
+    assert run["evals"][0]["train"] == best["train"]
+    assert run["data"]["aug"] == {
+        "path": str(tmp_path / "aug.jsonl"),
+        "rows": 6,
+        "tokens": sum(len(encode(proof(p))) for p in POS[8:14]),
+        "sha256": sha(raw),
+        "share": 0.25,
+        "passes": 4,
+        "steps": 12,
+    }
+    assert run["init"] == {"path": str(ck), "sha256": sha(ck.read_bytes())}
+    # no early stop, the last model kept
+    assert (run["stopped"], run["best_iter"], run["epochs"]) == ("max_iters", None, 12.0)
+    last = torch.load(run["checkpoint"])
+    assert last["iter_num"] == 12
+    start = torch.load(ck)["model"]
+    assert any(not torch.equal(start[k], last["model"][k]) for k in start)
+    # seeded and repeatable
+    a = seen[:]
+    seen.clear()
+    b = train(cfg(tmp_path, *over, f"--out_dir={tmp_path / 'b'}"))
+    assert (seen, b["evals"]) == (a, run["evals"])
+    seen.clear()
+    train(cfg(tmp_path, *over, "--seed=1", f"--out_dir={tmp_path / 'c'}"))
+    assert len(seen) == 12
+    assert seen != a
+
+
+def test_finetune_optimizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # at the first step, before it: the init run's adam moments, a fresh run's none
+    setup(tmp_path)
+    ck = first(tmp_path)
+    saved = torch.load(ck)["optimizer"]
+    assert saved["state"]
+    aug(tmp_path)
+    made: list[torch.optim.Optimizer] = []
+    starts: list[dict[str, Any]] = []
+    make = GPT.configure_optimizers
+
+    def wrap(self: GPT, *a: Any) -> torch.optim.Optimizer:
+        opt = make(self, *a)
+        step = opt.step
+
+        def rec(*b: Any, **k: Any) -> Any:
+            if len(starts) < len(made):
+                starts.append(copy.deepcopy(opt.state_dict()))
+            return step(*b, **k)
+
+        monkeypatch.setattr(opt, "step", rec)
+        made.append(opt)
+        return opt
+
+    monkeypatch.setattr(GPT, "configure_optimizers", wrap)
+    over = (f"--init={ck}", "--arm=rl", "--aug_file=aug.jsonl")
+    run = train(cfg(tmp_path, *over, f"--out_dir={tmp_path / 'ft'}"))
+    train(cfg(tmp_path, "--max_iters=2", f"--out_dir={tmp_path / 'fresh'}"))
+    ft, fresh = starts
+    assert torch.equal(ft["state"][0]["exp_avg"], saved["state"][0]["exp_avg"])
+    assert torch.equal(ft["state"][0]["step"], saved["state"][0]["step"])
+    assert float(saved["state"][0]["step"]) > 0
+    assert fresh["state"] == {}
+    # the hyperparameters of the init run, the lr the fine-tune's
+    for g, h in zip(ft["param_groups"], saved["param_groups"], strict=True):
+        assert {**g, "lr": h["lr"]} == h
+        assert g["lr"] == run["evals"][0]["lr"]
+
+
+def test_finetune_refuses(tmp_path: Path):
+    setup(tmp_path)
+    ck = first(tmp_path)
+    aug(tmp_path)
+    write(tmp_path / "other.jsonl", [proof(p) for p in POS[8:11]])
+    over = (f"--init={ck}", "--aug_file=aug.jsonl")
+    # a copy of the checkpoint, alone or beside an unfinished run or one without a best_iter
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    (lone / "ckpt.pt").write_bytes(ck.read_bytes())
+    copy = (f"--init={lone / 'ckpt.pt'}", "--aug_file=aug.jsonl")
+    src = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
+    md = tmp_path / "data.md"
+    card_text = md.read_text(encoding="utf-8")
+    two = "".join(f"| h2-rl.jsonl | {n} | `{'0' * 64}` |\n" for n in (6, 7))
+    cases: list[tuple[tuple[str, ...], type[Exception], str, Any, str]] = [
+        (("--aug_file=aug.jsonl",), ValueError, "aug_file aug.jsonl without init", None, ""),
+        ((*over, "--n_layer=2"), ValueError, r"ckpt\.pt: model_args .*, not the config", None, ""),
+        ((*over, "--aug_share=0.01"), ValueError, "aug_share 0.01: 0 of 8 rows a batch", None, ""),
+        (
+            (f"--init={ck}", "--aug_file=other.jsonl"),
+            RuntimeError,
+            r"other\.jsonl: 3 rows, sha256 [0-9a-f]{64}, not in the card",
+            None,
+            "",
+        ),
+        (copy, ValueError, "no run file beside the init checkpoint", None, ""),
+        (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": None}, ""),
+        (copy, ValueError, "unfinished or without a best_iter", {**src, "best_iter": None}, ""),
+        # the none arm without the rl arm's card line, or with two
+        ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),
+        ((f"--init={ck}",), ValueError, "h2-rl.jsonl: 2 card lines, the none arm needs", None, two),
+    ]
+    for i, (args, err, msg, init, lines) in enumerate(cases):
+        if init is not None:
+            (lone / "run.json").write_text(json.dumps(init), encoding="utf-8")
+        md.write_text(card_text + lines, encoding="utf-8")
+        out = tmp_path / f"refused-{i}"
+        with pytest.raises(err, match=msg):
+            train(cfg(tmp_path, *args, f"--out_dir={out}"))
+        assert not (out / "run.json").exists()
+
+
+def test_none_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the rl arm on 7 rows, 3 of every batch of 10: 28 draws in 10 steps, 1 in the last
+    setup(tmp_path, train_rows=[proof(p) for p in POS[:10]])
+    ck = first(tmp_path)
+    aug(tmp_path, sft.FILES["rl"], 7)
+    seen = drawn(monkeypatch)
+    steps, _ = record(monkeypatch)
+    ten = ("--batch_size=10", "--train_size=10", f"--init={ck}")
+    out = f"--out_dir={tmp_path / 'rl'}"
+    rl = train(cfg(tmp_path, *ten, "--arm=rl", "--aug_file=h2-rl.jsonl", out))
+    assert rl["config"]["max_iters"] == rl["data"]["aug"]["steps"] == 10
+    assert [sum(i >= 10 for i in x) for x in seen] == [3] * 9 + [1]
+    assert sorted(i for x in seen for i in x if i >= 10) == sorted(list(range(10, 17)) * 4)
+    assert all(len(x) == 10 for x in seen)
+    seen.clear()
+    none = train(cfg(tmp_path, *ten, "--arm=none", f"--out_dir={tmp_path / 'none'}"))
+    # the same steps and learning rates, on training rows alone
+    assert none["config"]["max_iters"] == 10
+    assert [s["lr"] for s in steps[10:]] == [s["lr"] for s in steps[:10]]
+    assert len(seen) == 10
+    assert all(len(x) == 10 and max(x) < 10 for x in seen)
+    assert set(none["data"]) == {"train", "val"}
+    assert none["init"] == rl["init"]
+    # the steps count micro-batches: 28 draws, 6 a step
+    acc = ("--gradient_accumulation_steps=2", f"--out_dir={tmp_path / 'acc'}")
+    assert train(cfg(tmp_path, *ten, "--arm=none", *acc))["config"]["max_iters"] == 5

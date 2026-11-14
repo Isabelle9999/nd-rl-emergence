@@ -19,3 +19,6 @@ RL_TEST_MIN = 200
 SMD_MAX = 0.1
 # discovery order
 ORDER = (("local",), ("IMPI",), ("NEGI", "NEGE"), ("ORE", "IFFI"), ("nested",))
+# h2
+AUG_SHARE = 0.3
+AUG_PASSES = 4

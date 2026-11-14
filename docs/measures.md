@@ -124,6 +124,117 @@ proofs differ: p, p→q ⊢ p∧q and p, p→q ⊢ q∧p are different theorems,
 while ⊢ p∧q and ⊢ q∧p are the same one, since renaming p and q turns one
 into the other.
 
+## Proof quality
+
+`python -m nd_sandbox.eval.quality --data data --train_size N --out <dir>`
+measures the three augmentations of `data.md` against the first N rows of
+`train.jsonl`, the training reference. Every arm file, whole, and that
+prefix must be listed in `data.md` with their row counts and SHA-256, and
+every arm proof must pass `check` for its row's sequent with every derived
+line valid, before anything is written. The skeleton of a proof is its rule
+tree with formulas erased, as `data.md` defines it for deduplication.
+
+- **Gap**: the numbered lines of the proof minus the L\* of its sequent, by
+  the oracle for every arm. L\* depends on the order of the premises, since
+  the last line must be the goal, so it is computed per sequent. It can be
+  negative, since L\* is an upper bound; such rows are counted, and so are
+  rows whose L\* is `unknown`, which have no gap.
+- **Redundant lines**: the numbered lines that are neither premises nor
+  reached from the last line through the skeleton's tree, with the `CLOSE`
+  and assumption lines of every subproof the tree enters; an unused
+  reiteration is one.
+- **Skeleton diversity**: the distinct skeletons of an arm over its rows,
+  and the mean, over its theorems, of the distinct skeletons per theorem.
+- **Distance to training**: the ordered tree edit distance from a proof's
+  skeleton to the nearest skeleton of the training reference, each node
+  inserted, deleted or relabelled at cost 1; 0 when the skeleton is in the
+  reference. The reference skeletons are visited in increasing lower bound,
+  the larger of their difference in size and half the difference in label
+  counts, rounded up, and the distance is computed exactly only while that
+  bound is below the best found.
+
+Per arm the command writes the rows, theorems, mean gap, the rows below 0
+and unknown, the mean redundant lines and the rows with any, the distinct
+skeletons, the diversity, the skeletons per theorem and the mean distance
+to `quality.md`, with a histogram of the gap and of the distance; and every
+number, with the rows and SHA-256 of each input, to `quality.json`. The
+same inputs give the same bytes.
+
+## Data equivalence
+
+Every arm fine-tunes the trained size M model rather than training a fresh
+one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
+model starts from the `sft_m.py` checkpoint and continues that run's
+optimizer state, at the learning rate that run recorded at its best eval,
+decayed linearly to 0 with no warmup and no early stopping; the training
+and validation losses are recorded at the start and the end, the training
+loss on training rows alone so that every arm is scored on the same
+batches, and the last model is kept. Each batch holds k = round(`AUG_SHARE` ×
+batch size) augmentation rows, the rest training rows drawn as in
+supervised training. The augmentation rows are taken in a shuffled order,
+one per pass, so every row is used exactly `AUG_PASSES` times; the run
+takes ⌈`AUG_PASSES` × K / (k × `gradient_accumulation_steps`)⌉ steps for
+K augmentation rows, and its last batch may hold fewer. The arms `rl`, `oracle` and `gen` each train on their
+augmentation of `data.md`; the arm `none` trains on training rows alone
+for the steps of an arm whose K is the row count the card lists for
+`h2-rl.jsonl`, with the same learning-rate decay. The arms are equal in
+rows, and their tokens are reported. The `gen` arm holds generator proofs
+of other theorems at nesting up to 2, not of S, because the generator
+cannot target a sequent and the split rows keep no generator text; it
+differs from the other arms in its theorems as well as its proofs. Each arm runs seeds 0, 1 and 2, and
+the next rung's RL starts from each.
+
+`python -m nd_sandbox.eval.h2 runs/h2 --out <dir>` builds the H2 table
+(`nd_sandbox/eval/h2.py`) from those supervised run files and the RL runs
+on the next rung that start from them, all under `runs/h2`, apart from
+the round-one runs, which are of an earlier commit whose driver writes
+`proofs.jsonl`. An RL run is read with the
+supervised run file beside its checkpoint. Per RL run:
+
+- **Solved**: the fraction of the next rung's RL-test theorems solved at
+  the last eval, solved as the contract defines it; at least
+  `RL_TEST_MIN` of them. **Solved, uncovered** is the same fraction
+  without the RL-test theorems a rewarded rollout of the run covered, as
+  the H1 table reports it, and none when a rollout covered every one.
+- **Start**: the same fraction before RL, at step 0, except that a theorem
+  counts at c > 0 among its `P_SAMPLES` samples, not only when solved.
+- **Converge B**: the B of the first eval whose count of solved RL-train
+  theorems reaches the count at the last eval, and that eval's step; none
+  when the last eval solves no RL-train theorem.
+
+Per rung and arm the table gives the augmentation's rows and tokens and the
+mean of each measure over seeds with a 95% interval, the mean plus or minus
+the 0.975 quantile of t with one degree of freedom fewer than the seeds,
+times the sample standard deviation over the root of the number of seeds;
+one seed gives a mean and no interval. Converge B is not measured unless
+every seed converged, and solved, uncovered unless every seed has it. An
+arm whose seeds are not exactly 0 to `SEEDS` − 1,
+fewer, more or others, reports every measure as not
+measured, as the H1 table does, and still lists each seed's values. Every
+RL run's seed is its supervised run's seed.
+
+The `none` arm comes first and is the reference: every arm takes the same
+steps from the same checkpoint, so an arm that differs from `none` differs
+by its augmentation. H2 needs no baseline. RL runs from a model of no arm,
+and baselines, are skipped and listed as skipped.
+
+The command refuses a supervised run that is unfinished or from a dirty
+tree, not fine-tuned, or off the contract's share and passes; supervised
+runs fine-tuned from more than one checkpoint, at more than one commit, or
+on more than one training or validation file by SHA-256; a checkpoint changed since
+the RL run read it; an arm not in the table or on another file than its
+own, `none` on any; augmentations of unequal size, an arm on two digests or
+two arms on one, and an augmentation the current card does not list at its
+rows and digest; a run of a rung with another config than the rung's but
+for its seed, output, start, arm and augmentation, so the arms' steps and
+learning rates are equal; and a second run of one rung, arm and seed.
+Supervised training refuses an augmentation without `init`, an
+augmentation the card does not list at its row count and digest, an init
+checkpoint of another size than the config's, an init without a finished
+run file with a best eval beside it, a share that rounds to no row of a
+batch, and for `none` a card without exactly one line for `h2-rl.jsonl`,
+all before it trains.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for
@@ -233,6 +344,18 @@ sampled from the supervised model per theorem.
   rollouts sampled on a theorem until its first success, not of B at that
   success: B grows with every prompt, so it measures when a theorem is
   first drawn, which follows the size of its pool and ρ.
+- H2: every arm fine-tunes the trained size M model with its augmentation
+  at `AUG_SHARE` of each batch for `AUG_PASSES` passes, the learning rate
+  annealed to 0. An augmentation about the size of S mixed uniformly into
+  the training rows is a small fraction of training, too little to tell
+  arms apart. The established way to judge a small dataset is to continue
+  training a trained model on it, optimizer included, at a fixed share,
+  `AUG_SHARE`, with the rest the default mix and the learning rate
+  annealed to 0; each arm
+  starts from the same model, so no arm builds on another's training; and a
+  few passes over repeated data are about as good as fresh data, where
+  many passes over a small slice harm. The run files record the share and
+  passes, and the H2 table refuses a run off the contract's.
 
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,

@@ -150,6 +150,71 @@ covered: each gets the first line of `train.jsonl` whose proof covers it,
 as the training stream defines cover, or none, so whether it is covered
 follows for every training size, and results are reported both ways.
 
+## Augmentations
+
+`nd_sandbox/data/augment.py` builds the data of the second hypothesis from
+the round-one RL runs of one bucket. The RL driver writes every accepted
+training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
+once per theorem and text; the round-one runs must come from a commit whose
+driver writes `proofs.jsonl`, and a run without the file is refused. S is the set of theorems the runs discovered,
+pooled across seeds: every run must be finished, run on a clean tree, from
+one commit and one init checkpoint by SHA-256, with equal configs except
+seed and output directory, distinct seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
+at step 0 in any run, before any update, is the supervised model's, not a
+discovery: one first solved by a step-0 rollout, or an RL-train theorem
+(prompted or not) with at least one accepted sample in the step-0 eval. It
+and all its proofs are left out of S and counted on the card; each run's
+first eval must be at step 0. Every collected proof must be of an RL-train theorem,
+accepted by `check` for that theorem's sequent and valid by truth table
+with every derived line, at or after its theorem's first success; an
+accepted proof of an invalid sequent stops the build. Each run's frontier
+first successes must be exactly its proof file's theorems.
+
+The skeleton of a proof is its rule tree with formulas erased, the tree the
+generator samples, read back from the last line: a premise is `PREM`, a
+cited assumption `HYP`, a local rule has the cited lines as children, and a
+scope rule has one `ASSUME` child per subproof holding that subproof's last
+line (for `NEGI` and `NEGE`, the two contradictory lines). Lines the tree
+does not reach, such as an unused premise or a reiteration no line cites,
+leave the skeleton unchanged, and so do renamed atoms and reordered
+independent lines.
+
+Three augmentations of S, each a file of rows with key, sequent, proof and
+skeleton:
+
+- `h2-rl.jsonl`: the RL proofs that pass the leak rule, then deduplicated
+  by theorem and skeleton, keeping the earliest by seed and step; a proof
+  dropped by the leak rule leaves room for a clean one of its skeleton.
+- `h2-oracle.jsonl`: every proof `search` finds for each theorem of S, one
+  per skeleton; the build stops when the oracle does not reproduce the
+  theorem's L\*.
+- `h2-gen.jsonl`: every proof generated with the training parameters and
+  `max_nesting=2`, flat or nested, from a seed base the split build at
+  seed 0 does not use, that holds neither a validation nor a control key,
+  the first per theorem and skeleton, as in the RL file. These are
+  generator proofs of other theorems, not of S, in the same number of rows:
+  the generator cannot target a sequent, and the bucket rows keep no
+  generator text.
+
+One leak rule holds for all three: a row whose proof covers a held-out
+theorem of the main experiment outside S, of either RL split, is dropped and
+counted. The RL and oracle files are cut to K, the smaller of their sizes,
+taking each theorem's first row by SHA-256 of its text before any
+theorem's second, and the generator file is generated to exactly K, so the
+three are equal in rows. `h2-s.jsonl` holds every pooled proof of S with
+its seed and step, before the leak rule and deduplication. The build stops
+when two augmentations share a SHA-256.
+`python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
+writes the four files and prints their card: the runs pooled, the SHA-256
+of their init checkpoint, the size of
+S, its proofs before and after the leak rule and deduplication, the
+theorems solved at step 0, the theorems of S with no step-0 evidence
+(outside every step-0 eval, or solved on their first draw of one group),
+each augmentation's rows before the cut, drops
+(a repeat of a theorem and skeleton counted as a duplicate, after the leak
+rule; none for the oracle, whose file holds one proof per skeleton of each
+theorem as found) and tokens, K, the generator seed, and the SHA-256 of every file.
+
 ## The build
 
 Three commands build every set and print the cards of this section:

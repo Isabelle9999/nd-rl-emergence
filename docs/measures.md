@@ -74,6 +74,14 @@ general, so a shorter proof can exist and L\* can exceed the true
 minimum; that is why L\* is called an upper bound. The search counts
 calls to its goal step; past `BUDGET` it stops, and `budget` is set.
 
+With `longer`, the same search runs once more at L\* + 1 lines, even past
+`MAX_LINES`, and lists the proofs it finds there too (`longer`). It shares
+the sequent's one budget: when the budget runs out in that run, `cut` is
+set and the proofs found until then are kept, while L\* and its proofs
+stand. A goal-directed proof rarely has exactly one line more: a detour
+through a subproof adds its assumption and the line that closes it, so the
+list at L\* + 1 is often empty (`test_longer`).
+
 An audit measures that gap over candidate proofs
 (`nd_sandbox/eval/audit.py`). It writes the rules of `format.md` as an
 answer set program whose formulas are the candidates, and asks `clingo`
@@ -123,6 +131,29 @@ have different keys. Commutative variants are distinct keys because their
 proofs differ: p, p→q ⊢ p∧q and p, p→q ⊢ q∧p are different theorems,
 while ⊢ p∧q and ⊢ q∧p are the same one, since renaming p and q turns one
 into the other.
+
+## Exact likelihood
+
+`python -m nd_sandbox.eval.likelihood <ckpt> <rows.jsonl> --out_dir=<dir>
+[--take= --split= --upper=<pass@k run.json>]` bounds P from below
+(`nd_sandbox/eval/likelihood.py`). Distinct accepted texts are disjoint
+events, so P is at least the summed probability the model gives to any set
+of them. The set is the oracle's proofs at L\* and at L\* + 1 (`search`
+with `longer`), each passed through `check`, the header test and the truth
+table; the row's L\* must be the oracle's. A text longer than the block is
+left out and counted, since it cannot be sampled. Per theorem the run file
+gives L\*, the proofs at L\* and at L\* + 1, whether that search was cut,
+the texts left out, their log mass and the lower bound, 0 when no text is
+kept.
+
+With `--upper`, the bound is reported beside the exact one-sided upper
+bound of a pass@k run (`nd_sandbox/eval/reach.py`, `upper`, which the rule
+of three approximates at zero accepted), with its samples and accepted
+count, so the two bracket P. The pass@k run must be finished, from a clean
+tree, of the same checkpoint and rows file by SHA-256 and the same take and
+split, and must score every theorem; otherwise nothing is written. A
+theorem whose lower bound exceeds its upper bound is counted, not refused,
+since the upper bound holds at `CONFIDENCE` only.
 
 ## Proof quality
 

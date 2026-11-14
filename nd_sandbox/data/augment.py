@@ -172,6 +172,8 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
     out: list[Row] = []
     for p, r in zip(runs, rs, strict=True):
         got: set[str] = set()
+        if not (p / "proofs.jsonl").exists():
+            raise ValueError(f"{p}: no proofs.jsonl, a run of a driver before the proofs file")
         for x in read(p / "proofs.jsonl"):
             k = x["key"]
             t = by.get(k)

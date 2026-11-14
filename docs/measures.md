@@ -178,13 +178,17 @@ K augmentation rows, and its last batch may hold fewer. The arms `rl`, `oracle` 
 augmentation of `data.md`; the arm `none` trains on training rows alone
 for the steps of an arm whose K is the row count the card lists for
 `h2-rl.jsonl`, with the same learning-rate decay. The arms are equal in
-rows, and their tokens are reported. Each arm runs seeds 0, 1 and 2, and
+rows, and their tokens are reported. The `gen` arm holds generator proofs
+of other theorems at nesting up to 2, not of S, because the generator
+cannot target a sequent and the split rows keep no generator text; it
+differs from the other arms in its theorems as well as its proofs. Each arm runs seeds 0, 1 and 2, and
 the next rung's RL starts from each.
 
 `python -m nd_sandbox.eval.h2 runs/h2 --out <dir>` builds the H2 table
 (`nd_sandbox/eval/h2.py`) from those supervised run files and the RL runs
 on the next rung that start from them, all under `runs/h2`, apart from
-the round-one runs, which are of an earlier commit. An RL run is read with the
+the round-one runs, which are of an earlier commit whose driver writes
+`proofs.jsonl`. An RL run is read with the
 supervised run file beside its checkpoint. Per RL run:
 
 - **Solved**: the fraction of the next rung's RL-test theorems solved at

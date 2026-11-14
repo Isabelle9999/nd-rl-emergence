@@ -155,7 +155,8 @@ follows for every training size, and results are reported both ways.
 `nd_sandbox/data/augment.py` builds the data of the second hypothesis from
 the round-one RL runs of one bucket. The RL driver writes every accepted
 training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
-once per theorem and text. S is the set of theorems the runs discovered,
+once per theorem and text; the round-one runs must come from a commit whose
+driver writes `proofs.jsonl`, and a run without the file is refused. S is the set of theorems the runs discovered,
 pooled across seeds: every run must be finished, run on a clean tree, from
 one commit and one init checkpoint by SHA-256, with equal configs except
 seed and output directory, distinct seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
@@ -190,7 +191,10 @@ skeleton:
 - `h2-gen.jsonl`: every proof generated with the training parameters and
   `max_nesting=2`, flat or nested, from a seed base the split build at
   seed 0 does not use, that holds neither a validation nor a control key,
-  the first per theorem and skeleton, as in the RL file.
+  the first per theorem and skeleton, as in the RL file. These are
+  generator proofs of other theorems, not of S, in the same number of rows:
+  the generator cannot target a sequent, and the bucket rows keep no
+  generator text.
 
 One leak rule holds for all three: a row whose proof covers a held-out
 theorem of the main experiment outside S, of either RL split, is dropped and

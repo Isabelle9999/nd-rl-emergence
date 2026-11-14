@@ -411,6 +411,12 @@ def test_collect_refuses(tmp_path: Path):
             lambda rs: edit(rs[1], init),
         ),
         (ValueError, "halted by the guard", lambda rs: edit(rs[0], halt)),
+        # a run of a driver that writes no proofs file
+        (
+            ValueError,
+            "rl-2: no proofs.jsonl, a run of a driver before the proofs file",
+            lambda rs: (rs[2] / "proofs.jsonl").unlink(),
+        ),
         (RuntimeError, "not an rl-train theorem", lambda rs: add(rs[0], k("reit-nested"), REIT, 1)),
         (
             RuntimeError,

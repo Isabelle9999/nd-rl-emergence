@@ -3,10 +3,10 @@ from one checkpoint at one commit on one training and one validation file, of on
 arm and augmentation, at the contract's share and passes, the none arm first and on no
 augmentation, one size of augmentation for every other arm and one digest per arm, each in the
 current card; each rl run read with the supervised run file
-beside its checkpoint; per seed the rl-test fraction solved at the last eval and reached at step
-0, and the first eval whose rl-train solved count reaches the last one's, the rl seed its
-supervised seed; per arm the mean and a 95% t interval across seeds, none unless the seeds are
-exactly the contract's 0 to SEEDS - 1
+beside its checkpoint; per seed the rl-test fraction solved at the last eval, with every theorem
+and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
+rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
+and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1
 
 python -m nd_sandbox.eval.h2 <runs dir> --out=<dir>"""
 
@@ -39,8 +39,9 @@ COLUMNS = (
     "solved",
     "start",
     "converge B",
+    "solved, uncovered",
 )
-PER = ("arm", "seed", "solved", "start", "converge step", "converge B")
+PER = ("arm", "seed", "solved", "start", "converge step", "converge B", "solved, uncovered")
 
 
 def supervised(name: str, r: Run) -> Run:
@@ -67,10 +68,13 @@ def measures(r: Run) -> Run:
         raise ValueError("other rl-test theorems at step 0 than at the last eval")
     n = [sum(figures.solved(v) for v in figures.tests(e, "rl-train").values()) for e in ev]
     at = next(e for e, k in zip(ev, n, strict=True) if k >= n[-1])
+    # without the theorems a rewarded rollout covered, none when it covered every one
+    keep = set(last) - set(r["covered"])
     return {
         "solved": sum(figures.solved(v) for v in last.values()) / len(last),
         "start": sum(v["c"] > 0 for v in zero.values()) / len(zero),
         "converge": {"step": at["step"], "B": at["B"]} if n[-1] else None,
+        "uncovered": sum(figures.solved(last[k]) for k in keep) / len(keep) if keep else None,
     }
 
 
@@ -166,6 +170,7 @@ def h2(root: Path) -> Run:
             if not g:
                 continue
             cs = [x["converge"] for x in g]
+            us = [x["uncovered"] for x in g]
             # none unless the seeds are the contract's
             ok = sorted(x["seed"] for x in g) == list(range(SEEDS))
             out.append(
@@ -182,6 +187,10 @@ def h2(root: Path) -> Run:
                     # unmeasured unless every seed converged
                     "converge": interval([x["B"] for x in cs if x])
                     if ok and None not in cs
+                    else None,
+                    # unmeasured unless every seed left one uncovered
+                    "uncovered": interval([u for u in us if u is not None])
+                    if ok and None not in us
                     else None,
                     "runs": g,
                 }
@@ -204,16 +213,17 @@ def md(f: Run) -> str:
         for x in xs:
             out.append(
                 f"| {x['arm']} | {x['seeds']} of {x['required']} | {x['rows']} | {x['tokens']} | "
-                f"{cell(x['solved'], 3)} | {cell(x['start'], 3)} | {cell(x['converge'], 0)} |"
+                f"{cell(x['solved'], 3)} | {cell(x['start'], 3)} | {cell(x['converge'], 0)} | "
+                f"{cell(x['uncovered'], 3)} |"
             )
         out += ["", "| " + " | ".join(PER) + " |", "|" + "---|" * len(PER)]
         for x in xs:
             for r in x["runs"]:
-                cv = r["converge"]
+                cv, u = r["converge"], r["uncovered"]
                 at = ("missing", "missing") if cv is None else (cv["step"], cv["B"])
                 out.append(
                     f"| {x['arm']} | {r['seed']} | {r['solved']:.3f} | {r['start']:.3f} | "
-                    f"{at[0]} | {at[1]} |"
+                    f"{at[0]} | {at[1]} | {'missing' if u is None else f'{u:.3f}'} |"
                 )
         out.append("")
     if f["skipped"]:

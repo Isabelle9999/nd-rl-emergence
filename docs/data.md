@@ -189,7 +189,8 @@ skeleton:
   theorem's L\*.
 - `h2-gen.jsonl`: every proof generated with the training parameters and
   `max_nesting=2`, flat or nested, from a seed base the split build at
-  seed 0 does not use, that holds neither a validation nor a control key.
+  seed 0 does not use, that holds neither a validation nor a control key,
+  the first per theorem and skeleton, as in the RL file.
 
 One leak rule holds for all three: a row whose proof covers a held-out
 theorem of the main experiment outside S, of either RL split, is dropped and
@@ -206,7 +207,9 @@ S, its proofs before and after the leak rule and deduplication, the
 theorems solved at step 0, the theorems of S with no step-0 evidence
 (outside every step-0 eval, or solved on their first draw of one group),
 each augmentation's rows before the cut, drops
-and tokens, K, the generator seed, and the SHA-256 of every file.
+(a repeat of a theorem and skeleton counted as a duplicate, after the leak
+rule; none for the oracle, whose file holds one proof per skeleton of each
+theorem as found) and tokens, K, the generator seed, and the SHA-256 of every file.
 
 ## The build
 

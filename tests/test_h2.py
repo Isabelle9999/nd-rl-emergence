@@ -135,13 +135,23 @@ def test_reach_and_convergence(tmp_path: Path):
     ck.write_bytes(b"x")
     # a and b solved at the end, b alone accepted at step 0; rl-train at 2 first at step 2
     got = h2.measures(make(0, ck))
-    assert got == {"solved": 2 / 3, "start": 1 / 3, "converge": {"step": 2, "B": 200}}
+    assert got == {
+        "solved": 2 / 3,
+        "start": 1 / 3,
+        "converge": {"step": 2, "B": 200},
+        "uncovered": 2 / 3,
+    }
     # the final count first reached at step 1
     flat = (*EVALS[:2], {**EVALS[2], "e": 0})
     assert h2.measures(make(0, ck, flat))["converge"] == {"step": 1, "B": 100}
     # none solved at the end: no convergence
     none = tuple({**e, "d": 0, "e": 0} for e in EVALS)
-    assert h2.measures(make(0, ck, none)) == {"solved": 2 / 3, "start": 1 / 3, "converge": None}
+    assert h2.measures(make(0, ck, none)) == {
+        "solved": 2 / 3,
+        "start": 1 / 3,
+        "converge": None,
+        "uncovered": 2 / 3,
+    }
     # solved at step 0 and kept
     early = tuple({**e, "d": 150} for e in EVALS)
     assert h2.measures(make(0, ck, early))["converge"] == {"step": 2, "B": 200}
@@ -159,6 +169,47 @@ def test_reach_and_convergence(tmp_path: Path):
     del r["evals"][-1]["theorem"]["c"]
     with pytest.raises(ValueError, match="2 rl-test theorems evaluated, the contract asks 3"):
         h2.measures(r)
+
+
+def test_uncovered(tmp_path: Path):
+    ck = tmp_path / "ckpt.pt"
+    ck.write_bytes(b"x")
+    at = {"step": 1, "B": 100}
+    # a, solved, covered by a rewarded rollout: solved unchanged, uncovered b of b and c
+    r = make(0, ck)
+    r["covered"] = {"a": at}
+    got = h2.measures(r)
+    assert (got["solved"], got["uncovered"]) == (2 / 3, 1 / 2)
+    # c, unsolved, covered: a and b of a and b
+    r["covered"] = {"c": at}
+    assert h2.measures(r)["uncovered"] == 1.0
+    # every one covered: none
+    r["covered"] = dict.fromkeys("abc", at)
+    assert h2.measures(r)["uncovered"] is None
+    # per arm over seeds, one seed's a covered
+    root = tmp_path / "runs"
+    tree(root, ("rl",))
+    p = root / "h2-rl-1-n3" / "run.json"
+    x = json.loads(p.read_text(encoding="utf-8"))
+    p.write_text(json.dumps({**x, "covered": {"a": at}}), "utf-8")
+    (row,) = h2.h2(root)["h2"]
+    assert row["solved"] == {"mean": 2 / 3, "low": 2 / 3, "high": 2 / 3}
+    w = 4.303 * (1 / 6) / math.sqrt(3) / math.sqrt(3)
+    want = {"mean": 11 / 18, "low": 11 / 18 - w, "high": 11 / 18 + w}
+    assert row["uncovered"] == pytest.approx(want)
+    assert h2.interval([2 / 3, 1 / 2, 2 / 3]) == pytest.approx(want)
+    text = h2.md(h2.h2(root))
+    assert "solved | start | converge B | solved, uncovered |\n" in text
+    assert "| rl | 1 | 0.667 | 0.333 | 2 | 200 | 0.500 |" in text
+    assert "| rl | 0 | 0.667 | 0.333 | 2 | 200 | 0.667 |" in text
+    # a seed with every one covered: the arm's uncovered not measured, its solved kept
+    p.write_text(json.dumps({**x, "covered": dict.fromkeys("abc", at)}), "utf-8")
+    (row,) = h2.h2(root)["h2"]
+    assert row["uncovered"] is None
+    assert row["solved"] == {"mean": 2 / 3, "low": 2 / 3, "high": 2 / 3}
+    text = h2.md(h2.h2(root))
+    assert "| rl | 1 | 0.667 | 0.333 | 2 | 200 | missing |" in text
+    assert "| 200 [200, 200] | not measured |\n" in text
 
 
 def test_matched_size(tmp_path: Path):
@@ -245,9 +296,8 @@ def test_main(tmp_path: Path):
         ps = [root / f"h2-{x['arm']}-{s}-n3" / "run.json" for s in range(SEEDS)]
         runs = [json.loads(p.read_text(encoding="utf-8")) for p in ps]
         assert [r["seed"] for r in x["runs"]] == [0, 1, 2]
-        assert [{k: r[k] for k in ("solved", "start", "converge")} for r in x["runs"]] == [
-            h2.measures(r) for r in runs
-        ]
+        ms = ("solved", "start", "converge", "uncovered")
+        assert [{k: r[k] for k in ms} for r in x["runs"]] == [h2.measures(r) for r in runs]
         got_x = (x["bucket"], x["seeds"], x["required"], x["rows"], x["tokens"])
         assert got_x == ("n3", 3, SEEDS, AUG, TOKENS)
         assert x["sha256"] == sha(x["arm"])
@@ -256,7 +306,10 @@ def test_main(tmp_path: Path):
         assert x["converge"] == {"mean": 200, "low": 200, "high": 200}
     text = (tmp_path / "a" / "h2.md").read_text(encoding="utf-8")
     assert text == h2.md(got)
-    head = "| arm | seeds | augmentation rows | augmentation tokens | solved | start | converge B |"
+    head = (
+        "| arm | seeds | augmentation rows | augmentation tokens | solved | start | converge B | "
+        "solved, uncovered |"
+    )
     assert text.startswith(f"## n3\n\n{head}\n")
     row = f"| rl | 3 of 3 | {AUG} | {TOKENS} | 0.667 [0.667, 0.667] | 0.333 [0.333, 0.333] |"
     assert row in text

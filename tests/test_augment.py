@@ -558,6 +558,50 @@ def test_gen_nesting_at_most_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "nesting below 2" not in augment.DROPS
 
 
+def made(text: str) -> Proof:
+    h = header(text.split())
+    assert h is not None
+    g, ps = h[0].goal, h[0].prems
+    return Proof(text, g, ps, text.count("."), grpo.nesting(text), key(g, ps))
+
+
+def test_gen_dedupe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the padded contraposition, the plain one of its skeleton, itself again, and one citing the
+    # reiteration: the first and the last kept, the two repeats counted
+    monkeypatch.setattr(augment, "SHARD", 300)
+    ct = proof("contraposition")
+    xs = [made(t) for t in (PAD, ct, PAD, VIA)]
+    assert len({x.key for x in xs}) == 1
+    assert hashed(xs[0].key) != 0
+    real = augment.generate
+
+    def first(p: Params, n: int, seed: int) -> Iterator[Proof]:
+        if seed == 9 * 1_000_003:
+            yield from xs
+        yield from real(p, n, seed)
+
+    monkeypatch.setattr(augment, "generate", first)
+    drops: Counter[str] = Counter()
+    got = augment.gen(2, 0, Index([]), set(), drops)
+    assert [r["text"] for r in got] == [PAD, VIA]
+    assert [r["skeleton"] for r in got] == [skeleton(PAD), skeleton(VIA)]
+    assert drops == {"duplicate": 2}
+    # the real stream: every row its own theorem and skeleton, repeats counted
+    monkeypatch.setattr(augment, "generate", real)
+    drops = Counter()
+    got = augment.gen(200, 0, Index([]), set(), drops)
+    assert len({(r["key"], r["skeleton"]) for r in got}) == 200
+    assert drops["duplicate"] >= 1
+    # through build: the rl arm's repeats on the card, eight proofs less two
+    data, runs = home(tmp_path)
+    card = augment.build(runs, data)
+    assert re.search(r"^\| rl \| 6 \| 0 \| 0 \| 0 \| 2 \|", card, re.M)
+    assert re.search(r"^\| oracle \| 7 \| 0 \| 0 \| 0 \| 0 \|", card, re.M)
+    assert "| arm | rows before the cut | " + " | ".join(augment.DROPS) + " | tokens |" in card
+    gen = read(data / FILES["gen"])
+    assert len({(r["key"], r["skeleton"]) for r in gen}) == len(gen) == 6
+
+
 def test_gen_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(augment, "SHARD", 300)
     data, runs = home(tmp_path)

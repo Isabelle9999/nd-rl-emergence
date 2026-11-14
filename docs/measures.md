@@ -189,7 +189,9 @@ supervised run file beside its checkpoint. Per RL run:
 
 - **Solved**: the fraction of the next rung's RL-test theorems solved at
   the last eval, solved as the contract defines it; at least
-  `RL_TEST_MIN` of them.
+  `RL_TEST_MIN` of them. **Solved, uncovered** is the same fraction
+  without the RL-test theorems a rewarded rollout of the run covered, as
+  the H1 table reports it, and none when a rollout covered every one.
 - **Start**: the same fraction before RL, at step 0, except that a theorem
   counts at c > 0 among its `P_SAMPLES` samples, not only when solved.
 - **Converge B**: the B of the first eval whose count of solved RL-train
@@ -201,8 +203,9 @@ mean of each measure over seeds with a 95% interval, the mean plus or minus
 the 0.975 quantile of t with one degree of freedom fewer than the seeds,
 times the sample standard deviation over the root of the number of seeds;
 one seed gives a mean and no interval. Converge B is not measured unless
-every seed converged. An arm whose seeds are not exactly 0 to `SEEDS` − 1,
-fewer, more or others, reports solved, start and converge B as not
+every seed converged, and solved, uncovered unless every seed has it. An
+arm whose seeds are not exactly 0 to `SEEDS` − 1,
+fewer, more or others, reports every measure as not
 measured, as the H1 table does, and still lists each seed's values. Every
 RL run's seed is its supervised run's seed.
 

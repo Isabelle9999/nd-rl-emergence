@@ -1,7 +1,7 @@
 """the theorems round-one rl discovered after step 0, pooled across the contract's seeds with every
 accepted proof; three equal-size augmentations of them: rl proofs deduplicated by key and skeleton,
-oracle proofs, generator proofs at max_nesting 2, none covering a held-out theorem outside them;
-nothing written on a refusal
+oracle proofs, generator proofs at max_nesting 2 deduplicated alike, none covering a held-out
+theorem outside them; nothing written on a refusal
 
 python -m nd_sandbox.data.augment <run dir> ... --data=data [--seed=0]"""
 
@@ -25,7 +25,7 @@ MAIN = ("long", "n2", "n2-long", "n3", "n3-long")
 GEN = Params(max_nesting=2)
 POOL = "h2-s.jsonl"
 FILES = {"rl": "h2-rl.jsonl", "oracle": "h2-oracle.jsonl", "gen": "h2-gen.jsonl"}
-DROPS = ("validation key", "control key", "covers a held-out theorem")
+DROPS = ("validation key", "control key", "covers a held-out theorem", "duplicate")
 # the contract's seeds, s needs every one
 SEEDS = 3
 # the reward's message, before the proof
@@ -259,8 +259,10 @@ def oracle(s: Sequence[Row]) -> list[Row]:
 
 
 def gen(n: int, seed: int, avoid: Index, skip: set[str], drops: Counter[str]) -> list[Row]:
-    # generator proofs at max_nesting 2, in the stream seeding of the splits, to exactly n
+    # generator proofs at max_nesting 2, in the stream seeding of the splits, to exactly n, the
+    # first per key and skeleton
     out: list[Row] = []
+    seen: set[tuple[str, str]] = set()
     k = 0
     while True:
         for x in generate(GEN, SHARD, (seed + 9) * 1_000_003 + k):
@@ -272,8 +274,12 @@ def gen(n: int, seed: int, avoid: Index, skip: set[str], drops: Counter[str]) ->
                 drops[DROPS[1]] += 1
             elif avoid.covered(x):
                 drops[DROPS[2]] += 1
+            elif (x.key, skeleton(x.text)) in seen:
+                drops[DROPS[3]] += 1
             else:
-                out.append(row(x, text=x.text, skeleton=skeleton(x.text)))
+                r = row(x, text=x.text, skeleton=skeleton(x.text))
+                seen.add((x.key, r["skeleton"]))
+                out.append(r)
         k += 1
 
 
@@ -304,7 +310,9 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
         for x in sorted(pooled, key=lambda x: (x["key"], x["seed"], x["step"], x["text"]))
     ]
     # the leak rule before deduplication, so a clean proof of a leaking skeleton stays
-    kept = dedupe(clean(pool, avoid, drops["rl"]))
+    cleaned = clean(pool, avoid, drops["rl"])
+    kept = dedupe(cleaned)
+    drops["rl"][DROPS[3]] = len(cleaned) - len(kept)
     arms = {
         "rl": [entry(by[x["key"]], x["text"]) for x in kept],
         "oracle": clean(oracle(s), avoid, drops["oracle"]),

@@ -4,6 +4,7 @@ what it refuses, deduplication, the three arms, the leak rule, equal sizes and t
 import hashlib
 import json
 import re
+import shutil
 from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 from nd_sandbox.data import augment
 from nd_sandbox.data.augment import FILES, POOL, collect, dedupe, skeleton, tree
 from nd_sandbox.data.splits import Index, hashed, seq
+from nd_sandbox.eval.contract import SEEDS
 from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.generator import Params, Proof
@@ -96,7 +98,8 @@ def k(name: str) -> str:
 
 
 def home(root: Path) -> tuple[Path, list[Path]]:
-    # the bucket files, and two round-one runs over n2 with their proofs
+    # the bucket files, and the contract's round-one runs over n2 with their proofs, the last
+    # with none
     data = root / "data"
     data.mkdir(parents=True)
     n2 = [
@@ -133,7 +136,8 @@ def home(root: Path) -> tuple[Path, list[Path]]:
         ),
     }
     runs: list[Path] = []
-    for s, (ps, first) in plan.items():
+    for s in range(SEEDS):
+        ps, first = plan.get(s, ([], {}))
         out = root / f"rl-{s}"
         out.mkdir()
         lines(
@@ -347,8 +351,10 @@ def test_collect_one_commit(tmp_path: Path):
     msg = f"run files from 2 commits: {'0' * 40}, {'1' * 40}"
     with pytest.raises(ValueError, match=re.escape(msg)):
         collect(runs, data)
-    # one run alone, at either commit
-    assert collect(runs[1:], data)[0]
+    # every run at the other commit
+    for p in runs:
+        edit(p, other)
+    assert collect(runs, data)[0]
 
 
 def test_collect_refuses(tmp_path: Path):
@@ -725,15 +731,71 @@ def test_build_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(augment, "SHARD", 300)
     data, runs = home(tmp_path)
     # two arms with one digest: the oracle's rows the rl ones
-    s, pooled, _ = collect(runs[:1], data)
-    by = {r["key"]: r for r in s}
-    same = [augment.entry(by[x["key"]], x["text"]) for x in dedupe(pooled)]
-    monkeypatch.setattr(augment, "oracle", lambda s: same)
+    monkeypatch.setattr(augment, "oracle", lambda s: same(runs, data))
     with pytest.raises(RuntimeError, match="two augmentations with one sha-256"):
-        augment.build(runs[:1], data)
+        augment.build(runs, data)
     monkeypatch.setattr(augment, "oracle", lambda s: [])
     with pytest.raises(ValueError, match=r"no rows to cut to: rl \d+, oracle 0"):
-        augment.build(runs[:1], data)
+        augment.build(runs, data)
+
+
+def same(runs: list[Path], data: Path) -> list[dict[str, Any]]:
+    # the rl arm's rows
+    s, pooled, _ = collect(runs, data)
+    by = {r["key"]: r for r in s}
+    return [augment.entry(by[x["key"]], x["text"]) for x in dedupe(pooled)]
+
+
+def test_refused_build_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a carded build, then a refused one: every file as the first wrote it
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    augment.build(runs, data)
+    raw = {f: (data / f).read_bytes() for f in [POOL, *FILES.values()]}
+    rows = same(runs, data)
+    assert rows != read(data / FILES["oracle"])
+    monkeypatch.setattr(augment, "oracle", lambda s: rows)
+    with pytest.raises(RuntimeError, match="two augmentations with one sha-256"):
+        augment.build(runs, data, seed=1)
+    assert {f: (data / f).read_bytes() for f in raw} == raw
+    # none written in a fresh directory
+    data, runs = home(tmp_path / "fresh")
+    with pytest.raises(RuntimeError, match="two augmentations with one sha-256"):
+        augment.build(runs, data)
+    assert not any((data / f).exists() for f in raw)
+
+
+def test_oracle_unknown_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # no proof within the oracle's line bound: the label unknown, refused
+    data, runs = home(tmp_path)
+    s = collect(runs, data)[0]
+    monkeypatch.setattr(augment, "search", lambda g, ps: search(g, ps, max_lines=2))
+    ln = s[0]["lines"]
+    assert ln > 2
+    with pytest.raises(ValueError, match=re.escape(f"the oracle gives L* unknown, the row {ln}")):
+        augment.oracle(s)
+
+
+def test_collect_needs_contract_seeds(tmp_path: Path):
+    # the contract's seeds: one short, another, one more
+    assert augment.SEEDS == SEEDS
+    data, runs = home(tmp_path)
+    with pytest.raises(ValueError, match=re.escape("seeds [0, 1], the contract's 0 to 2")):
+        collect(runs[:2], data)
+
+    def other(r: dict[str, Any]) -> None:
+        r["config"]["seed"] = r["seed"] = 5
+
+    edit(runs[2], other)
+    with pytest.raises(ValueError, match=re.escape("seeds [0, 1, 5], the contract's 0 to 2")):
+        collect(runs, data)
+    data, runs = home(tmp_path / "more")
+    more = runs[2].with_name("rl-3")
+    shutil.copytree(runs[2], more)
+    edit(more, other)
+    with pytest.raises(ValueError, match=re.escape("seeds [0, 1, 2, 5], the contract's 0 to 2")):
+        collect([*runs, more], data)
+    assert collect(runs, data)[0]
 
 
 def test_build_checks_gen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

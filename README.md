@@ -7,8 +7,8 @@ proofs is optimized against an exact proof checker on theorems requiring
 nested subproofs, a structure absent from its training data. The project
 measures three things: whether RL reaches those theorems when
 compute-matched sampling from the supervised model does not, whether the
-proofs it discovers are as informative as textbook proofs when a fresh model
-is trained on them, and whether feeding each round's discoveries into the
+proofs it discovers are as informative as textbook proofs when the trained
+model is fine-tuned on them, and whether feeding each round's discoveries into the
 next round's training compounds or saturates.
 
 Everything that decides a result is exact and reproducible: the checker is

@@ -2,6 +2,7 @@
 the dataset card, the overrides, the block limit, early stopping, the learning rate, gradient
 accumulation and clipping"""
 
+import copy
 import hashlib
 import json
 import math
@@ -731,8 +732,11 @@ def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert [s["lr"] for s in steps] == [[lr * (1 - i / 12)] * 2 for i in range(12)]
     assert [(e["iter"], e["lr"]) for e in run["evals"]] == [(0, lr), (12, 0.0)]
     assert (run["config"]["warmup_iters"], run["config"]["min_lr"]) == (0, 0.0)
-    # the init's weights at the start: its best eval's validation loss
+    # the init's weights at the start: its best eval's validation loss, and its training loss on
+    # the training rows alone
+    best = next(e for e in src["evals"] if e["iter"] == src["best_iter"])
     assert run["evals"][0]["val"] == src["best_val_loss"]
+    assert run["evals"][0]["train"] == best["train"]
     assert run["data"]["aug"] == {
         "path": str(tmp_path / "aug.jsonl"),
         "rows": 6,
@@ -758,6 +762,45 @@ def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     train(cfg(tmp_path, *over, "--seed=1", f"--out_dir={tmp_path / 'c'}"))
     assert len(seen) == 12
     assert seen != a
+
+
+def test_finetune_optimizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # at the first step, before it: the init run's adam moments, a fresh run's none
+    setup(tmp_path)
+    ck = first(tmp_path)
+    saved = torch.load(ck)["optimizer"]
+    assert saved["state"]
+    aug(tmp_path)
+    made: list[torch.optim.Optimizer] = []
+    starts: list[dict[str, Any]] = []
+    make = GPT.configure_optimizers
+
+    def wrap(self: GPT, *a: Any) -> torch.optim.Optimizer:
+        opt = make(self, *a)
+        step = opt.step
+
+        def rec(*b: Any, **k: Any) -> Any:
+            if len(starts) < len(made):
+                starts.append(copy.deepcopy(opt.state_dict()))
+            return step(*b, **k)
+
+        monkeypatch.setattr(opt, "step", rec)
+        made.append(opt)
+        return opt
+
+    monkeypatch.setattr(GPT, "configure_optimizers", wrap)
+    over = (f"--init={ck}", "--arm=rl", "--aug_file=aug.jsonl")
+    run = train(cfg(tmp_path, *over, f"--out_dir={tmp_path / 'ft'}"))
+    train(cfg(tmp_path, "--max_iters=2", f"--out_dir={tmp_path / 'fresh'}"))
+    ft, fresh = starts
+    assert torch.equal(ft["state"][0]["exp_avg"], saved["state"][0]["exp_avg"])
+    assert torch.equal(ft["state"][0]["step"], saved["state"][0]["step"])
+    assert float(saved["state"][0]["step"]) > 0
+    assert fresh["state"] == {}
+    # the hyperparameters of the init run, the lr the fine-tune's
+    for g, h in zip(ft["param_groups"], saved["param_groups"], strict=True):
+        assert {**g, "lr": h["lr"]} == h
+        assert g["lr"] == run["evals"][0]["lr"]
 
 
 def test_finetune_refuses(tmp_path: Path):

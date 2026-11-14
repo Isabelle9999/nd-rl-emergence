@@ -1,7 +1,8 @@
 """the h2 table from the run files of the rl driver: per rung and arm, supervised runs fine-tuned
-from one checkpoint, of one config but their arm and augmentation, at the contract's share and
-passes, the none arm first and on no augmentation, one size of augmentation for every other arm
-and one digest per arm, each in the current card; each rl run read with the supervised run file
+from one checkpoint at one commit on one training and one validation file, of one config but their
+arm and augmentation, at the contract's share and passes, the none arm first and on no
+augmentation, one size of augmentation for every other arm and one digest per arm, each in the
+current card; each rl run read with the supervised run file
 beside its checkpoint; per seed the rl-test fraction solved at the last eval and reached at step
 0, and the first eval whose rl-train solved count reaches the last one's, the rl seed its
 supervised seed; per arm the mean and a 95% t interval across seeds, none unless the seeds are
@@ -91,6 +92,10 @@ def h2(root: Path) -> Run:
     sums: dict[str, set[str]] = {}
     augs: dict[str, Run] = {}
     inits: set[str] = set()
+    # the supervised runs' commits, training and validation digests
+    commits: set[str] = set()
+    trains: set[str] = set()
+    vals: set[str] = set()
     cfgs: dict[str, tuple[Run, Run]] = {}
     for name, r in runs:
         c = r["config"]
@@ -113,6 +118,9 @@ def h2(root: Path) -> Run:
         if s.get("init") is None:
             raise ValueError(f"{name}: its supervised run is not fine-tuned")
         inits.add(s["init"]["sha256"])
+        commits.add(s["commit"])
+        trains.add(s["data"]["train"]["sha256"])
+        vals.add(s["data"]["val"]["sha256"])
         got, want = (s["config"]["aug_share"], s["config"]["aug_passes"]), (AUG_SHARE, AUG_PASSES)
         if got != want:
             raise ValueError(f"{name}: share and passes {got}, the contract's {want}")
@@ -135,6 +143,10 @@ def h2(root: Path) -> Run:
         rows[k] = {**keep, **measures(r)}
     if len(inits) > 1:
         raise ValueError(f"supervised runs from {len(inits)} init checkpoints")
+    # only the augmentation differs
+    for what, xs in (("commits", commits), ("training files", trains), ("validation files", vals)):
+        if len(xs) > 1:
+            raise ValueError(f"supervised runs from {len(xs)} {what}: {', '.join(sorted(xs))}")
     if len(sizes) > 1:
         raise ValueError(f"augmentations of unequal size: {sorted(sizes)} rows")
     for a, ds in sums.items():

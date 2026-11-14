@@ -1,6 +1,7 @@
-"""the theorems round-one rl discovered after step 0, pooled across seeds with every accepted
-proof; three equal-size augmentations of them: rl proofs deduplicated by key and skeleton, oracle
-proofs, generator proofs at max_nesting 2, none covering a held-out theorem outside them
+"""the theorems round-one rl discovered after step 0, pooled across the contract's seeds with every
+accepted proof; three equal-size augmentations of them: rl proofs deduplicated by key and skeleton,
+oracle proofs, generator proofs at max_nesting 2, none covering a held-out theorem outside them;
+nothing written on a refusal
 
 python -m nd_sandbox.data.augment <run dir> ... --data=data [--seed=0]"""
 
@@ -12,7 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from nd_sandbox.data.splits import SHARD, Index, Row, Seq, hashed, row, seq, write
+from nd_sandbox.data.splits import SHARD, Index, Row, Seq, hashed, row, seq
 from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic.generator import Params, Proof, generate
 from nd_sandbox.logic.search import search
@@ -25,6 +26,8 @@ GEN = Params(max_nesting=2)
 POOL = "h2-s.jsonl"
 FILES = {"rl": "h2-rl.jsonl", "oracle": "h2-oracle.jsonl", "gen": "h2-gen.jsonl"}
 DROPS = ("validation key", "control key", "covers a held-out theorem")
+# the contract's seeds, s needs every one
+SEEDS = 3
 # the reward's message, before the proof
 UNSOUND = "accepted and invalid: "
 
@@ -110,6 +113,11 @@ def read(path: Path) -> list[Row]:
     return [json.loads(x) for x in path.read_bytes().splitlines()]
 
 
+def lines(rows: Sequence[Row]) -> bytes:
+    # as splits.write writes them
+    return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows).encode()
+
+
 def run(path: Path) -> dict[str, Any]:
     return json.loads((path / "run.json").read_text(encoding="utf-8"))
 
@@ -145,6 +153,8 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
         if c["seed"] in seeds:
             raise ValueError(f"{p}: seed {c['seed']} repeated")
         seeds.add(c["seed"])
+    if sorted(seeds) != list(range(SEEDS)):
+        raise ValueError(f"seeds {sorted(seeds)}, the contract's 0 to {SEEDS - 1}")
     if len(commits) > 1:
         raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
     # one supervised model, so step 0 is the same for every run
@@ -309,12 +319,15 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     for rs in arms.values():
         for r in rs:
             sound(r["text"], seq(r))
-    sums = {POOL: write(data_dir / POOL, pool)}
-    for a, f in FILES.items():
-        sums[f] = write(data_dir / f, arms[a])
+    # every file's bytes and digest, the refusal before any is written
+    files = {POOL: pool, **{f: arms[a] for a, f in FILES.items()}}
+    raw = {f: lines(rs) for f, rs in files.items()}
+    sums = {f: {str(len(files[f])): hashlib.sha256(b).hexdigest()} for f, b in raw.items()}
     ds = [sums[f][str(k)] for f in FILES.values()]
     if len(set(ds)) < len(ds):
         raise RuntimeError(f"two augmentations with one sha-256: {ds}")
+    for f, b in raw.items():
+        (data_dir / f).write_bytes(b)
     rs = [run(p) for p in runs]
     # s with no step-0 evidence: outside the step-0 eval, or solved on its first draw
     evald = {k for r in rs for k in r["evals"][0]["theorem"]}

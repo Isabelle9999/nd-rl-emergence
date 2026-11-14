@@ -1,6 +1,7 @@
 """the h2 table from run files written by hand in the rl driver's shape, each beside a supervised
 run file: solved, start and convergence, matched size, the interval, skipped runs, the command, the
-configs, the none arm, an arm on another file, supervised runs from other checkpoints"""
+configs, the none arm, an arm on another file, supervised runs from other checkpoints, commits or
+data"""
 
 import hashlib
 import json
@@ -89,7 +90,10 @@ def sup(
     # a supervised run file and its checkpoint, fine-tuned from init; '' arm for a run of no arm
     name = f"h2-{arm}-{seed}" if arm else f"sft-{seed}"
     f = FILES.get(arm, "")
-    data: dict[str, Any] = {"train": {"path": "data/train.jsonl", "rows": 100, "sha256": sha("t")}}
+    data: dict[str, Any] = {
+        "train": {"path": "data/train.jsonl", "rows": 100, "sha256": sha("t")},
+        "val": {"path": "data/val.jsonl", "rows": 10, "sha256": sha("v")},
+    }
     if f:
         x = {"path": f"data/{f}", "rows": rows, "tokens": TOKENS, "sha256": digest or sha(arm)}
         data["aug"] = {**x, "share": 0.296875, "passes": AUG_PASSES, "steps": 9}
@@ -106,6 +110,7 @@ def sup(
     }
     r = {
         "config": cfg,
+        "commit": "1" * 40,
         "clean": True,
         "stopped": "max_iters",
         "seed": seed,
@@ -397,3 +402,32 @@ def test_init_differs(tmp_path: Path):
         h2.h2(tmp_path)
     p.write_text(json.dumps({**s, "init": {**s["init"], "sha256": sha("sft-m")}}), "utf-8")
     assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["none", "rl", "gen"]
+
+
+def test_other_commit(tmp_path: Path):
+    # one arm fine-tuned at another commit, the others alike
+    tree(tmp_path, ("none", "rl", "gen"), 1)
+    p = tmp_path / "h2-gen-0" / "run.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    p.write_text(json.dumps({**s, "commit": "2" * 40}), "utf-8")
+    msg = f"supervised runs from 2 commits: {'1' * 40}, {'2' * 40}"
+    with pytest.raises(ValueError, match=msg):
+        h2.h2(tmp_path)
+    # the rl runs' commit is not the supervised runs'
+    p.write_text(json.dumps(s), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["none", "rl", "gen"]
+
+
+def test_other_train_data(tmp_path: Path):
+    # one arm fine-tuned on another training file, or with another validation file
+    tree(tmp_path, ("none", "rl"), 1)
+    p = tmp_path / "h2-rl-0" / "run.json"
+    for split, what in (("train", "training"), ("val", "validation")):
+        s = json.loads(p.read_text(encoding="utf-8"))
+        other = {**s["data"], split: {**s["data"][split], "sha256": sha("other")}}
+        p.write_text(json.dumps({**s, "data": other}), "utf-8")
+        ds = ", ".join(sorted([s["data"][split]["sha256"], sha("other")]))
+        with pytest.raises(ValueError, match=f"supervised runs from 2 {what} files: {ds}"):
+            h2.h2(tmp_path)
+        p.write_text(json.dumps(s), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["none", "rl"]

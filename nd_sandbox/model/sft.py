@@ -1,6 +1,7 @@
 """supervised training on the proof streams: the loss on the proof lines only, stopped early on the
-validation loss, a run file per run; or fine-tuning from a trained checkpoint, an augmentation a
-fixed share of every batch for a fixed number of passes, the learning rate decayed linearly to 0
+validation loss, a run file per run; or fine-tuning from a trained checkpoint and its optimizer, an
+augmentation a fixed share of every batch for a fixed number of passes, the learning rate decayed
+linearly to 0
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
@@ -274,6 +275,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     aug: dict[str, Any] = {}
     # augmentation rows per batch, and in the file
     k, na = round(c["aug_share"] * c["batch_size"]), 0
+    # the rows drawn: training rows, then any augmentation's
+    mix = tr
     ck: dict[str, Any] = {}
     if c["init"]:
         if not 0 < k <= c["batch_size"]:
@@ -284,7 +287,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             n = na = len(ao) - 1
             carded(af, n, a_sum, cards)
             # after the training rows, drawn by index
-            tr = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
+            mix = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
             aug = {"aug": {"path": str(af), "rows": na, "tokens": len(at), "sha256": a_sum}}
         else:
             # the none arm: the rl arm's rows, as its card line lists them
@@ -321,6 +324,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     opt = model.configure_optimizers(
         c["weight_decay"], c["learning_rate"], (c["beta1"], c["beta2"]), device_type
     )
+    # fine-tuning continues the init run's optimizer, its lr set each step
+    if ck:
+        opt.load_state_dict(ck["optimizer"])
     ckpt = out / "ckpt.pt"
     run: dict[str, Any] = {
         "config": c,
@@ -374,6 +380,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         # fine-tuning: at the start and the end only
         due = it == 0 if ft else it % c["eval_interval"] == 0
         if due or it == c["max_iters"]:
+            # on training rows alone, the same batches in every arm
             losses = estimate_loss(model, {"train": tr, "val": va}, c, ctx)
             run["evals"].append({"iter": it, "lr": lr, **losses})
             print(f"step {it}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
@@ -408,7 +415,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             pos += len(a)
             rest = torch.randint(c["train_size"], (c["batch_size"] - len(a),), generator=g)
             ix = torch.cat([a, rest])
-            x, y = batch(tr, ix, c["device"])
+            x, y = batch(mix, ix, c["device"])
             with ctx:
                 _, loss, _ = model(x, y)
             assert loss is not None

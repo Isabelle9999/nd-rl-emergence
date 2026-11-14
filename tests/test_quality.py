@@ -177,11 +177,6 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     q = quality.main(args)
     got = json.loads((out / "quality.json").read_bytes())
     assert got == q
-    pool = training(data / "train.jsonl", 2)[0]
-    memo: dict[Any, int | None] = {}
-    assert {a: x for a, x in got["arms"].items() if a != "rl"} == {
-        a: arm(read(data / f), pool, memo) for a, f in FILES.items() if a != "rl"
-    }
     # by hand: contraposition twice, the second with a cited reiteration, one line over its l*
     # of 6; excluded middle, its deep form, negi-in-impi and ore-in-impi once each, at l*; every
     # line reached; the two excluded middles one skeleton. distances to impe or andi over two
@@ -202,6 +197,44 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "mean distance": 47 / 6,
         "gaps": {"0": 5, "1": 1},
         "distances": {"6": 2, "7": 1, "9": 2, "10": 1},
+    }
+    # by hand: the oracle's six at l*, every line reached; contraposition 6, negi-in-impi 6,
+    # ore-in-impi 10, excluded middle 9, its deep form twice at 9 (an inner negation
+    # introduction, the excluded middle's skeleton, and an inner elimination)
+    assert got["arms"]["oracle"] == {
+        "rows": 6,
+        "theorems": 5,
+        "mean gap": 0.0,
+        "gap below 0": 0,
+        "unknown": 0,
+        "mean redundant": 0.0,
+        "with redundant": 0,
+        "skeletons": 5,
+        "diversity": 5 / 6,
+        "per theorem": 1.2,
+        "mean distance": 49 / 6,
+        "gaps": {"0": 6},
+        "distances": {"6": 2, "9": 3, "10": 1},
+    }
+    # by hand: six generator proofs of six theorems, every line reached; impe over two premises
+    # at l* 3, distance 0; ande of an impe at l* 4, 1; ori and ande of a premise at l* 2, 2 each
+    # (a relabel, a premise inserted); an iffi whose second case conjoins the premises, one line
+    # over its l* of 7, 5 (andi and its premises mapped); a negation elimination whose
+    # contradiction comes by ande and impe, three over its l* of 4, 4 (impe and two premises)
+    assert got["arms"]["gen"] == {
+        "rows": 6,
+        "theorems": 6,
+        "mean gap": 2 / 3,
+        "gap below 0": 0,
+        "unknown": 0,
+        "mean redundant": 0.0,
+        "with redundant": 0,
+        "skeletons": 6,
+        "diversity": 1.0,
+        "per theorem": 1.0,
+        "mean distance": 7 / 3,
+        "gaps": {"0": 4, "1": 1, "3": 1},
+        "distances": {"0": 1, "1": 1, "2": 2, "4": 1, "5": 1},
     }
     assert got["inputs"] == {
         **{f: {"rows": len(read(data / f)), "sha256": sha(data / f)} for f in FILES.values()},

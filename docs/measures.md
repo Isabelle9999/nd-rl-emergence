@@ -164,15 +164,17 @@ same inputs give the same bytes.
 
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
-model starts from the `sft_m.py` checkpoint, at the learning rate that
-run recorded at its best eval, decayed linearly to 0 with no warmup and
-no early stopping; the validation loss is recorded at the start and the
-end, and the last model is kept. Each batch holds k = round(`AUG_SHARE` ×
+model starts from the `sft_m.py` checkpoint and continues that run's
+optimizer state, at the learning rate that run recorded at its best eval,
+decayed linearly to 0 with no warmup and no early stopping; the training
+and validation losses are recorded at the start and the end, the training
+loss on training rows alone so that every arm is scored on the same
+batches, and the last model is kept. Each batch holds k = round(`AUG_SHARE` ×
 batch size) augmentation rows, the rest training rows drawn as in
 supervised training. The augmentation rows are taken in a shuffled order,
 one per pass, so every row is used exactly `AUG_PASSES` times; the run
-takes ⌈`AUG_PASSES` × K / k⌉ steps for K augmentation rows, and its last
-batch may hold fewer. The arms `rl`, `oracle` and `gen` each train on their
+takes ⌈`AUG_PASSES` × K / (k × `gradient_accumulation_steps`)⌉ steps for
+K augmentation rows, and its last batch may hold fewer. The arms `rl`, `oracle` and `gen` each train on their
 augmentation of `data.md`; the arm `none` trains on training rows alone
 for the steps of an arm whose K is the row count the card lists for
 `h2-rl.jsonl`, with the same learning-rate decay. The arms are equal in
@@ -211,7 +213,8 @@ and baselines, are skipped and listed as skipped.
 
 The command refuses a supervised run that is unfinished or from a dirty
 tree, not fine-tuned, or off the contract's share and passes; supervised
-runs fine-tuned from more than one checkpoint; a checkpoint changed since
+runs fine-tuned from more than one checkpoint, at more than one commit, or
+on more than one training or validation file by SHA-256; a checkpoint changed since
 the RL run read it; an arm not in the table or on another file than its
 own, `none` on any; augmentations of unequal size, an arm on two digests or
 two arms on one, and an augmentation the current card does not list at its
@@ -337,10 +340,11 @@ sampled from the supervised model per theorem.
 - H2: every arm fine-tunes the trained size M model with its augmentation
   at `AUG_SHARE` of each batch for `AUG_PASSES` passes, the learning rate
   annealed to 0. An augmentation about the size of S mixed uniformly into
-  the training rows is about 0.05% of training, too little to tell arms
-  apart. The established way to judge a small dataset is to continue
-  training a trained model on it at a fixed share, about 30%, with the
-  rest the default mix and the learning rate annealed to 0; each arm
+  the training rows is a small fraction of training, too little to tell
+  arms apart. The established way to judge a small dataset is to continue
+  training a trained model on it, optimizer included, at a fixed share,
+  `AUG_SHARE`, with the rest the default mix and the learning rate
+  annealed to 0; each arm
   starts from the same model, so no arm builds on another's training; and a
   few passes over repeated data are about as good as fresh data, where
   many passes over a small slice harm. The run files record the share and

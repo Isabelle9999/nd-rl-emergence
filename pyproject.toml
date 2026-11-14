@@ -62,7 +62,7 @@ skip_covered = true
 
 [tool.mutmut]
 source_paths = ["nd_sandbox/logic"]
-also_copy = ["nd_sandbox", "docs", "data/halbach", "configs"]
+also_copy = ["nd_sandbox", "docs", "data/halbach", "configs", "check.py"]
 pytest_add_cli_args_test_selection = ["tests/"]
 
 [tool.codespell]

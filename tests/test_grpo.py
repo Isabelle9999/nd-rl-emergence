@@ -1,0 +1,1114 @@
+"""the policy-gradient step on cpu: group-mean advantages, the clip ranges, the constant
+normalizer, the reference penalty, reward from check alone, the halt on an unsound acceptance,
+one update against the advantages"""
+
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+from statistics import median
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+from torch import Tensor
+
+from nd_sandbox.data.splits import Index, seq
+from nd_sandbox.data.tokenizer import IDS, encode
+from nd_sandbox.eval import figures, passk
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
+from nd_sandbox.logic import verifier
+from nd_sandbox.logic.formulas import covers, key, show
+from nd_sandbox.logic.truth import valid
+from nd_sandbox.logic.verifier import Result, check, derived, header
+from nd_sandbox.model import sft
+from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.rl import grpo
+from nd_sandbox.rl import rollout as rl
+from nd_sandbox.rl.grpo import advantages, loss, reward, update
+from nd_sandbox.rl.rollout import Batch, logps, pack
+
+CORPUS = Path(__file__).parent / "corpus"
+CONFIGS = Path(__file__).parent.parent / "configs"
+RUNGS = ("rl_n2.py", "rl_n3.py", "rl_rule.py")
+ABLATIONS = ("abl_group.py", "abl_temp.py", "abl_kl.py", "abl_rho.py", "abl_clip.py", "abl_std.py")
+NOPROBE = (
+    "import torch\ndef boom():\n    raise RuntimeError('cuda probed')\n"
+    "torch.cuda.is_available = boom\nfrom nd_sandbox.rl import grpo\n"
+    "print(grpo.CONFIG['device'], grpo.CONFIG['dtype'])"
+)
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+STEP = {
+    "minibatches": 1,
+    "clip_low": 0.2,
+    "clip_high": 0.28,
+    "kl": 0.0,
+    "max_new": 32,
+    "grad_clip": 1.0,
+    "temperature": 1.0,
+}
+
+
+def proof(name: str) -> str:
+    lines = (CORPUS / name).read_text(encoding="utf-8").splitlines(keepends=True)
+    return " ".join("".join(x for x in lines if not x.startswith("#")).split())
+
+
+def row(text: str) -> dict[str, Any]:
+    h = header(text.split())
+    assert h is not None
+    g, ps = h[0].goal, h[0].prems
+    return {"key": key(g, ps), "goal": show(g), "prems": [show(p) for p in ps]}
+
+
+def batch(texts: list[str], rows: list[int]) -> Batch:
+    ids = [encode(x) for x in texts]
+    return pack(ids, [x.index(IDS["START"]) for x in ids], rows, "cpu")
+
+
+def tiny() -> GPT:
+    torch.manual_seed(0)
+    return GPT(GPTConfig(n_layer=2, n_head=2, n_embd=32, block_size=64)).eval()
+
+
+def grad(lp: float, adv: float, low: float, high: float) -> float:
+    # d loss / d lp of one token at ratio exp(lp)
+    x = torch.tensor([[lp]], requires_grad=True)
+    one = torch.ones(1, 1, dtype=torch.bool)
+    loss(x, torch.zeros(1, 1), torch.tensor([adv]), one, low, high, 1.0).backward()
+    assert x.grad is not None
+    return float(x.grad[0, 0])
+
+
+def test_advantages():
+    rew = torch.tensor([1.0, 0, 0, 0, 1, 1, 1, 1])
+    want = [0.75, -0.25, -0.25, -0.25, 0, 0, 0, 0]
+    assert advantages(rew, 4).tolist() == want
+    # one value per rollout, groups in order
+    assert advantages(rew, 2).tolist() == [0.5, -0.5, 0, 0, 0, 0, 0, 0]
+
+
+def test_advantages_std():
+    g = torch.Generator().manual_seed(0)
+    rew = torch.randint(0, 2, (12,), generator=g).float()
+    got = advantages(rew, 4, std=True)
+    for k in range(3):
+        r = rew[4 * k : 4 * k + 4]
+        want = (r - r.mean()) / (torch.std(r) + 1e-8)
+        assert torch.allclose(got[4 * k : 4 * k + 4], want)
+    # unbiased, as torch.std
+    r = torch.tensor([1.0, 0, 0, 0])
+    assert advantages(r, 4, std=True)[0] == pytest.approx(0.75 / math.sqrt(0.25), rel=1e-6)
+    # an all-equal group: zero, not nan
+    same = advantages(torch.tensor([1.0, 1, 1, 1, 0, 0, 0, 0]), 4, std=True)
+    assert same.tolist() == [0.0] * 8
+
+
+def test_clip_higher():
+    # advantage above zero: the high range
+    assert grad(math.log(1.25), 1.0, 0.2, 0.28) == pytest.approx(-1.25)
+    assert grad(math.log(1.25), 1.0, 0.2, 0.2) == 0.0
+    assert grad(math.log(1.3), 1.0, 0.2, 0.28) == 0.0
+    # advantage below zero: the low range
+    assert grad(math.log(0.7), -1.0, 0.2, 0.28) == 0.0
+    assert grad(math.log(0.9), -1.0, 0.2, 0.28) == pytest.approx(0.9)
+    assert grad(math.log(0.7), -1.0, 0.4, 0.28) == pytest.approx(0.7)
+
+
+def test_constant_normalizer():
+    mask = torch.zeros(2, 8, dtype=torch.bool)
+    mask[0, :3] = True
+    mask[1, :6] = True
+    z = torch.zeros(2, 8)
+    adv = torch.tensor([2.0, 2.0])
+    got = float(loss(z, z, adv, mask, 0.2, 0.28, 10.0))
+    # per token -2 at ratio 1: 3/10 and 6/10 of it
+    assert got == pytest.approx((-2 * 3 / 10 - 2 * 6 / 10) / 2)
+    for i, n in ((0, 3), (1, 6)):
+        s = slice(i, i + 1)
+        assert float(loss(z[s], z[s], adv[s], mask[s], 0.2, 0.28, 10)) == pytest.approx(-2 * n / 10)
+    # not the mean of per-rollout token means
+    means = ((-2.0 * mask).sum(1) / mask.sum(1)).mean()
+    assert got != pytest.approx(float(means))
+
+
+def test_kl():
+    g = torch.Generator().manual_seed(0)
+    lp, old, ref = (-torch.rand(3, 5, generator=g) for _ in range(3))
+    mask = torch.rand(3, 5, generator=g) > 0.3
+    adv = torch.tensor([0.5, -0.25, 1.0])
+    base = loss(lp, old, adv, mask, 0.2, 0.28, 7.0)
+    assert torch.equal(base, loss(lp, old, adv, mask, 0.2, 0.28, 7.0, ref, 0.0))
+    assert torch.equal(base, loss(lp, old, adv, mask, 0.2, 0.28, 7.0, torch.zeros(3, 5)))
+    x = ref - lp
+    k3 = ((x.exp() - 1 - x) * mask).sum(1) / 7.0
+    got = loss(lp, old, adv, mask, 0.2, 0.28, 7.0, ref, 0.1)
+    assert float(got - base) == pytest.approx(0.1 * float(k3.mean()), rel=1e-5)
+    with pytest.raises(ValueError, match=re.escape("kl 0.1 without")):
+        loss(lp, old, adv, mask, 0.2, 0.28, 7.0, None, 0.1)
+
+
+def test_reward_uses_check():
+    pos, neg, other = (proof(f"{x}.txt") for x in ("pos/impi", "neg/rule-impe-swapped", "pos/andi"))
+    assert check(neg) == Result(False, 3, "rule")
+    assert check(other).ok
+    cut = pos.removesuffix(" QED")
+    assert cut != pos
+    rows = [row(pos), row(neg), row(other)]
+    b = batch([pos, neg, other, cut], [0, 1, 0, 0])
+    assert b.texts == [pos, neg, other, cut]
+    rew = reward(b, rows)
+    assert rew.dtype == torch.float32
+    assert rew.tolist() == [1.0, 0.0, 0.0, 0.0]
+    # its own row
+    assert reward(batch([other], [2]), rows).tolist() == [1.0]
+
+
+def test_soundness_guard(monkeypatch: pytest.MonkeyPatch):
+    text = "GOAL q PREMS p ; START 1 p PREM . 2 q REIT 1 . QED"
+    assert not check(text).ok
+    assert not valid(("q",), (("p",),))
+    pos = proof("pos/impi.txt")
+    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
+    # whatever the row
+    rows = [row(pos), row(text)]
+    for r in (0, 1):
+        with pytest.raises(RuntimeError, match=re.escape(f"accepted and invalid: {text}")):
+            reward(batch([pos, text], [0, r]), rows)
+
+
+def test_soundness_guard_lines(monkeypatch: pytest.MonkeyPatch):
+    text = "GOAL p PREMS p ; START 1 p PREM . 2 q REIT 1 . 3 p REIT 2 . QED"
+    fine = text.replace("2 q REIT", "2 p REIT")
+    assert check(text) == Result(False, 2, "rule")
+    # reiteration of any formula: accepted, and the final sequent valid
+    monkeypatch.setitem(verifier.LOCAL, "REIT", lambda *_: True)
+    assert check(text).ok
+    assert valid(("p",), (("p",),))
+    # line 2 alone invalid from its dependencies
+    assert [valid(f, ps) for f, ps in derived(text)] == [True, False, True]
+    rows = [row(text)]
+    with pytest.raises(RuntimeError, match=re.escape(f"accepted and invalid: {text}")):
+        reward(batch([text], [0]), rows)
+    # the same proof with line 2 sound: scored
+    assert reward(batch([fine], [0]), rows).tolist() == [1.0]
+
+
+def summed(m: GPT, b: Batch) -> Tensor:
+    with torch.no_grad():
+        return logps(m, b, 1.0)[0].sum(1)
+
+
+def test_step_follows_advantage():
+    m = tiny()
+    pos = proof("pos/impi.txt")
+    head = pos.split("START")[0] + "START"
+    b = batch([pos, head + " 1 p ASSUME . 2 CLOSE . QED"], [0, 0])
+    before = summed(m, b)
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    adv = torch.tensor([0.5, -0.5])
+    out = update(m, opt, b, adv, STEP, torch.Generator().manual_seed(0))
+    after = summed(m, b)
+    assert after[0] > before[0]
+    assert after[1] < before[1]
+    # one minibatch: ratio 1, so minus the advantage per token, summed over 32
+    n = b.mask.sum(1).tolist()
+    assert out == pytest.approx((-0.5 * n[0] + 0.5 * n[1]) / 32 / 2)
+    with pytest.raises(ValueError, match="2 rollouts in 3 minibatches"):
+        update(m, opt, b, adv, {**STEP, "minibatches": 3}, torch.Generator())
+
+
+def test_minibatch_update(monkeypatch: pytest.MonkeyPatch):
+    m = tiny()
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    b = batch([pos, other, pos, other], [0, 1, 0, 1])
+    with torch.no_grad():
+        old = logps(m, b, 1.0)[0]
+    adv = torch.tensor([0.5, -0.5, 1.0, -1.0])
+    seen: list[tuple[Tensor, Tensor, Tensor]] = []
+    real = grpo.loss
+
+    def spy(lp: Tensor, o: Tensor, a: Tensor, *rest: Any) -> Tensor:
+        seen.append((lp.detach().clone(), o.clone(), a.clone()))
+        return real(lp, o, a, *rest)
+
+    monkeypatch.setattr(grpo, "loss", spy)
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    update(m, opt, b, adv, {**STEP, "minibatches": 2}, torch.Generator().manual_seed(3))
+    ixs = torch.randperm(4, generator=torch.Generator().manual_seed(3)).chunk(2)
+    # neither chunk the first two rollouts in order
+    assert [x.tolist() for x in ixs] == [[2, 3], [1, 0]]
+    assert len(seen) == 2
+    # the old log-probabilities from before any step, the advantages of the chunk's rollouts
+    for (_, o, a), ix in zip(seen, ixs, strict=True):
+        assert torch.equal(o, old[ix])
+        assert torch.equal(a, adv[ix])
+    # ratio 1 in the first minibatch, not after its step
+    assert torch.allclose(seen[0][0], seen[0][1])
+    mask = b.mask[ixs[1]]
+    assert not torch.allclose(seen[1][0][mask], seen[1][1][mask])
+
+
+def test_grad_zeroed_per_minibatch(monkeypatch: pytest.MonkeyPatch):
+    m = tiny()
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    b = batch([pos, other, pos, other], [0, 1, 0, 1])
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    norms: list[float] = []
+    real = opt.step
+
+    def step(*a: Any, **k: Any) -> Any:
+        norms.append(sum(float(p.grad.norm()) for p in m.parameters() if p.grad is not None))
+        return real(*a, **k)
+
+    monkeypatch.setattr(opt, "step", step)
+    # the chunks of seed 3 are [2, 3] then [1, 0]; the second without advantage
+    adv = torch.tensor([0.0, 0.0, 1.0, -1.0])
+    update(m, opt, b, adv, {**STEP, "minibatches": 2}, torch.Generator().manual_seed(3))
+    assert len(norms) == 2
+    assert norms[0] > 0
+    # no gradient left from the first
+    assert norms[1] == 0.0
+
+
+def test_kl_against_reference():
+    m = tiny()
+    pos = proof("pos/impi.txt")
+    b = batch([pos] * 2, [0] * 2)
+    ref = tiny()
+    g = torch.Generator().manual_seed(1)
+    with torch.no_grad():
+        for p in ref.parameters():
+            p.add_(0.1 * torch.randn(p.shape, generator=g))
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    zero = torch.zeros(2)
+    # no advantage: the penalty alone, against the reference and not the model
+    out = update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), ref)
+    assert out > 0
+    same = update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), m)
+    assert same == 0.0
+
+
+def test_grad_clip_applies():
+    pos = proof("pos/impi.txt")
+    head = pos.split("START")[0] + "START"
+    b = batch([pos, head + " 1 p ASSUME . 2 CLOSE . QED"], [0, 0])
+    keep = {k: v.clone() for k, v in tiny().state_dict().items()}
+    moved: list[float] = []
+    for clip in (1e-6, 0.0):
+        m = tiny()
+        opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+        adv = torch.tensor([0.5, -0.5])
+        update(m, opt, b, adv, {**STEP, "grad_clip": clip}, torch.Generator().manual_seed(0))
+        moved.append(sum(float((v - keep[k]).abs().sum()) for k, v in m.state_dict().items()))
+    # a gradient clipped near adam's epsilon moves the weights less
+    assert 0 < moved[0] < moved[1]
+
+
+def test_zero_advantage_no_update():
+    m = tiny()
+    pos = proof("pos/impi.txt")
+    b = batch([pos] * 4, [0] * 4)
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    keep = {k: v.clone() for k, v in m.state_dict().items()}
+    zero = torch.zeros(4)
+    update(m, opt, b, zero, {**STEP, "minibatches": 2}, torch.Generator().manual_seed(0))
+    # a reference equal to the model adds no gradient either
+    update(m, opt, b, zero, {**STEP, "kl": 0.1}, torch.Generator().manual_seed(0), tiny())
+    for k, v in m.state_dict().items():
+        assert torch.equal(v, keep[k]), k
+
+
+def test_stats_by_bucket():
+    pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
+    cut = pos.removesuffix(" QED")
+    rows = [{**row(pos), "bucket": "n2"}, row(other)]
+    b = batch([pos, cut, other, other, cut], [0, 0, 1, 1, 0])
+    rew = torch.tensor([1.0, 0, 1, 1, 0])
+    got = grpo.stats(b, rew, torch.zeros(b.mask.shape), rows)
+    # training rows carry no bucket
+    assert got["reward"] == {"n2": pytest.approx(1 / 3), "train": 1.0}
+    assert list(got["reward"]) == ["n2", "train"]
+    n = [len(x.split("START")[1].split()) for x in b.texts]
+    assert got["tokens"] == pytest.approx(sum(n) / 5)
+    # six lines and three, twice; the cut ones not counted
+    assert got["lines"] == pytest.approx(4.0)
+    assert got["rollouts"] == 5
+    none = grpo.stats(b, torch.zeros(5), torch.zeros(b.mask.shape), rows)
+    assert none["lines"] is None
+    assert none["reward"] == {"n2": 0.0, "train": 0.0}
+
+
+def test_entropy_positions():
+    pos, bare = proof("pos/impi.txt"), proof("pos/goal-is-premise.txt")
+    b = batch([pos, bare], [0, 1])
+    ent = torch.full(b.mask.shape, 100.0)
+    rules: list[str] = []
+    k = 0
+    for j in range(b.mask.size(1)):
+        t = int(b.ids[0, j + 1])
+        if b.mask[0, j] and t in (IDS["IMPE"], IDS["IMPI"]):
+            k += 1
+            ent[0, j] = 2.0 * k
+            rules.append("IMPE" if t == IDS["IMPE"] else "IMPI")
+        elif b.mask[0, j] and t == IDS["ASSUME"]:
+            ent[0, j] = 7.0
+    assert rules == ["IMPE", "IMPE", "IMPI"]
+    rows = [row(pos), row(bare)]
+    got = grpo.stats(b, torch.ones(2), ent, rows)
+    assert got["entropy"] == {"rule": pytest.approx(4.0), "ASSUME": pytest.approx(7.0)}
+    # premises only: no rule and no assume position
+    one = batch([bare], [0])
+    got = grpo.stats(one, torch.ones(1), torch.full(one.mask.shape, 100.0), [row(bare)])
+    assert got["entropy"] == {"rule": None, "ASSUME": None}
+
+
+def test_first_success():
+    pos, deep = proof("pos/impi.txt"), proof("pos/nesting-three.txt")
+    cut = pos.removesuffix(" QED")
+    rows = [{**row(pos), "bucket": "n2"}, row(deep)]
+    b = batch([cut, pos, pos, deep], [0, 0, 0, 1])
+    events: dict[str, dict[str, Any]] = {}
+    k0, k1 = rows[0]["key"], rows[1]["key"]
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 3, 100, {k0: 12, k1: 3})
+    rules = ["ASSUME", "IMPE", "IMPI", "PREM"]
+    one = {"step": 3, "B": 100, "tries": 12, "bucket": "n2", "rules": rules}
+    assert events == {k0: {**one, "nesting": 1}}
+    # a later success leaves it
+    grpo.first(events, b, torch.tensor([0.0, 1, 1, 1]), rows, 5, 200, {k0: 15, k1: 6})
+    two = {"step": 5, "B": 200, "tries": 6, "bucket": "train", "rules": ["ASSUME", "IMPI", "REIT"]}
+    assert events == {k0: {**one, "nesting": 1}, k1: {**two, "nesting": 3}}
+    assert list(events) == [k0, k1]
+
+
+def test_order_untrained():
+    # the review's schedule: every theorem proved the first time it is drawn, nested ones from a
+    # small frontier, flat ones from a large base pool
+    flat, deep = proof("pos/andi.txt"), proof("pos/nesting-three.txt")
+
+    def fresh(lo: int, hi: int, **kw: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for i in range(lo, hi):
+            g = " ".join([f"{'A' if b == '1' else 'O'} p" for b in bin(i)[2:]] + ["p"])
+            r = {"goal": g, "prems": [], **kw}
+            out.append({"key": key(*seq(r)), **r})
+        return out
+
+    front, pool = fresh(1, 21, split="rl-train", bucket="n2"), fresh(21, 221)
+    mix = rl.Mixture(front, pool, 0.5, set(), [], 0)
+    group, spent = 2, 0
+    seen: Counter[str] = Counter()
+    events: dict[str, dict[str, Any]] = {}
+    for it in range(200):
+        ps = mix.draw(4)
+        texts = [deep if "bucket" in r else flat for r in ps for _ in range(group)]
+        b = batch(texts, [i for i in range(len(ps)) for _ in range(group)])
+        spent += len(b.texts)
+        for r in ps:
+            seen[r["key"]] += group
+        grpo.first(events, b, torch.ones(len(b.texts)), ps, it, spent, seen)
+    # no learning, no order
+    got = figures.order({"seed": 0, "first": events})
+    assert got == {"seed": 0, "median": [[0, group], [4, group]], "discordant": 0}
+    # the run's budget instead: nested first, from the pools alone
+    by = {n: median(v["B"] for v in events.values() if v["nesting"] == n) for n in (0, 3)}
+    assert by[3] < by[0]
+
+
+def test_nesting():
+    for name, n in (("nesting-three", 3), ("impi", 1), ("andi", 0)):
+        assert grpo.nesting(proof(f"pos/{name}.txt")) == n
+
+
+def lines(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_bytes("".join(json.dumps(r) + "\n" for r in rows).encode())
+
+
+def read(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in path.read_bytes().splitlines()]
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_pool(tmp_path: Path):
+    p = tmp_path / "mix.jsonl"
+    rows = [{"key": "a"}, {"key": "b"}, {"key": "c"}]
+    lines(p, rows)
+    # the first n, the whole file counted and hashed
+    assert grpo.pool(p, 2) == (rows[:2], 3, sha(p))
+    assert grpo.pool(p, 3) == (rows, 3, sha(p))
+    with pytest.raises(ValueError, match=re.escape(f"{p}: 3 rows, fewer than 4")):
+        grpo.pool(p, 4)
+
+
+def card(d: Path, mp: pytest.MonkeyPatch) -> None:
+    # every file carded whole, the card pointed at it
+    md = d / "data.md"
+    fs = sorted(d.glob("*.jsonl"))
+    md.write_text("".join(f"| {p.name} | {len(read(p))} | `{sha(p)}` |\n" for p in fs), "utf-8")
+    mp.setattr(sft, "CARD", md)
+
+
+@pytest.fixture(scope="module")
+def home(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    # each bucket file: twelve corpus theorems, every other one rl-test; the rest train
+    data = tmp_path_factory.mktemp("data")
+    rs: dict[str, dict[str, Any]] = {}
+    for p in sorted((CORPUS / "pos").glob("*.txt")):
+        t = proof(f"pos/{p.name}")
+        rs.setdefault(row(t)["key"], {**row(t), "text": t})
+    rows = list(rs.values())
+    split = ["rl-test" if i % 2 else "rl-train" for i in range(12)]
+    held = [{**row(r["text"]), "split": s} for r, s in zip(rows, split, strict=False)]
+    for name in rl.BUCKETS:
+        lines(data / f"{name}.jsonl", [{**r, "bucket": name} for r in held])
+    tr = [r for r, h in zip(rows, held, strict=False) if h["split"] == "rl-train"] + rows[12:]
+    # no sequent that covers an rl-test theorem, as in the built streams
+    idx = Index([seq(h) for h in held if h["split"] == "rl-test"])
+    tr = [r for r in tr if not idx.hit(*seq(r))]
+    lines(data / "train.jsonl", tr)
+    lines(data / "val.jsonl", tr)
+    c = sft.configure(
+        [
+            str(CONFIGS / "sft_s.py"),
+            "--n_layer=1",
+            "--n_head=2",
+            "--n_embd=32",
+            "--device=cpu",
+            "--batch_size=8",
+            "--eval_iters=1",
+            "--warmup_iters=0",
+            # trained enough to reach some theorems
+            "--max_iters=400",
+            "--eval_interval=400",
+            "--learning_rate=0.01",
+            "--lr_decay_iters=400",
+            "--min_lr=0.001",
+            f"--train_size={len(tr)}",
+            f"--data_dir={data}",
+            f"--out_dir={tmp_path_factory.mktemp('sft')}",
+        ]
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        card(data, mp)
+        return data, Path(sft.train(c)["checkpoint"])
+
+
+SMOKE = (
+    "--device=cpu",
+    "--n_prompts=4",
+    "--group=4",
+    "--max_new=64",
+    "--max_steps=3",
+    "--eval_interval=1",
+    "--eval_take=4",
+    "--p_samples=8",
+    "--eval_chunk=3",
+    "--rho=0.5",
+    "--mix_size=8",
+)
+
+
+def config(data: Path, ck: Path, out: Path, *over: str) -> dict[str, Any]:
+    args = [str(CONFIGS / "rl_n2.py"), *SMOKE, f"--init={ck}", f"--data_dir={data}"]
+    return sft.configure([*args, f"--out_dir={out}", *over], grpo.CONFIG)
+
+
+def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    c = config(data, ck, tmp_path / "a")
+    run = grpo.train(c)
+    assert json.loads((tmp_path / "a" / "run.json").read_text(encoding="utf-8")) == run
+    assert set(run) == {
+        "config",
+        "commit",
+        "clean",
+        "init",
+        "data",
+        "seed",
+        "device",
+        "dtype",
+        "gpu",
+        "deterministic",
+        "versions",
+        "B",
+        "steps",
+        "evals",
+        "first",
+        "covered",
+    }
+    assert run["config"] == c
+    assert set(c) == set(grpo.CONFIG)
+    here = Path(__file__).parent
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
+    assert run["commit"] == head.stdout.strip()
+    assert isinstance(run["clean"], bool)
+    assert run["init"] == {"path": str(ck), "sha256": sha(ck)}
+    files = {k: data / f"{k}.jsonl" for k in rl.BUCKETS} | {"mix": data / "train.jsonl"}
+    want = {k: {"path": str(p), "rows": len(read(p)), "sha256": sha(p)} for k, p in files.items()}
+    # a clean mix file; the frontier's excluded middle covers an instance in every bucket
+    want["mix"]["dropped"] = dict.fromkeys(rl.BUCKETS, 0)
+    want["n2"]["covered"] = dict.fromkeys(rl.BUCKETS, 1)
+    assert run["data"] == want
+    assert run["seed"] == 0
+    assert run["device"] == "cpu"
+    assert run["dtype"] == "float32"
+    # cuda fields null on cpu
+    assert run["gpu"] is None
+    assert run["deterministic"] is False
+    assert run["versions"] == {
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "numpy": np.__version__,
+        "cuda": None,
+        "cudnn": None,
+    }
+    # one checker call per training rollout
+    assert run["B"] == grpo.budget(c) == 48
+    assert [s["step"] for s in run["steps"]] == [0, 1, 2]
+    assert [s["B"] for s in run["steps"]] == [16, 32, 48]
+    for s in run["steps"]:
+        assert set(s) == {
+            "step",
+            "B",
+            "loss",
+            "reward",
+            "entropy",
+            "tokens",
+            "lines",
+            "rollouts",
+            "covered",
+        }
+        assert isinstance(s["loss"], float)
+        # two frontier prompts, then two base ones
+        assert list(s["reward"]) == list(s["covered"]) == ["n2", "train"]
+        assert all(0 <= v <= 8 for v in s["covered"].values())
+        assert set(s["entropy"]) == {"rule", "ASSUME"}
+        assert 0 < s["tokens"] <= 64
+        assert s["rollouts"] == 16
+    # both splits of the bucket, every interval and the last step
+    split = {r["key"]: r["split"] for r in read(data / "n2.jsonl")}
+    # the frontier's excluded middle, dropped, never prompted
+    xm = key(("O", "p", "N", "p"), ())
+    assert split[xm] == "rl-train"
+    split[xm] = "unprompted"
+    assert [e["step"] for e in run["evals"]] == [0, 1, 2, 3]
+    assert [e["B"] for e in run["evals"]] == [0, 16, 32, 48]
+    keys = list(run["evals"][0]["theorem"])
+    assert len(keys) == 4
+    for e in run["evals"]:
+        assert e["seconds"] > 0
+        assert list(e["theorem"]) == keys
+        for k, v in e["theorem"].items():
+            assert v["split"] == split[k]
+            assert v["n"] == 8
+            assert 0 <= v["c"] <= 8
+    assert run["first"]
+    for k, v in run["first"].items():
+        assert set(v) == {"step", "B", "tries", "bucket", "rules", "nesting"}
+        assert v["B"] == 16 * (v["step"] + 1)
+        # a group per draw of its key, at most every prompt of every step so far
+        assert v["tries"] % 4 == 0
+        assert 4 <= v["tries"] <= 4 * (v["step"] + 1) * 2
+        # an rl-train theorem is in train.jsonl too
+        if v["bucket"] != "train":
+            assert (v["bucket"], split[k]) == ("n2", "rl-train")
+        assert v["nesting"] >= 0
+    # every proof from a premise covers p from p, an rl-test theorem here
+    assert sum(sum(s["covered"].values()) for s in run["steps"]) > 0
+    assert set(run["covered"]) <= {k for k, v in split.items() if v == "rl-test"}
+    p = key(("p",), (("p",),))
+    assert p in run["covered"]
+    for v in run["covered"].values():
+        assert v["B"] == 16 * (v["step"] + 1)
+    last = torch.load(tmp_path / "a" / "ckpt.pt")
+    assert (last["step"], last["B"], last["config"]) == (3, 48, c)
+    # the seed decides the run
+    again = grpo.train(config(data, ck, tmp_path / "b"))
+    other = grpo.train(config(data, ck, tmp_path / "c", "--seed=1"))
+
+    def timeless(r: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{**e, "seconds": 0} for e in r["evals"]]
+
+    assert again["steps"] == run["steps"]
+    assert timeless(again) == timeless(run)
+    assert again["first"] == run["first"]
+    assert other["steps"] != run["steps"]
+    # one run per directory
+    disk = (tmp_path / "a" / "run.json").read_bytes()
+    with pytest.raises(ValueError, match=r"run\.json exists"):
+        grpo.train(c)
+    assert (tmp_path / "a" / "run.json").read_bytes() == disk
+
+
+def test_driver_settings(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    rolls: list[tuple[Any, ...]] = []
+    advs: list[tuple[Any, ...]] = []
+    ups: list[tuple[Any, ...]] = []
+    temps: list[float] = []
+    real = (grpo.rollout, grpo.advantages, grpo.update, grpo.logps)
+
+    def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
+        rolls.append((model, [r["key"] for r in rows], n, t, new, gen, gen.initial_seed()))
+        return real[0](model, rows, n, t, new, gen)
+
+    def adv(rew: Tensor, group: int, std: bool = False) -> Tensor:
+        out = real[1](rew, group, std)
+        advs.append((group, std, out))
+        return out
+
+    def up(
+        model: GPT, opt: Any, b: Batch, a: Tensor, c: dict[str, Any], gen: Any, ref: Any
+    ) -> float:
+        ups.append((model, a, c, gen.initial_seed(), ref))
+        return real[2](model, opt, b, a, c, gen, ref)
+
+    def lps(model: GPT, b: Batch, t: float) -> tuple[Tensor, Tensor]:
+        temps.append(t)
+        return real[3](model, b, t)
+
+    mixes: list[tuple[float, int]] = []
+    idxs: list[list[Index]] = []
+
+    class Mix(rl.Mixture):
+        def __init__(self, f: Any, b: Any, rho: float, banned: Any, idx: Any, seed: int) -> None:
+            mixes.append((rho, seed))
+            idxs.append(idx)
+            super().__init__(f, b, rho, banned, idx, seed)
+
+    for name, f in (("rollout", roll), ("advantages", adv), ("update", up), ("logps", lps)):
+        monkeypatch.setattr(grpo, name, f)
+    monkeypatch.setattr(grpo, "Mixture", Mix)
+    over = ("--std=True", "--temperature=0.7", "--kl=0.01", "--seed=2", "--eval_interval=2")
+    c = config(data, ck, tmp_path / "a", "--max_steps=2", *over)
+    run = grpo.train(c)
+    # the prompt draw seeded by the run
+    assert mixes == [(0.5, 2)]
+    # covers of every bucket's rl-test theorems, buckets in order
+    held = {b: read(data / f"{b}.jsonl") for b in rl.BUCKETS}
+    want = [[seq(r) for r in rows if r["split"] == "rl-test"] for rows in held.values()]
+    (idx,) = idxs
+    assert [x.seqs for x in idx] == want
+    assert all(want)
+    # two steps: rollouts of four prompts at the training temperature and length
+    train = [x for x in rolls if len(x[1]) == 4]
+    assert len(train) == 2
+    model = ups[0][0]
+    for x in train:
+        assert (x[0], x[2], x[3], x[4], x[6]) == (model, 4, 0.7, 64, 2)
+    assert train[0][5] is train[1][5]
+    # evals at steps 0 and 2: p's temperature, the block, a stream per theorem and step
+    keys = list(run["evals"][0]["theorem"])
+    evals = [x for x in rolls if len(x[1]) == 1]
+    want = [(it, k, n) for it in (0, 2) for k in keys for n in (3, 3, 2)]
+    assert len(evals) == len(want)
+    for x, (it, k, n) in zip(evals, want, strict=True):
+        h = hashlib.sha256(f"2 {it} {k}".encode()).digest()
+        assert (x[0], x[1], x[2], x[3], x[4]) == (model, [k], n, 1.0, model.config.block_size)
+        assert x[6] == int.from_bytes(h[:8], "big")
+    assert [e["temperature"] for e in run["evals"]] == [1.0, 1.0]
+    # group-std advantages into the update, its config, seed and frozen reference
+    assert [(g, s) for g, s, _ in advs] == [(4, True), (4, True)]
+    assert len(ups) == 2
+    first = torch.load(ck)["model"]
+    for (g, a, cfg, seed, ref), (_, _, out) in zip(ups, advs, strict=True):
+        assert g is model
+        assert a is out
+        assert cfg == c
+        assert (cfg["temperature"], cfg["kl"], cfg["std"]) == (0.7, 0.01, True)
+        assert seed == 2
+        assert isinstance(ref, GPT)
+        assert ref is not model
+        assert not ref.training
+        assert not any(p.requires_grad for p in ref.parameters())
+        assert all(torch.equal(v, first[k]) for k, v in ref.state_dict().items())
+    # entropy, old, reference and four minibatches per step, all at the training temperature
+    assert temps == [0.7] * 2 * (3 + c["minibatches"])
+
+
+def test_driver_system(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    # the supervised driver's system fields, on the run's device, before the seed
+    calls: list[Any] = []
+    env = {"gpu": "gpu x", "deterministic": True, "versions": {"cuda": "12.8", "cudnn": 91002}}
+    seed = torch.manual_seed
+
+    def system(d: str) -> dict[str, Any]:
+        calls.append(d)
+        return env
+
+    def seeded(s: int) -> Any:
+        calls.append(s)
+        return seed(s)
+
+    monkeypatch.setattr(sft, "system", system)
+    monkeypatch.setattr(torch, "manual_seed", seeded)
+    over = ("--max_steps=0", "--eval_take=1", "--p_samples=1", "--seed=3")
+    run = grpo.train(config(data, ck, tmp_path / "a", *over))
+    assert calls == ["cpu", 3]
+    assert {k: run[k] for k in env} == env
+
+
+def test_last_eval(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    # the last step off the interval: evaluated still
+    over = ("--max_steps=3", "--eval_interval=2", "--eval_take=1", "--p_samples=1")
+    run = grpo.train(config(data, ck, tmp_path / "a", *over))
+    assert [e["step"] for e in run["evals"]] == [0, 2, 3]
+    assert [e["B"] for e in run["evals"]] == [0, 32, 48]
+
+
+def test_driver_halts_unsound(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # p to q from nothing, the only frontier row; q from p would cover every rl-test theorem
+    # with a premise
+    bad = {"key": key(("I", "p", "q"), ()), "goal": "I p q", "prems": []}
+    lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}])
+    card(d, monkeypatch)
+    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
+    out = tmp_path / "out"
+    halt = re.escape("accepted and invalid: GOAL I p q PREMS START")
+    with pytest.raises(RuntimeError, match=halt):
+        grpo.train(config(d, ck, out, "--rho=1.0", "--n_prompts=1"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (run["steps"], run["evals"], run["first"], run["B"]) == ([], [], {}, 0)
+    assert not (out / "ckpt.pt").exists()
+    # in the first eval, with the proof
+    assert set(run["halt"]) == {"step", "B", "proof"}
+    assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
+    assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+
+
+def test_unsound_only_halts(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+
+    def boom(t: str) -> Result:
+        raise RuntimeError("not the guard")
+
+    # another error from scoring: raised, not recorded as a halt
+    monkeypatch.setattr(grpo, "check", boom)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="not the guard") as e:
+        grpo.train(config(data, ck, out))
+    assert not isinstance(e.value, grpo.UnsoundError)
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert "halt" not in run
+    assert (run["steps"], run["evals"], run["B"]) == ([], [], 0)
+    # the guard's own error is one
+    assert issubclass(grpo.UnsoundError, RuntimeError)
+
+
+def test_std_needs_group(tmp_path: Path):
+    one = torch.tensor([1.0, 0.0])
+    with pytest.raises(ValueError, match="std over a group of 1"):
+        advantages(one, 1, std=True)
+    # without std a group of one is zero; two is the least with std
+    assert advantages(one, 1).tolist() == [0.0, 0.0]
+    got = advantages(one, 2, std=True)
+    assert got.tolist() == pytest.approx([1 / math.sqrt(2), -1 / math.sqrt(2)])
+    assert not got.isnan().any()
+    # before the first step: no data read, no run file
+    out = tmp_path / "out"
+    c = config(tmp_path / "none", tmp_path / "none.pt", out, "--group=1", "--std=True")
+    with pytest.raises(ValueError, match="std over a group of 1"):
+        grpo.train(c)
+    assert not out.exists()
+
+
+def test_driver_halts_unsound_in_training(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+
+    def h(k: str) -> str:
+        return hashlib.sha256(k.encode()).hexdigest()
+
+    # p to q as the frontier row; a sound rl-test row first in the take, so the eval passes
+    bad = {"key": key(("I", "p", "q"), ()), "goal": "I p q", "prems": []}
+    good = next(
+        r for r in read(d / "n2.jsonl") if r["split"] == "rl-test" and h(r["key"]) < h(bad["key"])
+    )
+    lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}, good])
+    card(d, monkeypatch)
+    # every proof of p to q accepted, the good row's as check decides, as derived replays only
+    # accepted proofs
+    head = "GOAL I p q PREMS START"
+
+    def fake(t: str) -> Result:
+        return Result(True, 0, "") if t.startswith(head) else check(t)
+
+    monkeypatch.setattr(grpo, "check", fake)
+    out = tmp_path / "out"
+    halt = re.escape(f"accepted and invalid: {head}")
+    with pytest.raises(RuntimeError, match=halt):
+        grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert len(run["evals"]) == 1
+    assert list(run["evals"][0]["theorem"]) == [good["key"]]
+    assert (run["steps"], run["first"], run["B"]) == ([], {}, 0)
+    # in the first training step, before its budget is counted
+    assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
+    assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+    assert not check(run["halt"]["proof"]).ok
+
+
+def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # an rl-test theorem of the run's own bucket under a wrong label in the base pool: no run
+    t = next(r for r in read(d / "n2.jsonl") if r["split"] == "rl-test")
+    tr = read(d / "train.jsonl")
+    lines(d / "train.jsonl", [{**t, "key": "wrong"}, *tr])
+    card(d, monkeypatch)
+    own = tmp_path / "own"
+    with pytest.raises(RuntimeError, match=re.escape(f"of n2 in the base pool: {t['key']}")):
+        grpo.train(config(d, ck, own))
+    assert not (own / "run.json").exists()
+    assert not (own / "ckpt.pt").exists()
+    # one of rule alone, as the built train.jsonl holds
+    keys = {r["key"] for r in read(d / "n2.jsonl")}
+    u = next(r for r in tr if r["key"] not in keys)
+    lines(d / "rule.jsonl", [*read(d / "rule.jsonl"), {**u, "bucket": "rule", "split": "rl-test"}])
+    lines(d / "train.jsonl", tr)
+    card(d, monkeypatch)
+    drawn: list[str] = []
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.extend(key(*seq(r)) for r in out)
+            return out
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    run = grpo.train(config(d, ck, tmp_path / "a"))
+    # dropped, counted, never drawn
+    assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 0), "rule": 1}
+    assert [s["step"] for s in run["steps"]] == [0, 1, 2]
+    assert len(drawn) == 12
+    assert u["key"] not in drawn
+    # a frontier row that another bucket holds as rl-test still trips, before any run file
+    lines(d / "n2.jsonl", [*read(d / "n2.jsonl"), {**u, "bucket": "n2", "split": "rl-train"}])
+    card(d, monkeypatch)
+    out = tmp_path / "b"
+    trip = re.escape(f"an rl-test theorem in an rl prompt: {u['key']}")
+    with pytest.raises(RuntimeError, match=trip):
+        grpo.train(config(d, ck, out))
+    assert not (out / "run.json").exists()
+    assert not (out / "ckpt.pt").exists()
+
+
+PAIR = (
+    {"goal": "I A r q I p r", "prems": []},
+    {"goal": "I A p s I I s p p", "prems": ["O q I I s p p"]},
+)
+
+
+def test_covering_prompt_dropped(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    # the review's pair: an rl-train row whose sequent covers an rl-test theorem of its bucket
+    c, t = ({"key": key(*seq(x)), **x, "bucket": "n2"} for x in PAIR)
+    assert covers(*seq(c), *seq(t))
+    n2 = read(d / "n2.jsonl")
+    lines(d / "n2.jsonl", [*n2, {**c, "split": "rl-train"}, {**t, "split": "rl-test"}])
+    card(d, monkeypatch)
+    drawn: list[str] = []
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.extend(key(*seq(r)) for r in out)
+            return out
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    run = grpo.train(config(d, ck, tmp_path / "a", "--rho=1.0", "--n_prompts=5"))
+    # with the excluded middle, which covers an instance in every bucket
+    assert run["data"]["n2"]["covered"] == {**dict.fromkeys(rl.BUCKETS, 1), "n2": 2}
+    assert run["data"]["mix"]["dropped"] == dict.fromkeys(rl.BUCKETS, 0)
+    assert len(drawn) == 15
+    assert c["key"] not in drawn
+    # the frontier that is left, all of it each step
+    left = {r["key"] for r in n2 if r["split"] == "rl-train"} - {key(("O", "p", "N", "p"), ())}
+    assert set(drawn) == left
+
+
+def test_covered_rollouts_counted():
+    # a proof of the review's frontier theorem: its last line, from nothing, covers the rl-test one
+    text = (
+        "GOAL I A r q I p r PREMS START 1 A r q ASSUME . 2 p ASSUME . 3 r ANDE 1 ."
+        " 4 I p r IMPI 2 . 5 I A r q I p r IMPI 1 . QED"
+    )
+    assert check(text).ok
+    other = proof("pos/andi.txt")
+    t = PAIR[1]
+    rows = [{**row(text), "bucket": "n2"}, row(other)]
+    b = batch([text, text, other, other], [0, 0, 1, 1])
+    rew = torch.tensor([1.0, 0, 1, 1])
+    # another bucket holds the other theorem: counted, not recorded
+    idx = {"n2": Index([seq(row(other)), seq(t)]), "rule": Index([seq(row(other))])}
+    keys = ["x", "y"]
+    events: dict[str, dict[str, Any]] = {}
+    assert grpo.covered(events, b, rew, rows, 3, 100, idx, "n2", keys) == {"n2": 1, "train": 2}
+    assert events == {"x": {"step": 3, "B": 100}, "y": {"step": 3, "B": 100}}
+    # a later cover leaves it
+    assert grpo.covered(events, b, rew, rows, 5, 200, idx, "n2", keys) == {"n2": 1, "train": 2}
+    assert events == {"x": {"step": 3, "B": 100}, "y": {"step": 3, "B": 100}}
+    # only rewarded rollouts; the own bucket's theorems alone recorded
+    idx = {"n2": Index([seq(t)]), "rule": Index([seq(row(other))])}
+    events = {}
+    got = grpo.covered(events, b, torch.tensor([0.0, 1, 1, 0]), rows, 0, 16, idx, "n2", ["y"])
+    assert got == {"n2": 1, "train": 1}
+    assert events == {"y": {"step": 0, "B": 16}}
+    none = {"n2": Index([]), "rule": Index([])}
+    assert grpo.covered(events, b, rew, rows, 0, 0, none, "n2", []) == {"n2": 0, "train": 0}
+    with pytest.raises(ValueError, match="zip"):
+        grpo.covered({}, b, rew, rows, 0, 0, idx, "n2", [])
+
+
+def test_driver_uncarded(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    card(d, monkeypatch)
+    # a row past the card, then a stale digest; no run file either way
+    n2 = read(d / "n2.jsonl")
+    lines(d / "n2.jsonl", [*n2, n2[0]])
+    miss = re.escape(f"{d / 'n2.jsonl'}: {len(n2) + 1} rows, sha256 {sha(d / 'n2.jsonl')}, not in")
+    with pytest.raises(RuntimeError, match=miss):
+        grpo.train(config(d, ck, tmp_path / "a"))
+    lines(d / "n2.jsonl", [n2[1], n2[0], *n2[2:]])
+    with pytest.raises(ValueError, match=r"n2\.jsonl: \d+ rows, sha256 [0-9a-f]{64}, the card has"):
+        grpo.train(config(d, ck, tmp_path / "b"))
+    for x in ("a", "b"):
+        assert not (tmp_path / x / "run.json").exists()
+
+
+def test_eval_matches_passk_take(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+    rows = data / "n2.jsonl"
+    for take in (4, 0):
+        over = ("--max_steps=0", "--p_samples=1", f"--eval_take={take}")
+        run = grpo.train(config(data, ck, tmp_path / f"rl-{take}", *over))
+        # no step: the model as loaded, scored once
+        assert (run["steps"], run["B"]) == ([], 0)
+        assert [e["step"] for e in run["evals"]] == [0]
+        got = list(run["evals"][0]["theorem"])
+        args = [str(ck), str(rows), f"--out_dir={tmp_path / f'pk-{take}'}", f"--take={take}"]
+        _, taken, _ = passk.begin(passk.parser("passk").parse_args([*args, "--device=cpu"]))
+        assert set(got) == {r["key"] for r in taken}
+        assert len(got) == (take or len(read(rows)))
+        assert got == sorted(got, key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    # every row scored: the frontier's excluded middle, never prompted, under its own label
+    split = {r["key"]: r["split"] for r in read(rows)}
+    xm = key(("O", "p", "N", "p"), ())
+    want = {k: "unprompted" if k == xm else split[k] for k in got}
+    assert {k: v["split"] for k, v in run["evals"][0]["theorem"].items()} == want
+    assert split[xm] == "rl-train"
+
+
+def test_eval_split(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    over = ("--max_steps=0", "--p_samples=1", "--eval_take=3")
+    runs = {
+        s: grpo.train(config(data, ck, tmp_path / (s or "all"), *over, f"--eval_split={s}"))
+        for s in ("", "rl-test")
+    }
+    every, test = (list(runs[s]["evals"][0]["theorem"].items()) for s in ("", "rl-test"))
+    # the take's rl-test theorems, the same take, not the first three rl-test ones
+    assert {v["split"] for _, v in every} == {"rl-train", "rl-test"}
+    assert test == [(k, v) for k, v in every if v["split"] == "rl-test"]
+    rows = read(data / "n2.jsonl")
+    first = sorted(
+        (r["key"] for r in rows if r["split"] == "rl-test"),
+        key=lambda k: hashlib.sha256(k.encode()).hexdigest(),
+    )
+    assert len(first) >= 3
+    assert [k for k, _ in test] != first[:3]
+    # no row of the split: no run file
+    out = tmp_path / "none"
+    with pytest.raises(ValueError, match=re.escape("n2.jsonl: no row of split 'rl-none'")):
+        grpo.train(config(data, ck, out, *over, "--eval_split=rl-none"))
+    assert not (out / "run.json").exists()
+
+
+def test_configs():
+    cfg = grpo.CONFIG
+    base = {r: sft.configure([str(CONFIGS / r)], cfg) for r in RUNGS}
+    for r, c in base.items():
+        # the contract's estimate at every interval
+        assert c["p_samples"] == P_SAMPLES
+        assert c["p_temperature"] == P_TEMPERATURE
+        assert c["out_dir"].startswith("runs/")
+        n = sft.configure([str(CONFIGS / r), str(CONFIGS / "baseline.py")], cfg)
+        assert (n["max_steps"], grpo.budget(n)) == (0, 0)
+        # the baseline on the theorems the h1 table reads, the run on every split
+        assert (n["eval_split"], c["eval_split"]) == ("rl-test", "")
+        assert n["eval_take"] == c["eval_take"]
+        assert grpo.budget(c) <= n["p_samples"]
+        # samples drawn at once, a cache that fits the gpu; the count per theorem unchanged
+        assert n["eval_chunk"] == 1024
+        assert n["p_samples"] % n["eval_chunk"] == 0
+        # out_dir and seed on the command line
+        assert (n["out_dir"], n["seed"]) == (c["out_dir"], c["seed"])
+        for a in ABLATIONS:
+            x = sft.configure([str(CONFIGS / r), str(CONFIGS / a)], cfg)
+            assert x != c
+            assert (x["out_dir"], x["seed"]) == (c["out_dir"], c["seed"])
+            assert grpo.budget(x) <= n["p_samples"]
+    # larger groups, the same budget
+    g = sft.configure([str(CONFIGS / "rl_n2.py"), str(CONFIGS / "abl_group.py")], cfg)
+    assert grpo.budget(g) == grpo.budget(base["rl_n2.py"])
+    m = sft.configure([str(CONFIGS / "sft_m.py")])
+    s = sft.configure([str(CONFIGS / "sft_m.py"), str(CONFIGS / "sft_rule.py")])
+    assert (s["train_file"], s["train_size"]) == ("rule-train.jsonl", 2_000_000)
+    assert ("rule-train.jsonl", 2_000_000) in sft.card(sft.CARD)
+    # stopped and chosen on validation without NEGE
+    assert (m["val_file"], s["val_file"]) == ("val.jsonl", "rule-val.jsonl")
+    assert ("rule-val.jsonl", 8338) in sft.card(sft.CARD)
+    assert s["out_dir"].startswith("runs/")
+    assert s["out_dir"] != m["out_dir"]
+    rule = base["rl_rule.py"]
+    assert rule["init"] == f"{s['out_dir']}/ckpt.pt"
+    assert rule["mix_file"] == s["train_file"]
+    assert base["rl_n2.py"]["init"] == base["rl_n3.py"]["init"] == f"{m['out_dir']}/ckpt.pt"
+
+
+def test_import_no_cuda_probe():
+    # a forked mutant run inherits what the import set up
+    r = subprocess.run([sys.executable, "-c", NOPROBE], capture_output=True, text=True, check=True)
+    assert r.stdout.split() == ["cuda", "bfloat16"]

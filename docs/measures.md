@@ -163,6 +163,21 @@ leak, and the card's drop count shows how often they occur. Tests plant
 each kind of cover and expect it caught, and a test compares every
 segment's sequent with the oracle's labels.
 
+RL prompts follow the same rule (`nd_sandbox/rl/grpo.py`). Before a run
+writes anything, it indexes the RL-test theorems of every bucket and drops
+each base row and frontier row whose sequent covers one, counting the drops
+per bucket in `run.json`; a base row that covers an RL-test theorem of the
+run's own bucket stops the run instead, naming the theorem, since that
+bucket's build drops every such proof. The sampler raises on a prompt
+whose sequent is an RL-test theorem or covers one. A rewarded rollout can
+still prove an RL-test theorem in a closed segment; it keeps its reward,
+each step counts such rollouts per bucket, and the run records the first
+step at which each RL-test theorem of its own bucket was covered. The H1
+table is reported with every RL-test theorem and without the ones a
+rewarded rollout covered (`nd_sandbox/eval/figures.py`). An RL-train
+theorem dropped from the frontier is never prompted, so the evals score it
+under the label `unprompted`, outside the RL-train pass@k.
+
 ## The frozen contract
 
 `nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,
@@ -190,9 +205,34 @@ sampled from the supervised model per theorem.
   changed since scoring, and a file scored two ways.
 - RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
-  buckets beyond `K_TRAIN` are not rungs and have no minimum.
+  buckets beyond `K_TRAIN` are not rungs and have no minimum. Every RL
+  seed of a rung starts from one supervised checkpoint and shares its one
+  baseline, that checkpoint sampled N times per theorem on the same bucket
+  file, on the RL-test theorems alone of the take the runs evaluate
+  (`eval_split` in `configs/baseline.py`). `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
+  SHA-256 of the checkpoint and of the bucket file, not by their paths,
+  and refuses two seeds of a rung that start from different checkpoints
+  or run with another config, run files from more than one commit, a
+  baseline scored on another bucket file than its runs or with N below
+  `SAMPLES_PER_CALL` × B, a run from a dirty tree or on data the card does
+  not hold, and a run the soundness guard halted, which records the step
+  and the proof in its `run.json`. The guard runs on every proof `check`
+  accepts, before it is scored, and halts when the truth table refutes the
+  proof's sequent or any derived line from the premises and assumptions
+  that line depends on. It checks the formulas of the lines, not the rule
+  applications themselves: a wrong rule step whose formula still follows
+  from its dependencies passes it. A rung whose seeds are not exactly 0 to
+  `SEEDS` − 1, fewer, more or others, or with a seed that has no baseline,
+  reports its count of seeds as not measured, not as zero, so that a
+  fraction of seeds is never taken over seeds chosen after the fact.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
-  and `NEGE`, `ORE` and `IFFI`, nested subproofs.
+  and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
+  first accepted proof of every prompted theorem, frontier and base
+  prompts alike, so that flat and nested theorems are compared within one
+  run. Each class is placed at the median, over its theorems, of the
+  rollouts sampled on a theorem until its first success, not of B at that
+  success: B grows with every prompt, so it measures when a theorem is
+  first drawn, which follows the size of its pool and ρ.
 
 A test pins the file's SHA-256, so a change to it fails the check until the
 test is changed with it; another ties the rule of three to its confidence,
@@ -200,8 +240,9 @@ and another the splits' bucket minimum and tolerance to the contract.
 
 ## Seeds
 
-Training (`nd_sandbox/model/sft.py`) and scoring (`nd_sandbox/eval/passk.py`
-and `likelihood.py`) repeat exactly from their seeds on the CPU. On a GPU
+Training (`nd_sandbox/model/sft.py` and `nd_sandbox/rl/grpo.py`) and scoring
+(`nd_sandbox/eval/passk.py` and `likelihood.py`) repeat exactly from their
+seeds on the CPU. On a GPU
 they turn on torch's deterministic algorithms, warning where an operation
 has none, with `CUBLAS_WORKSPACE_CONFIG=:4096:8`, and repeat within the
 tolerance their results report. Every `run.json` records the CUDA and

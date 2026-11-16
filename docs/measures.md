@@ -303,6 +303,42 @@ directory is never reused.
 discoveries and prints their card, and with `--t=t` alone runs the round.
 `configs/h3_replace.py` runs the other variant.
 
+`python -m nd_sandbox.eval.h3 runs/h3 --out=<dir>` builds the H3 table
+and figures (`nd_sandbox/eval/h3.py`) from the round directories alone,
+each variant's rounds read from 1 in order, rounds 1 and 2 counted in
+both. Before any number it refuses a round directory whose earlier round
+is missing; a round file unfinished, from a dirty tree, of another round
+or variant than its directory, or with a change since the previous round
+to any file but `docs/data.md`; a run of the round refused as the H1
+table refuses one, at another commit than the round file, or other runs
+than the RL and probe runs it names; an RL run not started from the
+round's start checkpoint, or with another config than the variant's other
+rounds but for its seed, output and start, so B is one; a list of runs
+read other than the RL runs of the rounds the variant reads, in order, or
+a run or proof file changed since; at round 1, a fine-tune or a start
+other than the init; from round 2, a supervised run refused as H2 refuses
+one, fine-tuned from another checkpoint than round 1's init, off the
+contract's share and passes, on another file, rows or SHA-256 than the
+round's discoveries, or on discoveries the current card does not list; and
+a probe whose start is the last policy of no RL run of its round, or of
+more than one. Per round it reports solved, reached (c > 0 at the last
+eval) and start over the RL-test theorems, as the H2 table does, with
+their mean and 95% interval, not measured unless the seeds are exactly 0
+to `SEEDS` − 1. From round 2 a plateau is a round whose solved interval's
+low is at or below the previous round's mean, not measured when either is.
+Per next rung, rule-like or length-like (its bucket ends in `long`), each
+seed's probe pools its RL-test theorems: n samples, c accepted, p = c / n
+and the exact one-sided upper bound on p at `CONFIDENCE`, which holds for
+the pooled count though the theorems differ in P; both the bound and p are
+compared with `SATURATION` / B. A rung is bounded when every seed's bound
+is below, and saturated when the round is a plateau and every seed's p is
+below. The compute per round is the RL checker calls (B per seed), the
+eval and probe samples, each one checker call, and the fine-tune rows
+(steps times rows a step), each per round and cumulative over the
+variant's rounds. `h3-reach.svg` plots solved per round, the mean and each
+seed; `h3-next.svg` plots log10 of each seed's bound on each next rung,
+with log10(`SATURATION` / B).
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

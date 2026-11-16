@@ -265,6 +265,44 @@ run file with a best eval beside it, a share that rounds to no row of a
 batch, and for `none` a card without exactly one line for `h2-rl.jsonl`,
 all before it trains.
 
+## Compounding
+
+The rounds (`nd_sandbox/rl/rounds.py`, `configs/h3_*.py`) are numbered t
+from 1. Every round starts from the original supervised model, the
+`sft_m.py` checkpoint, never from an earlier round's. Round 1 runs RL from
+it directly; round t from 2 first fine-tunes it as the H2 arms are, on the
+discoveries of every earlier round (`accumulate`) or of round t − 1 alone
+(`replace`), then runs RL from the fine-tuned model. RL is on n2 at the
+contract's seeds with the rung's config, `rl_n2.py`, changed only in its
+start, seed, output and data directory, so B is the same in every round.
+Rounds 1 and 2 read the same discoveries in both variants, so they are run
+once and shared.
+
+A round's discoveries are collected from the RL runs of the rounds it
+reads as S is in `data.md`: finished runs from a clean tree, of one commit
+and one start checkpoint, the contract's seeds, every proof through `check`
+and the truth table, theorems solved at step 0 left out; with the leak rule
+and deduplication of `data.md`'s round discoveries. The file is written
+and its card printed by a collect step, and the card must be in `data.md`
+and committed before the round trains: the round refuses a file other than
+the collection or not in the card, and a commit that changes any file but
+`docs/data.md` since the previous round's.
+
+After RL, each seed's policy kept at its last eval is sampled `p_next`
+times per RL-test theorem on two next rungs, with no update: n3, the
+rule-like rung, and n2-long, the length-like one (`h3_n2_long.py`), each
+with the baseline's settings. `round.json` in the round's directory names
+the runs it read with the SHA-256 of their run and proof files, the
+discoveries file with its rows and SHA-256, the init and start checkpoints
+with their SHA-256, the supervised run, every RL and probe run, the files
+changed since the previous round, and whether the round finished; a round
+directory is never reused.
+
+`python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
+1; for each later t, the same command with `--t=t --collect=True` writes the
+discoveries and prints their card, and with `--t=t` alone runs the round.
+`configs/h3_replace.py` runs the other variant.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

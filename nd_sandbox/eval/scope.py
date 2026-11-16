@@ -1,9 +1,9 @@
 """linear probes of scope at line boundaries: the residual states at the '.' that ends each line,
 labelled by check's scope stack with the subproofs open and whether one is; a probe per layer fit
-on frozen states of training theorems, scored on held-out ones beside shuffled-label controls,
-per class the largest, and the majority rate; per head, the attention from the position before
-each subproof a scope rule cites to its assumption line, beside the uniform share, by depth; a run
-file per checkpoint, from sft or a kept rl policy
+on frozen states of training theorems, scored on held-out ones beside shuffled-label controls
+and probes of fresh inits, per class the largest of each, and the majority rate; per head, the
+attention from the position before each subproof a scope rule cites to its assumption line, beside
+the uniform share, by depth; a run file per checkpoint, from sft or a kept rl policy
 
 python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
     [--take= --split= --seed= --controls= --held= --steps= --lr=]
@@ -151,15 +151,17 @@ def task(
     vh: Sequence[int],
     classes: Sequence[int],
     a: argparse.Namespace,
+    fresh: Sequence[tuple[Tensor, Tensor]],
 ) -> dict[str, Any]:
     # a held-out value absent from training: label -1, never predicted
     yt = torch.tensor([classes.index(v) for v in vt])
     yh = torch.tensor([classes.index(v) if v in classes else -1 for v in vh])
-    # the probe, then a control per permutation from the seed
+    # the probe, a control per permutation from the seed, then the true labels on each fresh init
     ys = [yt, *(shuffled(yt, a.seed + j) for j in range(a.controls))]
     ps = [fit(xt, y, len(classes), a.steps, a.lr) for y in ys]
+    us = [(fit(u, yt, len(classes), a.steps, a.lr), h) for u, h in fresh]
     with torch.no_grad():
-        r = [p(xh).argmax(1) for p in ps]
+        r = [p(xh).argmax(1) for p in ps] + [p(h).argmax(1) for p, h in us]
     # overall, the first control alone
     acc = [float(score(p, xh, yh).float().mean()) for p in ps[:2]]
     m = int(torch.bincount(yt).argmax())
@@ -167,12 +169,12 @@ def task(
     for v in sorted(set(vh)):
         i = torch.tensor([u == v for u in vh])
         k = int(yh[i][0])
-        c: dict[str, Any] = {"n": int(i.sum()), "held": None, "control": None}
-        # one-vs-rest: its recall and the others' rejection, the largest control kept, so a
-        # probe above it beats every one; none without others
+        c: dict[str, Any] = {"n": int(i.sum()), "held": None, "control": None, "untrained": None}
+        # one-vs-rest: its recall and the others' rejection, the largest of each control kept, so
+        # a probe above both beats every one; none without others
         if not i.all():
             b = [float((p[i] == k).float().mean() + (p[~i] != k).float().mean()) / 2 for p in r]
-            c |= {"held": b[0], "control": max(b[1:])}
+            c |= {"held": b[0], "control": max(b[1 : len(ps)]), "untrained": max(b[len(ps) :])}
         per[str(v)] = c
     return {
         "held": acc[0],
@@ -202,25 +204,36 @@ def probe(model: GPT, rows: Sequence[Row], a: argparse.Namespace) -> dict[str, A
     for n, ks in keys.items():
         if not ks:
             raise ValueError(f"--held {a.held}: no {n} theorem")
-    xs: dict[str, list[Tensor]] = {"train": [], "held": []}
     ds: dict[str, list[int]] = {"train": [], "held": []}
     for r in kept:
-        n = side(r["key"], a.held)
-        ls = labels(r["proof"])
-        st = states(model, encode(r["proof"])[: ls[-1][0] + 1])
-        xs[n].append(st[:, [p for p, _ in ls]].float().cpu())
-        ds[n] += [d for _, d in ls]
-    # layer, line, feature
-    xt, xh = torch.cat(xs["train"], 1), torch.cat(xs["held"], 1)
+        ds[side(r["key"], a.held)] += [d for _, d in labels(r["proof"])]
+
+    def at(m: GPT) -> tuple[Tensor, Tensor]:
+        # layer, line, feature; training then held-out lines
+        xs: dict[str, list[Tensor]] = {"train": [], "held": []}
+        for r in kept:
+            ls = labels(r["proof"])
+            st = states(m, encode(r["proof"])[: ls[-1][0] + 1])
+            xs[side(r["key"], a.held)].append(st[:, [p for p, _ in ls]].float().cpu())
+        return torch.cat(xs["train"], 1), torch.cat(xs["held"], 1)
+
+    xt, xh = at(model)
+    # a fresh init of the model's shape per control
+    fresh: list[tuple[Tensor, Tensor]] = []
+    for j in range(a.controls):
+        torch.manual_seed(a.seed + 1000 + j)
+        fresh.append(at(GPT(model.config).to(next(model.parameters()).device).eval()))
     dt, dh = ds["train"], ds["held"]
     bt, bh = [d > 0 for d in dt], [d > 0 for d in dh]
-    layer = [
-        {
-            "depth": task(xt[i], dt, xh[i], dh, sorted(set(dt)), a),
-            "open": task(xt[i], bt, xh[i], bh, [False, True], a),
-        }
-        for i in range(model.config.n_layer + 1)
-    ]
+    layer: list[dict[str, Any]] = []
+    for i in range(model.config.n_layer + 1):
+        us = [(u[i], h[i]) for u, h in fresh]
+        layer.append(
+            {
+                "depth": task(xt[i], dt, xh[i], dh, sorted(set(dt)), a, us),
+                "open": task(xt[i], bt, xh[i], bh, [False, True], a, us),
+            }
+        )
     return {
         "layer": layer,
         "lines": {n: len(d) for n, d in ds.items()},

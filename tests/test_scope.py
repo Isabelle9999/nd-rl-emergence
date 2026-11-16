@@ -130,18 +130,26 @@ def test_task():
     xt, yt = separable(3000, g)
     xh, yh = separable(300, g)
     a = Namespace(seed=3, controls=4, steps=500, lr=0.01)
-    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a)
-    # the controls by hand: fits on permutations seeded 3 to 6, per class the largest kept
+    # two fresh inits whose states are noise
+    fresh = [
+        (torch.randn(3000, 20, generator=g), torch.randn(300, 20, generator=g)) for _ in range(2)
+    ]
+    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, fresh)
+    # the controls by hand: fits on permutations seeded 3 to 6, then the true labels on each
+    # fresh init's states, per class the largest of each kept
     acc: list[float] = []
     per: dict[int, list[float]] = {0: [], 1: [], 2: []}
-    for j in range(4):
-        p = fit(xt, shuffled(yt, 3 + j), 3, 500, 0.01)
-        acc.append(float(score(p, xh, yh).float().mean()))
+    un: dict[int, list[float]] = {0: [], 1: [], 2: []}
+    fits = [(fit(xt, shuffled(yt, 3 + j), 3, 500, 0.01), xh, per) for j in range(4)]
+    fits += [(fit(u, yt, 3, 500, 0.01), h, un) for u, h in fresh]
+    for p, x, out in fits:
+        if out is per:
+            acc.append(float(score(p, xh, yh).float().mean()))
         with torch.no_grad():
-            r = p(xh).argmax(1)
-        for v in per:
+            r = p(x).argmax(1)
+        for v in out:
             i = yh == v
-            per[v].append(float((r[i] == v).float().mean() + (r[~i] != v).float().mean()) / 2)
+            out[v].append(float((r[i] == v).float().mean() + (r[~i] != v).float().mean()) / 2)
     assert res["held"] == 1.0
     # overall, the first control alone
     assert res["control"] == acc[0]
@@ -153,18 +161,25 @@ def test_task():
         assert c["held"] == 1.0
         assert c["control"] == max(per[int(v)])
         assert c["control"] < 0.8
+        assert c["untrained"] == max(un[int(v)])
+        assert c["untrained"] < 0.8
+    # states any init would give: above every shuffled control, not above the untrained one
+    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, [(xt, xh)])
+    for c in res["class"].values():
+        assert c["held"] > c["control"]
+        assert c["held"] == c["untrained"]
     # class 2 absent from training: never predicted, so half; its lines read as class 1
     k = yt < 2
-    res = scope.task(xt[k], yt[k].tolist(), xh, yh.tolist(), [0, 1], a)
+    res = scope.task(xt[k], yt[k].tolist(), xh, yh.tolist(), [0, 1], a, [(xt[k], xh)])
     assert res["held"] == pytest.approx(2 / 3, rel=1e-6)
     assert res["majority"] == pytest.approx(1 / 3, rel=1e-6)
     want = {"0": 1.0, "1": 0.75, "2": 0.5}
     assert {v: c["held"] for v, c in res["class"].items()} == want
-    assert res["class"]["2"]["control"] == 0.5
+    assert res["class"]["2"]["control"] == res["class"]["2"]["untrained"] == 0.5
     # every held line of one class: no others to reject
     i = yh == 1
-    res = scope.task(xt, yt.tolist(), xh[i], yh[i].tolist(), [0, 1, 2], a)
-    assert res["class"] == {"1": {"n": 100, "held": None, "control": None}}
+    res = scope.task(xt, yt.tolist(), xh[i], yh[i].tolist(), [0, 1, 2], a, [(xt, xh[i])])
+    assert res["class"] == {"1": {"n": 100, "held": None, "control": None, "untrained": None}}
     assert res["held"] == 1.0
 
 
@@ -229,9 +244,31 @@ def test_trained_beats_control():
     assert last["open"]["held"] > last["open"]["control"]
     # depth 2 above every control, where the untrained model is not
     d2 = last["depth"]["class"]["2"]
-    assert d2["held"] > d2["control"]
+    assert d2["held"] > max(d2["control"], d2["untrained"])
     d2 = probe(tiny(), [row(t) for t in texts], a)["layer"][-1]["depth"]["class"]["2"]
     assert d2["held"] <= d2["control"]
+    assert d2["held"] <= d2["untrained"]
+
+
+def test_untrained():
+    # per class the largest of the probes of fresh inits seeded from 1000, each scored as a
+    # checkpoint would be
+    rs = [row(t) for t in corpus()]
+    a = Namespace(seed=0, controls=2, held=5, steps=5, lr=0.01)
+    got = probe(tiny(7), rs, a)["layer"]
+    each = [probe(tiny(1000 + j), rs, a)["layer"] for j in range(2)]
+    for i, x in enumerate(got):
+        for t in ("depth", "open"):
+            for v, c in x[t]["class"].items():
+                hs = [e[i][t]["class"][v]["held"] for e in each]
+                assert c["untrained"] == (None if hs[0] is None else max(hs))
+    # the same for any checkpoint of the shape
+    again = probe(tiny(8), rs, a)["layer"]
+    for x, y in zip(got, again, strict=True):
+        for t in ("depth", "open"):
+            assert [c["untrained"] for c in x[t]["class"].values()] == [
+                c["untrained"] for c in y[t]["class"].values()
+            ]
 
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

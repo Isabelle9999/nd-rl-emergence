@@ -396,22 +396,28 @@ held-out class is scored one against the rest by balanced accuracy: the
 mean of its recall and of the rate at which the other held-out lines are
 not given it, so a probe that never predicts a rare class scores a half on
 it, not 0; with no other held-out line it is none. A class training lacks
-is never predicted and scores a half. The controls are the same fit on the
+is never predicted and scores a half. The shuffled controls are the same fit on the
 training labels permuted `--controls` times (default 19), with seeds
 `--seed` onwards, the same permutations for every layer and both labels,
-scored against the true held-out labels. Per class the largest control's
-value is kept, so a probe above it beats every control, a permutation test
-at one over the controls plus 1, and reads its label from the states and
-not from the shares of the classes; overall, the accuracy of the first
-control alone. Fewer than one control is refused. The majority rate is the held-out share of the training lines'
-most common class.
+scored against the true held-out labels. A probe above them reads its
+label from the states and not from the shares of the classes, but not
+yet from anything training put there: the token and position embeddings
+and averaging attention carry depth in any network. So the untrained
+controls are the same fit on the true labels over the states of
+`--controls` fresh networks of the checkpoint's shape, each initialized
+under the seed `--seed` plus 1000 plus its index. Per class the largest
+value of each kind of control is kept, so a probe above both beats every
+control; overall, the accuracy of the first shuffled control alone. Fewer
+than one control is refused. The majority rate is the held-out share of
+the training lines' most common class.
 
 The run file holds the arguments, the commit, whether the tree was clean,
 the checkpoint and rows file with their SHA-256, the device and the
 versions, as a pass@k run file does, and `result.probe`: per layer, from
 the embeddings to the last block, for the depth and for open, the held-out
 accuracy, the first control's, the majority rate and, per held-out class,
-its lines, its balanced accuracy and the largest control's; then the lines and theorems on each side, the
+its lines, its balanced accuracy, the largest shuffled control's and the
+largest untrained control's; then the lines and theorems on each side, the
 lines per depth on each side, and the rows skipped.
 
 The same run file holds `result.attention`, over the same checked rows. A
@@ -487,14 +493,17 @@ depth-2 lines and the largest shuffled-label control's, both balanced
 accuracies, against RL step; the last
 layer is the state the next token is read from, while every layer stays in
 each scope run file and the head table searches them all. The coefficient
-figure plots λ̂. The onset is the first eval whose depth-2 accuracy is above
-every control, a permutation test, and a scope run with too few controls
-for a level of one minus `CONFIDENCE`, fewer than 19 or none recorded, is
-refused; the lead holds when the onset is at or
-before the first nested proof, the last eval at or before which and the
-first after it are listed.
-The seeds that lead are a count and a fraction only at the contract's seeds
-with every lead measured, else not measured. Per placed scope run and depth
+figure plots λ̂; the table beside them lists the largest untrained control
+too. The onset is the first eval from which the depth-2 accuracy is above
+every shuffled and every untrained control at each eval to the last, so any
+onset needs the last eval to pass and the evals do not add chances to pass.
+A scope run with too few controls for a level of one minus `CONFIDENCE`,
+fewer than 19 or none recorded, is refused, and so is one without the
+untrained controls. The lead holds when the onset is at or before the first
+nested proof, and is measured only when every eval of the RL run has a
+scope run placed; the last eval at or before the first nested proof and the
+first after it are listed. The seeds that lead are a count and a fraction
+only at the contract's seeds with every lead measured, else not measured. Per placed scope run and depth
 the head table gives the layer and head with the largest mass over uniform.
 The command writes `detection.md`, `detection.json` and, per rung from 1,
 `detection-probe-<j>.svg` and `detection-llc-<j>.svg`.

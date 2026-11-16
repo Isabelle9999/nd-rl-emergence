@@ -1,10 +1,10 @@
 """the detection figure from run files: scope and coefficient runs placed at the evals of each rl
 run by their checkpoint's sha-256 against the policies the run keeps, its init at step 0, every
 run checked before any number; per rung and seed the first accepted proof of each class of the
-discovery order, at each eval the depth-2 probe accuracy of the last layer and its control, open
-and its control, the coefficient and its error, the evals around the first nested proof, the onset
-of depth 2 above every control against it as a fraction of the contract's seeds, and per scope run
-and depth the head with the most mass over uniform
+discovery order, at each eval the depth-2 probe accuracy of the last layer and its shuffled and
+untrained controls, open and its control, the coefficient and its error, the evals around the
+first nested proof, the onset of depth 2 above every control from then on against it as a fraction
+of the contract's seeds, and per scope run and depth the head with the most mass over uniform
 
 python -m nd_sandbox.eval.detection <runs dir> --out=<dir>"""
 
@@ -23,8 +23,8 @@ from nd_sandbox.model import sft
 KINDS = (("scope", "held"), ("llc", "chains"))
 # args a run may differ in from the others of its kind
 FREE = ("ckpt", "out_dir")
-POINT = ("step", "B", "depth2", "control", "open", "open control", "llc", "se")
-COLUMNS = ("seed", "step", "B", "depth 2", "control", "open", "control", "llc", "se")
+POINT = ("step", "B", "depth2", "control", "untrained", "open", "open control", "llc", "se")
+COLUMNS = ("seed", "step", "B", "depth 2", "control", "untrained", "open", "control", "llc", "se")
 HEADS = ("seed", "step", "run", "depth", "layer", "head", "mass", "uniform")
 
 
@@ -44,6 +44,13 @@ def read(root: Path, skipped: Sequence[str]) -> tuple[dict[str, dict[str, Run]],
             raise ValueError(f"{name}: not run on a clean tree")
         if r["result"] is None:
             raise ValueError(f"{name}: unfinished, no result")
+        if ks[0] == "scope" and any(
+            "untrained" not in c
+            for x in r["result"]["probe"]["layer"]
+            for t in x.values()
+            for c in t["class"].values()
+        ):
+            raise ValueError(f"{name}: no untrained control")
         # the onset's level, one over controls plus 1
         c = r["args"].get("controls", 1)
         if ks[0] == "scope" and c + 1 < 1 / (1 - CONFIDENCE):
@@ -119,7 +126,7 @@ def point(e: Run, s: Run | None, c: Run | None) -> Run:
         top = s["result"]["probe"]["layer"][-1]
         d = top["depth"]["class"].get("2")
         if d is not None:
-            p["depth2"], p["control"] = d["held"], d["control"]
+            p["depth2"], p["control"], p["untrained"] = d["held"], d["control"], d["untrained"]
         p["open"], p["open control"] = top["open"]["held"], top["open"]["control"]
     if c is not None:
         p["llc"], p["se"] = c["result"]["llc"]["llc"], c["result"]["llc"]["se"]
@@ -148,10 +155,12 @@ def track(name: str, r: Run, at: dict[str, dict[tuple[str, int], tuple[str, Run]
             "before": next((p for p in reversed(pts) if p["step"] <= n), None),
             "after": next((p for p in pts if p["step"] > n), None),
         }
-    # above every control: a permutation test
-    up = [p["step"] for p in pts if p["depth2"] is not None and p["depth2"] > p["control"]]
-    onset = up[0] if up else None
-    lead = None if onset is None or nested is None else onset <= nested["step"]
+    # above every shuffled and untrained control, at that eval and every later one
+    up = [p["depth2"] is not None and p["depth2"] > max(p["control"], p["untrained"]) for p in pts]
+    onset = next((pts[i]["step"] for i in range(len(pts)) if all(up[i:])), None)
+    # none unless every eval has a scope run
+    probed = all((name, e["step"]) in at["scope"] for e in r["evals"])
+    lead = None if onset is None or nested is None or not probed else onset <= nested["step"]
     return {
         "run": name,
         "seed": r["seed"],
@@ -273,7 +282,7 @@ def md(f: Run) -> str:
                     out.append(row([t["seed"], t["nested"]["step"], *(p[k] for k in POINT)]))
         out += [
             "",
-            "onset of depth 2 above its control",
+            "onset of depth 2 above every control from then on",
             "",
             *head(("seed", "onset", "nested", "lead")),
         ]

@@ -95,7 +95,8 @@ def make(seed: int, first: Run | None = None) -> Run:
 
 
 def task(held: float, control: float, per: dict[str, tuple[float, float]]) -> Run:
-    cls = {k: {"n": 4, "held": h, "control": c} for k, (h, c) in per.items()}
+    # the untrained control at the shuffled one's value
+    cls = {k: {"n": 4, "held": h, "control": c, "untrained": c} for k, (h, c) in per.items()}
     return {"held": held, "control": control, "majority": 0.5, "class": cls}
 
 
@@ -181,8 +182,8 @@ def test_align(tmp_path: Path):
     blank = dict.fromkeys(detection.POINT)
     op = {"open": 0.9, "open control": 0.5}
     assert t["points"] == [
-        {**blank, **op, "step": 0, "B": 0, "depth2": 0.1, "control": 0.2},
-        {**blank, **op, "step": 4, "B": 64, "depth2": 0.4, "control": 0.2},
+        {**blank, **op, "step": 0, "B": 0, "depth2": 0.1, "control": 0.2, "untrained": 0.2},
+        {**blank, **op, "step": 4, "B": 64, "depth2": 0.4, "control": 0.2, "untrained": 0.2},
         {**blank, **op, "step": 8, "B": 128, "llc": 12.0, "se": 0.6},
     ]
     assert t["missing"] == [0, 4]
@@ -252,6 +253,33 @@ def test_first(tmp_path: Path):
     full(tmp_path / "f", {0: 4}, nested=None)
     (t,) = detection.detection(tmp_path / "f")["rungs"][0]["runs"]
     assert (t["nested"], t["around"], t["onset"], t["lead"]) == (None, None, 4, None)
+    # above the shuffled control at 4 but not the untrained one: the onset at 8
+    full(tmp_path / "g", {0: 4})
+    s = scope(pol(0, 4))
+    s["result"]["probe"]["layer"][-1]["depth"]["class"]["2"]["untrained"] = 0.6
+    (tmp_path / "g" / "scope-0-4" / "run.json").write_text(json.dumps(s), "utf-8")
+    (t,) = detection.detection(tmp_path / "g")["rungs"][0]["runs"]
+    assert (t["points"][1]["untrained"], t["onset"], t["lead"]) == (0.6, 8, False)
+    # above at 0, not at 4: an onset holds to the last eval, so at 8
+    full(tmp_path / "h", {0: 0})
+    (tmp_path / "h" / "scope-0-4" / "run.json").write_text(
+        json.dumps(scope(pol(0, 4), (0.2, 0.3))), "utf-8"
+    )
+    (t,) = detection.detection(tmp_path / "h")["rungs"][0]["runs"]
+    assert (t["onset"], t["lead"]) == (8, False)
+    # above at 0 and 4, not at 8, the last: no onset
+    full(tmp_path / "i", {0: 0})
+    (tmp_path / "i" / "scope-0-8" / "run.json").write_text(
+        json.dumps(scope(pol(0, 8), (0.2, 0.3))), "utf-8"
+    )
+    (t,) = detection.detection(tmp_path / "i")["rungs"][0]["runs"]
+    assert (t["onset"], t["lead"]) == (None, None)
+    # no scope run at step 0: the onset measured, the lead not
+    full(tmp_path / "j", {0: 4})
+    (tmp_path / "j" / "scope-0-0" / "run.json").unlink()
+    (tmp_path / "j" / "scope-0-0").rmdir()
+    (t,) = detection.detection(tmp_path / "j")["rungs"][0]["runs"]
+    assert (t["missing"], t["onset"], t["lead"]) == ([0], 4, None)
 
 
 def test_leading(tmp_path: Path):
@@ -278,6 +306,16 @@ def test_leading(tmp_path: Path):
         True,
         None,
     ]
+    # the contract's seeds, nested at 5, one scope and one llc run of the shared init: no rl
+    # policy probed, so no lead, count or fraction
+    d = tmp_path / "init"
+    for s in range(3):
+        write(d, f"rl-{s}", make(s, {"deep": ev(["IMPI"], 2, 5)}))
+    write(d, "s-init", scope(sha(INIT)))
+    write(d, "c-init", llc(sha(INIT)))
+    (x,) = detection.detection(d)["rungs"]
+    assert [(t["missing"], t["lead"]) for t in x["runs"]] == [([4, 8], None)] * 3
+    assert (x["leading"], x["fraction"]) == (None, None)
 
 
 def test_refuses(tmp_path: Path):
@@ -307,6 +345,9 @@ def test_refuses(tmp_path: Path):
     def nopolicy(r: Run) -> None:
         del r["evals"][1]["policy"]
 
+    def untrained(r: Run) -> None:
+        del r["result"]["probe"]["layer"][0]["depth"]["class"]["1"]["untrained"]
+
     cases = [
         ("scope-0-4", lambda r: r.update(clean=False), "scope-0-4: not run on a clean tree"),
         ("scope-0-4", lambda r: r.update(result=None), "scope-0-4: unfinished, no result"),
@@ -332,6 +373,8 @@ def test_refuses(tmp_path: Path):
             f"scope-0-8: a second scope run of checkpoint sha256 {pol(0, 4)}, scope-0-4",
         ),
         ("rl-0", nopolicy, "rl-0: an eval at step 4 without a policy"),
+        # a scope run from before the untrained controls, any layer or label
+        ("scope-0-4", untrained, "scope-0-4: no untrained control"),
         # the init and the step-0 policy, both the model at step 0
         (
             "scope-0-4",
@@ -393,8 +436,8 @@ def test_main(tmp_path: Path):
     text = (tmp_path / "a" / "detection.md").read_text(encoding="utf-8")
     assert text == detection.md(got)
     assert text.startswith(f"## n2\n\nfrom `{INIT}`\n\n")
-    assert "| seed | step | B | depth 2 | control | open | control | llc | se |" in text
-    assert "| 0 | 4 | 64 | 0.600 | 0.300 | 0.900 | 0.500 | 14.000 | 0.700 |" in text
+    assert "| seed | step | B | depth 2 | control | untrained | open | control | llc | se |" in text
+    assert "| 0 | 4 | 64 | 0.600 | 0.300 | 0.300 | 0.900 | 0.500 | 14.000 | 0.700 |" in text
     assert "| seed | local | IMPI | NEGI NEGE | ORE IFFI | nested |" in text
     assert "| 0 | 1 | none | none | none | 5 |" in text
     assert "| seed | nested | step | B |" in text

@@ -360,6 +360,52 @@ each seed's fraction of RL-test theorems both bounded and solved, and the
 fraction of seeds reaching; `h3-next.svg` plots log10 of each seed's bound
 on each next rung, with log10(`SATURATION` / B).
 
+## Detection
+
+`python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
+[--take= --split= --seed= --held= --steps= --lr=]` asks whether a model's
+states hold the scope of a proof (`nd_sandbox/eval/scope.py`). The
+checkpoint is a supervised one or a policy an RL run keeps at an eval
+(`ckpt-<step>.pt`); the rows file must be in `data.md`, and `--take` and
+`--split` select its rows as pass@k does. Every row's proof passes `check`,
+the header test and the truth table before any forward; a row without a
+proof is skipped and counted, and a proof whose lines run past the block
+is refused.
+
+A line's boundary is the `.` that ends it. Its two labels come from
+`check`'s scope stack once the line is read (`format.md`, Scope): the depth
+is the number of subproofs open, raised by an `ASSUME` line and lowered by
+a `CLOSE` or scope rule line, which belongs to the enclosing level; an
+assumption is open when the depth is above 0. Depth 2 occurs only in
+proofs of nesting 2 or more, so the training streams, of nesting at most
+`N_TRAIN`, never show it.
+
+The states read at each boundary are the sum of the token and position
+embeddings and the output of every block, before the final norm, with a
+probe per layer. A theorem is held out when its key's SHA-256, as an
+integer, is a multiple of `--held`; renamings share a key, so no theorem
+is on both sides, and a side with no theorem is refused.
+
+A probe is a linear softmax classifier over the classes: the depths of the
+training lines, or open and not. It is fit on the frozen states of the
+training lines, standardized by their mean and standard deviation, from
+zero weights for `--steps` full-batch AdamW steps at `--lr` without weight
+decay, so it repeats with no seed. It is scored by its accuracy on the
+held-out lines; a held-out depth that training lacks counts as wrong. The
+control is the same fit on the training labels permuted with `--seed`, one
+permutation for every layer and both labels, scored against the true
+held-out labels, so a probe that beats it reads its label from the states
+and not from the shares of the classes. The majority rate is the held-out
+share of the training lines' most common class.
+
+The run file holds the arguments, the commit, whether the tree was clean,
+the checkpoint and rows file with their SHA-256, the device and the
+versions, as a pass@k run file does, and `result.probe`: per layer, from
+the embeddings to the last block, for the depth and for open, the held-out
+accuracy, the control's, the majority rate and, per held-out class, its
+lines and both accuracies; then the lines and theorems on each side, the
+lines per depth on each side, and the rows skipped.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

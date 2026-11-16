@@ -406,6 +406,55 @@ accuracy, the control's, the majority rate and, per held-out class, its
 lines and both accuracies; then the lines and theorems on each side, the
 lines per depth on each side, and the rows skipped.
 
+The same run file holds `result.attention`, over the same checked rows. A
+scope rule cites each subproof it uses by its assumption line: `IMPI`,
+`NEGI` and `NEGE` by their first reference, `ORE` by its second and third,
+`IFFI` by both. For each such reference the query is the position just
+before it in the rule's line, the one whose next token is the reference,
+and the span is the cited assumption line, from its index through its `.`.
+A head's mass is its attention weight from the query summed over the span,
+the weights recomputed from each block's input as the block computes them;
+the uniform share is the span's length over the query's position plus 1,
+the mass of a head that attends evenly to every position it sees. Both are
+means over pairs, per layer and head, for each depth (the subproofs open
+before the rule line) and over every pair (`all`), each with its count of
+pairs, and the total count beside them.
+
+`python -m nd_sandbox.eval.llc <ckpt> <rows.jsonl> --out_dir=<dir> --eps=
+--gamma= --steps= --burn= --chains= --batch_size= [--seed= --take=
+--split=]` estimates a checkpoint's local learning coefficient λ
+(`nd_sandbox/eval/llc.py`). With w\* the checkpoint's weights, L_n the loss
+over n targets and β = 1 / log n, λ̂ = nβ (E[L_n(w)] − L_n(w\*)), the
+expectation under the localized tempered posterior, proportional to
+exp(−nβ L_n(w) − (γ/2) ‖w − w\*‖²). Each chain samples it by stochastic
+gradient Langevin dynamics from w\*: w ← w − (ε/2) (nβ ∇L_m(w) + γ (w −
+w\*)) + √ε ξ, with L_m the loss of a minibatch of `--batch_size` rows drawn
+with replacement and ξ standard normal, for `--steps` steps; a chain's
+estimate is nβ times the mean of its minibatch losses after the first
+`--burn`, minus L_n(w\*) computed exactly over every row. λ̂ is the mean
+over `--chains` chains and its standard error their standard deviation
+over √chains, 0 for one chain. Each chain draws and adds noise from its own
+two streams, seeded by the SHA-256 of `--seed` and its index, and the
+weights return to w\* after it; a loss that is not finite stops the run
+with the chain, the step and ε. The loss is the supervised one: the mean
+cross-entropy of the tokens after `START` in the rows' `text`, the format
+of the training streams, so n counts those tokens, and one rows file gives
+every checkpoint the same loss. A row without `text` is refused before the
+run file is written. ε, γ, the steps, the burn-in, the chains and the
+minibatch have no default, since no value fits every model: ε times the
+curvature of nβ L_n must stay well below 1, γ well below that curvature,
+and the minibatch adds noise of about nβ times the loss's standard
+deviation over √batch at every step. The stated error: within 10% of the
+known value on the models of the tests, half the parameter count for a
+regular linear model and 1/2 for a product of two parameters, with the
+standard error over chains reported. At an RL checkpoint w\* is not a
+minimum of the supervised loss, so the chains can drift below L_n(w\*) and
+λ̂ is read as a comparison across checkpoints on one loss, not as the
+coefficient of a minimum. The run file holds the arguments, the commit,
+the checkpoint and rows file with their SHA-256, the device and the
+versions, as a pass@k run file does, and `result.llc`: λ̂, its standard
+error, each chain's estimate, n, β and L_n(w\*).
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

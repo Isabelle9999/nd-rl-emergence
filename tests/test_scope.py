@@ -244,3 +244,97 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         go("rejected", ck, carded(tmp_path, "bad", [*rs, row(bad)]))
     saved = json.loads((tmp_path / "rejected" / "run.json").read_text(encoding="utf-8"))
     assert saved["result"] is None
+
+
+def test_attention_matches_block():
+    m = tiny()
+    # peaked softmaxes, so a wrong scale shows
+    with torch.no_grad():
+        blocks: list[Any] = list(m.h)
+        for b in blocks:
+            b.attn.c_attn.weight.mul_(30)
+    for name in ("pos/reit-nested.txt", "pos/ore.txt"):
+        ids = encode(proof(name))
+        t = len(ids)
+        w = scope.weights(m, ids)
+        assert w.shape == (m.config.n_layer, m.config.n_head, t, t)
+        xs = states(m, ids)
+        for i, b in enumerate(blocks):
+            a, c = b.attn, b.attn.n_embd
+            with torch.no_grad():
+                x = b.ln_1(xs[i][None])
+                v = a.c_attn(x).split(c, dim=2)[2].view(1, t, a.n_head, c // a.n_head)
+                got = a.c_proj((w[i] @ v.transpose(1, 2)[0]).transpose(0, 1).reshape(t, c))
+                want = a(x)[0]
+            torch.testing.assert_close(got, want, atol=1e-5, rtol=0)
+        torch.testing.assert_close(w.sum(-1), torch.ones(w.shape[:-1]), atol=1e-6, rtol=0)
+        assert torch.equal(w.triu(1), torch.zeros_like(w))
+        assert float(w.max()) > 0.9
+
+
+def test_attention_pairs():
+    # token indices counted by hand on the texts of format.md
+    want = {
+        "pos/reit-nested.txt": [(25, 12, 15, 2), (34, 8, 11, 1)],
+        "pos/ore.txt": [(60, 34, 37, 1), (61, 47, 50, 1)],
+        "pos/iffi.txt": [(53, 26, 29, 1), (54, 39, 42, 1)],
+        "pos/nege.txt": [(21, 14, 18, 1)],
+    }
+    for name, ps in want.items():
+        t = proof(name).split()
+        assert scope.pairs(proof(name)) == ps
+        # the next token is the reference; the span is a line
+        for q, a, b, _ in ps:
+            assert t[a] == t[q + 1]
+            assert t[b] == "."
+    t = proof("pos/ore.txt").split()
+    assert [t[q] for q, *_ in want["pos/ore.txt"]] == ["1", "4"]
+    assert t[60:64] == ["1", "4", "7", "."]
+    assert scope.pairs(proof("pos/impe.txt")) == []
+
+
+def test_attention_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    m = tiny()
+    ck = tmp_path / "ckpt.pt"
+    torch.save({"model": m.state_dict(), "model_args": asdict(m.config)}, ck)
+    monkeypatch.setattr(sft, "CARD", tmp_path / "data.md")
+    texts = corpus()
+    f = carded(tmp_path, "rows", [row(t) for t in texts] + [{**row(texts[0]), "proof": ""}])
+
+    def go(name: str) -> dict[str, Any]:
+        return main([str(ck), str(f), f"--out_dir={tmp_path / name}", "--device=cpu", "--steps=5"])
+
+    run = go("all")
+    assert set(run["result"]) == {"probe", "attention"}
+    res = run["result"]["attention"]
+    ps = [p for t in texts for p in scope.pairs(t)]
+    assert res["pairs"] == len(ps) > 0
+    ds = sorted({d for *_, d in ps})
+    assert list(res["depth"]) == [*map(str, ds), "all"]
+    assert res["depth"]["all"]["pairs"] == len(ps)
+    for d in ds:
+        assert res["depth"][str(d)]["pairs"] == sum(x[3] == d for x in ps)
+    for e in res["depth"].values():
+        assert len(e["layer"]) == m.config.n_layer
+        assert all(len(x) == m.config.n_head for x in e["layer"])
+        assert all(0 < h["mass"] <= 1 + 1e-6 for x in e["layer"] for h in x)
+    # every query on the first token of its span, the rest on token 0
+    nl, nh = m.config.n_layer, m.config.n_head
+
+    def onehot(model: GPT, ids: list[int]) -> torch.Tensor:
+        t = next(x for x in texts if encode(x)[: len(ids)] == ids)
+        w = torch.zeros(nl, nh, len(ids), len(ids))
+        w[..., 0] = 1
+        for q, a, _, _ in scope.pairs(t):
+            if q < len(ids):
+                w[:, :, q, 0] = 0
+                w[:, :, q, a] = 1
+        return w
+
+    monkeypatch.setattr(scope, "weights", onehot)
+    got = scope.attention(m, [row(t) for t in texts])
+    for d, e in got["depth"].items():
+        sel = [x for x in ps if d == "all" or x[3] == int(d)]
+        u = sum((b - a + 1) / (q + 1) for q, a, b, _ in sel) / len(sel)
+        assert [[h["mass"] for h in x] for x in e["layer"]] == [[1.0] * nh] * nl
+        assert all(h["uniform"] == pytest.approx(u, rel=1e-12) for x in e["layer"] for h in x)

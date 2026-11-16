@@ -1,7 +1,9 @@
 """linear probes of scope at line boundaries: the residual states at the '.' that ends each line,
 labelled by check's scope stack with the subproofs open and whether one is; a probe per layer fit
 on frozen states of training theorems, scored on held-out ones beside a shuffled-label control and
-the majority rate; a run file per checkpoint, from sft or a kept rl policy
+the majority rate; per head, the attention from the position before each subproof a scope rule
+cites to its assumption line, beside the uniform share, by depth; a run file per checkpoint, from
+sft or a kept rl policy
 
 python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
     [--take= --split= --seed= --held= --steps= --lr=]
@@ -9,6 +11,7 @@ python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
 
 import argparse
 import hashlib
+import math
 from collections import Counter
 from collections.abc import Sequence
 from typing import Any
@@ -21,9 +24,12 @@ from nd_sandbox.data.splits import Row, seq
 from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.eval.likelihood import checked
 from nd_sandbox.eval.passk import begin, parser
-from nd_sandbox.logic.verifier import header, step
-from nd_sandbox.model.gpt import GPT
+from nd_sandbox.logic.verifier import header, split, step
+from nd_sandbox.model.gpt import GPT, Block
 from nd_sandbox.model.sft import save
+
+# the subproofs a scope rule cites, by reference
+CITES = {"IMPI": (0,), "NEGI": (0,), "NEGE": (0,), "ORE": (1, 2), "IFFI": (0, 1)}
 
 
 @torch.no_grad()
@@ -44,6 +50,25 @@ def states(model: GPT, ids: Sequence[int]) -> Tensor:
     return torch.stack(out)
 
 
+@torch.no_grad()
+def weights(model: GPT, ids: Sequence[int]) -> Tensor:
+    # layer, head, query, key: each block's softmax from its input
+    xs = states(model, ids)
+    t = len(ids)
+    mask = torch.ones(t, t, dtype=torch.bool, device=xs.device).tril(0)
+    out: list[Tensor] = []
+    for i, block in enumerate(model.h):
+        assert isinstance(block, Block)
+        a = block.attn
+        c = a.n_embd
+        q, k, _ = a.c_attn(block.ln_1(xs[i][None])).split(c, dim=2)
+        k = k.view(1, t, a.n_head, c // a.n_head).transpose(1, 2)
+        q = q.view(1, t, a.n_head, c // a.n_head).transpose(1, 2)
+        w = (q @ k.transpose(-2, -1)) / math.sqrt(c // a.n_head)
+        out.append(functional.softmax(w.masked_fill(~mask, -math.inf), dim=-1)[0])
+    return torch.stack(out)
+
+
 def labels(text: str) -> list[tuple[int, int]]:
     # an accepted proof only; each line's '.' and the subproofs open once it is read
     t = text.split()
@@ -57,6 +82,30 @@ def labels(text: str) -> list[tuple[int, int]]:
         assert not isinstance(r, str)
         s, i = r, e + 1
         out.append((e, len(s.stack)))
+    return out
+
+
+def pairs(text: str) -> list[tuple[int, int, int, int]]:
+    # an accepted proof only; per subproof a scope rule cites, the position before the reference,
+    # the span of its assumption line through the '.', and the subproofs open before the rule
+    t = text.split()
+    h = header(t)
+    assert h is not None
+    s, i = h
+    spans: list[tuple[int, int]] = []
+    out: list[tuple[int, int, int, int]] = []
+    while t[i:] != ["QED"]:
+        e = t.index(".", i)
+        p = split(t[i:e], len(s.lines) + 1)
+        assert p is not None
+        _, rule, refs = p
+        # the references end at the '.'
+        q = e - len(refs) - 1
+        out.extend((q + j, *spans[refs[j] - 1], len(s.stack)) for j in CITES.get(rule, ()))
+        r = step(s, t[i:e])
+        assert not isinstance(r, str)
+        spans.append((i, e))
+        s, i = r, e + 1
     return out
 
 
@@ -125,13 +174,18 @@ def task(
     }
 
 
+def accepted(rows: Sequence[Row]) -> list[Row]:
+    # the rows with a proof, every proof checked before any forward
+    kept = [r for r in rows if r.get("proof", "")]
+    for r in kept:
+        checked(r["key"], seq(r), r["proof"])
+    return kept
+
+
 def probe(model: GPT, rows: Sequence[Row], a: argparse.Namespace) -> dict[str, Any]:
     if a.held < 1:
         raise ValueError(f"--held {a.held} is below 1")
-    kept = [r for r in rows if r.get("proof", "")]
-    # every proof checked before any forward
-    for r in kept:
-        checked(r["key"], seq(r), r["proof"])
+    kept = accepted(rows)
     keys: dict[str, set[str]] = {"train": set(), "held": set()}
     for r in kept:
         keys[side(r["key"], a.held)].add(r["key"])
@@ -166,6 +220,32 @@ def probe(model: GPT, rows: Sequence[Row], a: argparse.Namespace) -> dict[str, A
     }
 
 
+def attention(model: GPT, rows: Sequence[Row]) -> dict[str, Any]:
+    # per pair, each head's mass on the span and the span's share of the keys it sees
+    mass: dict[int, list[Tensor]] = {}
+    share: dict[int, list[float]] = {}
+    for r in accepted(rows):
+        ps = pairs(r["proof"])
+        if not ps:
+            continue
+        w = weights(model, encode(r["proof"])[: max(q for q, *_ in ps) + 1])
+        for q, a, b, d in ps:
+            mass.setdefault(d, []).append(w[:, :, q, a : b + 1].sum(-1).float().cpu())
+            share.setdefault(d, []).append((b - a + 1) / (q + 1))
+
+    def entry(ms: list[Tensor], us: list[float]) -> dict[str, Any]:
+        u = sum(us) / len(us)
+        m: list[list[float]] = torch.stack(ms).mean(0).tolist()
+        return {"pairs": len(ms), "layer": [[{"mass": v, "uniform": u} for v in x] for x in m]}
+
+    depth = {str(d): entry(mass[d], share[d]) for d in sorted(mass)}
+    if mass:
+        depth["all"] = entry(
+            [m for d in mass for m in mass[d]], [u for d in share for u in share[d]]
+        )
+    return {"pairs": sum(len(m) for m in mass.values()), "depth": depth}
+
+
 def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     a = parser("python -m nd_sandbox.eval.scope")
     a.add_argument("--seed", type=int, default=0, help="the control's permutation")
@@ -175,7 +255,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     args = a.parse_args(argv)
     model, rows, run = begin(args)
     save(args.out_dir / "run.json", run)
-    run["result"] = {"probe": probe(model, rows, args)}
+    run["result"] = {"probe": probe(model, rows, args), "attention": attention(model, rows)}
     save(args.out_dir / "run.json", run)
     return run
 

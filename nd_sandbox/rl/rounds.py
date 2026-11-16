@@ -1,7 +1,8 @@
 """the h3 round driver: round t fine-tunes the size m model on the discoveries of every earlier
-round (accumulate) or of the last one (replace), collected as s is, then runs rl at the contract's
-seeds and samples the next rungs from each final policy; the discoveries written and carded before
-the round trains, a round file per round naming the runs it read; rounds 1 and 2 shared
+round (accumulate) or of the last one (replace), collected as s is, then samples its start as the
+rung's baseline, runs rl at the contract's seeds and samples the next rungs from each final policy;
+the discoveries written and carded before the round trains, a round file per round naming the runs
+it read; rounds 1 and 2 shared
 
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
@@ -221,6 +222,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "init": {"path": c["init"], "sha256": sha(Path(c["init"]))},
         "sft": None,
         "start": None,
+        "base": None,
         "rl": [],
         "next": [],
         "finished": False,
@@ -236,6 +238,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         sft.train(sft.configure([*args, f"--data_dir={dd}", f"--out_dir={o}", f"--device={dev}"]))
         run["sft"], start = str(o), o / "ckpt.pt"
     run["start"] = {"path": str(start), "sha256": sha(start)}
+    save(d / "round.json", run)
+    # the start sampled on the rung's rl-test theorems with no update, so reach is per round
+    o = d / "base-n2"
+    args = [c["rl_config"], c["baseline"], f"--init={start}", "--seed=0", f"--out_dir={o}"]
+    grpo.train(sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG))
+    run["base"] = str(o)
     save(d / "round.json", run)
     # the rung's config but for these keys, so b is the same in every round
     steps: list[int] = []

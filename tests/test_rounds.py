@@ -15,7 +15,13 @@ import torch
 
 from nd_sandbox.data import augment
 from nd_sandbox.data.splits import Index, Row, seq
-from nd_sandbox.eval.contract import RL_TEST_MIN, RULE_OF_THREE, SATURATION, SEEDS
+from nd_sandbox.eval.contract import (
+    RL_TEST_MIN,
+    RULE_OF_THREE,
+    SAMPLES_PER_CALL,
+    SATURATION,
+    SEEDS,
+)
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.generator import Proof
 from nd_sandbox.logic.verifier import Result, check, header
@@ -467,12 +473,15 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         {**want, "init": str(init), "aug_file": "h3-2.jsonl", "out_dir": str(d / "sft"), **over}
     ]
     start = d / "sft" / "ckpt.pt"
+    # the start's baseline on n2 first
+    bc = sft.configure(["configs/rl_n2.py", "configs/baseline.py"], grpo.CONFIG)
+    assert x.rl[0] == {**bc, "init": str(start), "seed": 0, "out_dir": str(d / "base-n2"), **over}
     rl = sft.configure(["configs/rl_n2.py"], grpo.CONFIG)
-    assert x.rl[:3] == [
+    assert x.rl[1:4] == [
         {**rl, "init": str(start), "seed": s, "out_dir": str(d / f"rl-{s}"), **over}
         for s in range(SEEDS)
     ]
-    probes = x.rl[3:]
+    probes = x.rl[4:]
     assert [(c["bucket"], c["seed"]) for c in probes] == [
         (b, s) for s in range(SEEDS) for b in ("n3", "n2-long")
     ]
@@ -498,6 +507,7 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["init"] == {"path": str(init), "sha256": sha(init)}
     assert run["sft"] == str(d / "sft")
     assert run["start"] == {"path": str(start), "sha256": sha(start)}
+    assert run["base"] == str(d / "base-n2")
     assert run["rl"] == [str(d / f"rl-{s}") for s in range(SEEDS)]
     assert run["next"] == [str(c["out_dir"]) for c in probes]
     assert run["finished"] is True
@@ -507,7 +517,9 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     first = rounds.main(argv(tmp_path / "fresh", data, "replace", 1, *base))
     assert isinstance(first, dict)
     assert x.sft == []
-    assert [c["init"] for c in x.rl[:3]] == [str(init)] * 3
+    assert [c["init"] for c in x.rl[:4]] == [str(init)] * 4
+    b1 = tmp_path / "fresh" / "round-1" / "base-n2"
+    assert (x.rl[0]["max_steps"], first["base"]) == (0, str(b1))
     assert (first["data"], first["read"], first["changed"], first["sft"]) == (None, [], [], None)
     assert first["start"] == {"path": str(init), "sha256": sha(init)}
     # round 2 is shared
@@ -617,6 +629,9 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     nx = tmp_path / "n3.py"
     # the fixture's mix file, read though never drawn from
     nx.write_text('bucket = "n3"\neval_take = 4\nmix_size = 8\n', encoding="utf-8")
+    # the baseline's settings at the fixture rung's budget of 3 steps of 4 prompts in groups of 4
+    bl = tmp_path / "baseline.py"
+    bl.write_text('max_steps = 0\neval_split = "rl-test"\np_samples = 48\n', encoding="utf-8")
     prompts: list[Row] = []
     real = grpo.Mixture.draw
 
@@ -635,7 +650,7 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             f"--init={ck}",
             f"--rl_config={rc}",
             f"--next_rungs={nx}",
-            f"--baseline={CONFIGS / 'baseline.py'}",
+            f"--baseline={bl}",
             "--p_next=4",
             "--device=cpu",
         ]
@@ -646,6 +661,18 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["rl"] == [str(d / f"rl-{s}") for s in range(SEEDS)]
     assert run["next"] == [str(d / f"next-n3-{s}") for s in range(SEEDS)]
     assert run["start"] == {"path": str(ck), "sha256": sha(ck)}
+    # the start itself on n2's rl-test theorems, at least the budget's samples each
+    b = augment.run(d / "base-n2")
+    assert run["base"] == str(d / "base-n2")
+    assert (b["init"]["sha256"], b["config"]["bucket"], b["B"]) == (sha(ck), "n2", 0)
+    assert [e["step"] for e in b["evals"]] == [0]
+    ts = b["evals"][0]["theorem"]
+    assert {(v["split"], v["n"]) for v in ts.values()} == {("rl-test", 48)}
+    for s in range(SEEDS):
+        r = augment.run(d / f"rl-{s}")
+        assert r["B"] <= 48
+        last = r["evals"][-1]["theorem"]
+        assert set(ts) == {k for k, v in last.items() if v["split"] == "rl-test"}
     assert prompts
     ban = banned(data)
     assert not {key(*seq(r)) for r in prompts} & ban
@@ -679,5 +706,10 @@ def test_configs(monkeypatch: pytest.MonkeyPatch):
         ]
         assert ps[0]["eval_take"] == 0
         rl = sft.configure([c["rl_config"]], grpo.CONFIG)
+        # the start's baseline: the rung's theorems, as many samples as the budget's calls
+        bc = sft.configure([c["rl_config"], c["baseline"]], grpo.CONFIG)
+        assert (bc["bucket"], bc["max_steps"], bc["eval_split"]) == ("n2", 0, "rl-test")
+        assert bc["eval_take"] == rl["eval_take"]
+        assert bc["p_samples"] >= SAMPLES_PER_CALL * grpo.budget(rl)
         # enough samples on the next rung's rl-test theorems to bound p below saturation over b
         assert c["p_next"] * RL_TEST_MIN >= RULE_OF_THREE * grpo.budget(rl) / SATURATION

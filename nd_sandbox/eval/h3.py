@@ -1,10 +1,13 @@
 """the h3 figure and the saturation analysis from the run files of the round driver: per variant its
 rounds from 1 in order, each round's chain checked before any number: its round file finished and
-clean, nothing changed but the card, its runs at its commit and exactly the ones it names, rl from
-its start, one rl config in every round but seed, output and init, the runs it read unchanged, the
-supervised run fine-tuned from round 1's init at the contract's share and passes on the round's
-carded discoveries; per round the rl-test fraction solved, reached at the last eval and at step 0
-with a 95% t interval over the contract's seeds, the plateau against the round before, per next
+clean, nothing changed but the card, its runs at its commit and exactly the ones it names, rl and
+its one baseline from its start, one rl and one baseline config in every round but seed, output
+and init, one set of data digests, the runs it read unchanged, the supervised run fine-tuned from
+round 1's init at the contract's share and passes on the round's carded discoveries, of one config
+and one training and validation file in every round but its output and discoveries; per round the
+rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% t interval over the
+contract's seeds, reach as h1 has it against the round's own baseline, as a fraction of seeds, the
+plateau against the round before, per next
 rung each seed's pooled p with its exact upper bound against SATURATION / B when its samples can
 bound p there, the checker calls and fine-tune rows per round and cumulative, and rungs per round
 not measured, since every round's rl is on n2
@@ -36,23 +39,27 @@ from nd_sandbox.rl.rounds import SHARED, VARIANTS, earlier, where
 
 # config keys an rl run may differ in from the other rounds' of its variant
 FREE = ("seed", "out_dir", "init")
+# and a fine-tune from the other rounds' of its variant
+TUNED = ("out_dir", "aug_file", "max_iters", "lr_decay_iters")
 COLUMNS = (
     "round",
     "seeds",
     "discovery rows",
     "solved",
-    "reached",
+    "accepted any",
     "start",
+    "reach",
     "plateau",
     "B",
     "eval samples",
+    "baseline samples",
     "probe samples",
     "fine-tune rows",
     "checker calls",
     "cumulative calls",
     "cumulative rows",
 )
-PER = ("round", "seed", "B", "solved", "reached", "start")
+PER = ("round", "seed", "B", "solved", "accepted any", "start", "N", "bounded", "both")
 NEXT = ("round", "rung", "kind", "seed", "n", "c", "p", "upper", "saturation / B", "below", "point")
 BOUND = ("round", "rung", "kind", "every seed below", "every seed point", "saturated")
 
@@ -80,8 +87,8 @@ def found(root: Path) -> tuple[dict[str, int], list[str]]:
 
 def chain(
     root: Path, v: str, t: int, cards: dict[tuple[str, int], str]
-) -> tuple[Run, list[tuple[str, Run]], list[tuple[str, Run]], int]:
-    # the round file, its rl runs and probes by name, and the fine-tune rows
+) -> tuple[Run, list[tuple[str, Run]], tuple[str, Run], list[tuple[str, Run]], Run | None]:
+    # the round file, its rl runs, baseline and probes by name, and its supervised run
     d = where(root, v, t)
     r = rounds.state(d)
     if r.get("finished") is not True or r.get("clean") is not True:
@@ -101,13 +108,28 @@ def chain(
     if skip != sub:
         raise ValueError(f"{d.name}: run files without first events {skip}, not {sub}")
     rl = [(n, x) for n, x in runs if x["config"]["max_steps"] > 0]
-    probes = [(n, x) for n, x in runs if x["config"]["max_steps"] == 0]
-    for got, k in ((rl, "rl"), (probes, "next")):
-        names, named = sorted(n for n, _ in got), sorted(Path(p).name for p in r[k])
-        if names != named:
-            raise ValueError(f"{d.name}: {k} runs {names}, the round names {named}")
+    if not r["base"]:
+        raise ValueError(f"{d.name}: no baseline of its start")
+    bn = Path(r["base"]).name
+    bs = [(n, x) for n, x in runs if x["config"]["max_steps"] == 0 and n == bn]
+    probes = [(n, x) for n, x in runs if x["config"]["max_steps"] == 0 and n != bn]
+    for got, k, named in (
+        (rl, "rl", r["rl"]),
+        (bs, "base", [r["base"]]),
+        (probes, "next", r["next"]),
+    ):
+        names, want = sorted(n for n, _ in got), sorted(Path(p).name for p in named)
+        if names != want:
+            raise ValueError(f"{d.name}: {k} runs {names}, the round names {want}")
     if not rl:
         raise ValueError(f"{d.name}: no rl run")
+    # the start itself on the rl runs' rung
+    base = bs[0]
+    b, h = base[1]["config"]["bucket"], base[1]["init"]["sha256"]
+    if (b, h) != (rl[0][1]["config"]["bucket"], r["start"]["sha256"]):
+        raise ValueError(
+            f"{d.name}/{bn}: bucket {b}, init sha256 {h}, not the rl bucket from the round's start"
+        )
     for n, x in runs:
         if x["commit"] != r["commit"]:
             raise ValueError(f"{d.name}/{n}: commit {x['commit']}, its round's {r['commit']}")
@@ -135,7 +157,7 @@ def chain(
             or r["start"]["sha256"] != r["init"]["sha256"]
         ):
             raise ValueError(f"{d.name}: round 1 fine-tuned or not from its init")
-        return r, rl, probes, 0
+        return r, rl, base, probes, None
     if r["sft"] is None:
         raise ValueError(f"{d.name}: no supervised run")
     # every rl run's checkpoint unchanged, one supervised run
@@ -164,14 +186,14 @@ def chain(
             f"{w['rows']} rows, sha256 {w['sha256']}"
         )
     sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
-    return r, rl, probes, c["max_iters"] * c["batch_size"] * c["gradient_accumulation_steps"]
+    return r, rl, base, probes, s
 
 
 def measure(r: Run) -> Run:
-    # h2's measures, reached at the last eval and the budget
+    # h2's measures, any accepted at the last eval and the budget
     last = figures.tests(r["evals"][-1], "rl-test")
-    reached = sum(v["c"] > 0 for v in last.values()) / len(last)
-    return {"seed": r["seed"], **h2.measures(r), "reached": reached, "B": r["B"]}
+    acc = sum(v["c"] > 0 for v in last.values()) / len(last)
+    return {"seed": r["seed"], **h2.measures(r), "accepted any": acc, "B": r["B"]}
 
 
 def probe(x: Run, b: int) -> Run:
@@ -201,24 +223,44 @@ def h3(root: Path) -> Run:
     cards = sft.card(sft.CARD)
     out: list[Run] = []
     for v in VARIANTS:
-        cfg: Run | None = None
+        # one rl and one baseline config, so b is one, one data and one fine-tune
+        cfg: dict[str, Run] = {}
         rs: list[Run] = []
         calls = rows = 0
         for t in range(1, n[v] + 1):
             d = where(root, v, t)
-            r, rl, probes, ft = chain(root, v, t, cards)
-            # one rl config, so b is one
-            for name, x in rl:
-                same = {k: y for k, y in x["config"].items() if k not in FREE}
-                if cfg is None:
-                    cfg = same
-                elif same != cfg:
+            r, rl, base, probes, s = chain(root, v, t, cards)
+            # the driver's config but its round and variant
+            rc = {a: y for a, y in r["config"].items() if a not in ("t", "variant")}
+            if cfg.setdefault("round", rc) != rc:
+                raise ValueError(f"{d.name}: other round config than its variant's")
+            for k, name, x in [*(("rl", m, x) for m, x in rl), ("base", *base)]:
+                same = {a: y for a, y in x["config"].items() if a not in FREE}
+                if cfg.setdefault(k, same) != same:
                     raise ValueError(f"{d.name}/{name}: other config than its variant's")
+                data = {a: y["sha256"] for a, y in x["data"].items()}
+                if cfg.setdefault("data", data) != data:
+                    raise ValueError(f"{d.name}/{name}: other data than its variant's")
+            ft = 0
+            if s is not None:
+                c, sn = s["config"], f"{d.name}/{Path(r['sft']).name}"
+                # the steps sft sets from the discoveries' rows, the rest fixed
+                steps, want = (c["max_iters"], c["lr_decay_iters"]), s["data"]["aug"]["steps"]
+                if steps != (want, want):
+                    raise ValueError(f"{sn}: max and decay iters {steps}, its {want} steps")
+                tune = {a: y for a, y in c.items() if a not in TUNED}
+                tune |= {"train": s["data"]["train"]["sha256"], "val": s["data"]["val"]["sha256"]}
+                if cfg.setdefault("sft", tune) != tune:
+                    raise ValueError(f"{sn}: other fine-tune than its variant's")
+                ft = c["max_iters"] * c["batch_size"] * c["gradient_accumulation_steps"]
             ms = sorted((measure(x) for _, x in rl), key=lambda m: m["seed"])
             # none unless the seeds are the contract's
             ok = [m["seed"] for m in ms] == list(range(SEEDS))
-            ks = ("solved", "start", "reached")
+            ks = ("solved", "start", "accepted any")
             iv = {k: h2.interval([m[k] for m in ms]) if ok else None for k in ks}
+            # reach as h1 has it: bounded by the start's baseline at n of at least b, then solved
+            hs = sorted((figures.h1(x, base[1]) for _, x in rl), key=lambda z: z["seed"])
+            reach = figures.found(hs)
             prev = rs[-1]["solved"] if rs else None
             cur = iv["solved"]
             plateau = None if prev is None or cur is None else cur["low"] <= prev["mean"]
@@ -256,13 +298,14 @@ def h3(root: Path) -> Run:
                         "saturated": None if plateau is None or pt is None else plateau and pt,
                     }
                 )
-            # one checker call per rollout and per eval or probe sample
+            # one checker call per rollout and per eval, baseline or probe sample
             cost: Run = {
                 "rl": sum(x["B"] for _, x in rl),
                 "evals": samples(rl),
+                "base": samples([base]),
                 "probes": samples(probes),
             }
-            cost["calls"] = cost["rl"] + cost["evals"] + cost["probes"]
+            cost["calls"] = cost["rl"] + cost["evals"] + cost["base"] + cost["probes"]
             cost["rows"] = ft
             calls, rows = calls + cost["calls"], rows + ft
             cost["cumulative"] = {"calls": calls, "rows": rows}
@@ -276,6 +319,7 @@ def h3(root: Path) -> Run:
                     "required": SEEDS,
                     **iv,
                     "runs": ms,
+                    "reach": reach,
                     "plateau": plateau,
                     "cost": cost,
                     "next": nxt,
@@ -316,20 +360,23 @@ def md(f: Run) -> str:
             *head(COLUMNS),
         ]
         for r in x["round"]:
-            c = r["cost"]
+            c, g = r["cost"], r["reach"]
+            got = "not measured" if g["found"] is None else f"{g['found']} of {r['seeds']}"
+            got += "" if g["found"] is None else f" ({g['fraction']:.2f})"
             out.append(
                 f"| {r['t']} | {r['seeds']} of {r['required']} | {r['rows']} | "
-                f"{h2.cell(r['solved'], 3)} | {h2.cell(r['reached'], 3)} | "
-                f"{h2.cell(r['start'], 3)} | {flag(r['plateau'])} | {r['runs'][0]['B']} | "
-                f"{c['evals']} | {c['probes']} | {c['rows']} | {c['calls']} | "
+                f"{h2.cell(r['solved'], 3)} | {h2.cell(r['accepted any'], 3)} | "
+                f"{h2.cell(r['start'], 3)} | {got} | {flag(r['plateau'])} | {r['runs'][0]['B']} | "
+                f"{c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | {c['calls']} | "
                 f"{c['cumulative']['calls']} | {c['cumulative']['rows']} |"
             )
         out += ["", *head(PER)]
         for r in x["round"]:
             out += [
-                f"| {r['t']} | {m['seed']} | {m['B']} | {m['solved']:.3f} | {m['reached']:.3f} | "
-                f"{m['start']:.3f} |"
-                for m in r["runs"]
+                f"| {r['t']} | {m['seed']} | {m['B']} | {m['solved']:.3f} | "
+                f"{m['accepted any']:.3f} | {m['start']:.3f} | {z['N']} | {z['bounded']} | "
+                f"{z['both']} |"
+                for m, z in zip(r["runs"], r["reach"]["rows"], strict=True)
             ]
         out += ["", *head(NEXT)]
         for r in x["round"]:
@@ -375,6 +422,11 @@ def draw(f: Run) -> tuple[str, str]:
         reach.append(
             (f"{v} seeds", 0, [(float(r["t"]), m["solved"]) for r in rs for m in r["runs"]], "dot")
         )
+        # bounded by the round's start and solved, per seed; the seeds with one
+        both = [(float(r["t"]), z["both"] / z["evaluated"]) for r in rs for z in r["reach"]["rows"]]
+        reach.append((f"{v} bounded and solved", 0, both, "ring"))
+        fr = [(float(r["t"]), r["reach"]["fraction"]) for r in rs]
+        reach.append((f"{v} seeds reaching", 0, [p for p in fr if p[1] is not None], "line"))
         for r in rs:
             for y in r["next"]:
                 pts = [(float(r["t"]), math.log10(z["upper"])) for z in y["runs"]]
@@ -384,7 +436,7 @@ def draw(f: Run) -> tuple[str, str]:
     n = max((x["rounds"] for x in f["h3"]), default=0)
     xt = [(float(t), str(t)) for t in range(1, n + 1)]
     return (
-        figures.svg(colored(reach), "round", "rl-test theorems solved", xt),
+        figures.svg(colored(reach), "round", "fraction of rl-test theorems or of seeds", xt),
         figures.svg(colored(nxt), "round", "log10 upper bound on p, next rung", xt),
     )
 

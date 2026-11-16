@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from nd_sandbox.eval import h2, h3
+from nd_sandbox.eval import figures, h2, h3
 from nd_sandbox.eval.contract import (
     AUG_PASSES,
     AUG_SHARE,
@@ -35,6 +35,10 @@ AUG = {"h3-2.jsonl": 10, "h3-accumulate-3.jsonl": 30, "h3-replace-3.jsonl": 20}
 ORDER = (("accumulate", 1), ("accumulate", 2), ("accumulate", 3), ("replace", 3))
 P_NEXT = 1000
 RUNGS = ("n3", "n2-long")
+# samples per theorem of each round's baseline, at least b; a accepted from every start, b too
+# from replace-3's
+BASE_N = 400
+BASE = {"replace-3": {"a": 1, "b": 1}}
 
 
 def sha(s: str) -> str:
@@ -53,6 +57,7 @@ def entry(f: str, rows: int = 12) -> dict[str, Any]:
 def few(monkeypatch: pytest.MonkeyPatch) -> None:
     # three rl-test theorems per run file here
     monkeypatch.setattr(h2, "RL_TEST_MIN", 3)
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
 
 
 @pytest.fixture(autouse=True)
@@ -111,11 +116,13 @@ def rl(out: Path, seed: int, k: int, start: Path, commit: str) -> None:
     (out / "proofs.jsonl").write_bytes(f"{out}\n".encode())
 
 
-def probe(out: Path, seed: int, b: str, pol: Path, commit: str, c: int) -> None:
-    # one eval at step 0 of three rl-test theorems, c accepted of each
+def probe(
+    out: Path, seed: int, b: str, pol: Path, commit: str, cs: dict[str, int], n: int = P_NEXT
+) -> None:
+    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each
     cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
     r = {
-        "config": {**cfg, "p_samples": P_NEXT, "p_temperature": P_TEMPERATURE},
+        "config": {**cfg, "p_samples": n, "p_temperature": P_TEMPERATURE},
         "commit": commit,
         "clean": True,
         "init": {"path": str(pol), "sha256": digest(pol)},
@@ -127,7 +134,7 @@ def probe(out: Path, seed: int, b: str, pol: Path, commit: str, c: int) -> None:
                 "step": 0,
                 "B": 0,
                 "temperature": P_TEMPERATURE,
-                "theorem": {x: {"split": "rl-test", "n": P_NEXT, "c": c} for x in "pqr"},
+                "theorem": {x: {"split": "rl-test", "n": n, "c": c} for x, c in cs.items()},
                 "policy": sha(f"{out}"),
             }
         ],
@@ -149,10 +156,12 @@ def sup(d: Path, f: str, init: Path, commit: str) -> Path:
         "aug_passes": AUG_PASSES,
         "n_layer": 6,
         "max_iters": ITERS[d.name],
+        "lr_decay_iters": ITERS[d.name],
         "batch_size": 4,
         "gradient_accumulation_steps": 2,
     }
-    aug = {**entry(f, AUG[f]), "tokens": 30, "share": 0.25, "passes": AUG_PASSES, "steps": 9}
+    aug = {**entry(f, AUG[f]), "tokens": 30, "share": 0.25, "passes": AUG_PASSES}
+    aug["steps"] = ITERS[d.name]
     r = {
         "config": cfg,
         "commit": commit,
@@ -186,11 +195,15 @@ def tree(
         ps = [d / f"rl-{s}" for s in range(len(ks))]
         for s, k in enumerate(ks):
             rl(ps[s], s, k, start, commit)
+        # the start on n2's rl-test theorems
+        cs = {x: BASE.get(d.name, {"a": 1}).get(x, 0) for x in "abc"}
+        probe(d / "base-n2", 0, "n2", start, commit, cs, BASE_N)
         ns: list[Path] = []
         for s in range(len(ks)):
             for b in RUNGS:
                 ns.append(d / f"next-{b}-{s}")
-                probe(ns[-1], s, b, ps[s] / "ckpt-1.pt", commit, hits.get((d.name, b, s), 0))
+                c = dict.fromkeys("pqr", hits.get((d.name, b, s), 0))
+                probe(ns[-1], s, b, ps[s] / "ckpt-1.pt", commit, c)
         read = [
             {
                 "round": e,
@@ -213,6 +226,7 @@ def tree(
             "init": {"path": str(init), "sha256": digest(init)},
             "sft": str(d / "sft") if t >= 2 else None,
             "start": {"path": str(start), "sha256": digest(start)},
+            "base": str(d / "base-n2"),
             "rl": [str(p) for p in ps],
             "next": [str(p) for p in ns],
             "finished": True,
@@ -242,24 +256,60 @@ def test_reach(tmp_path: Path):
     start = [0.0, 1 / 3, 0.0]
     assert [r["dir"] for r in acc["round"]] == ["round-1", "round-2", "accumulate-3"]
     assert [r["dir"] for r in rep["round"]] == ["round-1", "round-2", "replace-3"]
+    # per seed theorems both bounded by the round's own start and solved, and seeds with one
+    both = {
+        "round-1": ([0, 0, 1], 2, 1),
+        "round-2": ([1, 1, 2], 2, 3),
+        "accumulate-3": ([2, 2, 2], 2, 3),
+        "replace-3": ([0, 0, 0], 1, 0),
+    }
     for x in (acc, rep):
         for r in x["round"]:
-            solved, reached = want[r["dir"]]
+            solved, acc_any = want[r["dir"]]
             assert [m["seed"] for m in r["runs"]] == [0, 1, 2]
             assert [m["solved"] for m in r["runs"]] == solved
-            assert [m["reached"] for m in r["runs"]] == reached
+            assert [m["accepted any"] for m in r["runs"]] == acc_any
             assert [m["start"] for m in r["runs"]] == start
             assert [m["B"] for m in r["runs"]] == [100] * 3
             assert (r["seeds"], r["required"]) == (3, 3)
             assert r["solved"] == h2.interval(solved)
-            assert r["reached"] == h2.interval(reached)
+            assert r["accepted any"] == h2.interval(acc_any)
             assert r["start"] == h2.interval(start)
             assert r["commit"] == str(r["t"]) * 40
+            bs, bounded, n = both[r["dir"]]
+            ks = [round(3 * s) for s in solved]
+            assert r["reach"] == {
+                "rows": [
+                    {
+                        "seed": s,
+                        "B": 100,
+                        "N": BASE_N,
+                        "evaluated": 3,
+                        "bounded": bounded,
+                        "solved": ks[s],
+                        "both": bs[s],
+                    }
+                    for s in range(3)
+                ],
+                "found": n,
+                "fraction": n / 3,
+            }
     assert [r["rows"] for r in acc["round"]] == [0, 10, 30]
     assert [r["rows"] for r in rep["round"]] == [0, 10, 20]
     # the shared rounds alike in both
     assert acc["round"][:2] == rep["round"][:2]
     assert f["skipped"] == []
+    text = h3.md(f)
+    row = r"^\| 1 \| 3 of 3 \| 0 \|( [^|]+ \|){3} 1 of 3 \(0\.33\) \| not measured \|"
+    assert re.search(row, text, re.M)
+    assert "| 3 | 1 | 100 | 0.333 | 0.667 | 0.333 | 400 | 1 | 0 |" in text
+    # a baseline of fewer samples than b refused
+    root = tmp_path / "short"
+    tree(root)
+    for p in root.glob("*/base-n2/run.json"):
+        edit(p, lambda r: [v.update(n=99) for v in r["evals"][0]["theorem"].values()])
+    with pytest.raises(ValueError, match="baseline N 99 below the budget 100"):
+        h3.h3(root)
 
 
 def test_plateau(tmp_path: Path):
@@ -283,7 +333,8 @@ def test_plateau(tmp_path: Path):
     tree(root, {"round-2": (2, 2)})
     for x in h3.h3(root)["h3"]:
         r1, r2, r3 = x["round"]
-        assert (r2["seeds"], r2["solved"], r2["start"], r2["reached"]) == (2, None, None, None)
+        assert (r2["seeds"], r2["solved"], r2["start"], r2["accepted any"]) == (2, None, None, None)
+        assert (r2["reach"]["found"], r2["reach"]["fraction"]) == (None, None)
         assert [m["seed"] for m in r2["runs"]] == [0, 1]
         assert [r["plateau"] for r in x["round"]] == [None, None, None]
         assert r1["solved"] is not None
@@ -367,19 +418,20 @@ def test_cost(tmp_path: Path):
     root = tmp_path / "h3"
     tree(root)
     acc, rep = h3.h3(root)["h3"]
-    # 3 seeds of b 100; 2 evals of 4 theorems at 200 a seed; 3 seeds by 2 rungs by 3 theorems
-    # at 1000; fine-tune iterations by 4 rows by 2 accumulation steps
-    one = {"rl": 300, "evals": 4800, "probes": 18000, "calls": 23100}
+    # 3 seeds of b 100; 2 evals of 4 theorems at 200 a seed; a baseline of 3 theorems at 400;
+    # 3 seeds by 2 rungs by 3 theorems at 1000; fine-tune iterations by 4 rows by 2 accumulation
+    # steps
+    one = {"rl": 300, "evals": 4800, "base": 1200, "probes": 18000, "calls": 24300}
     for x, rows in ((acc, [0, 40, 56]), (rep, [0, 40, 48])):
         assert [r["cost"]["rows"] for r in x["round"]] == rows
         for r in x["round"]:
             assert {k: r["cost"][k] for k in one} == one
         cum = [r["cost"]["cumulative"] for r in x["round"]]
-        assert [c["calls"] for c in cum] == [23100, 46200, 69300]
+        assert [c["calls"] for c in cum] == [24300, 48600, 72900]
         assert [c["rows"] for c in cum] == [0, 40, 40 + rows[2]]
     text = h3.md(h3.h3(root))
-    assert "| 100 | 4800 | 18000 | 56 | 23100 | 69300 | 96 |" in text
-    assert "| 100 | 4800 | 18000 | 48 | 23100 | 69300 | 88 |" in text
+    assert "| 100 | 4800 | 1200 | 18000 | 56 | 24300 | 72900 | 96 |" in text
+    assert "| 100 | 4800 | 1200 | 18000 | 48 | 24300 | 72900 | 88 |" in text
 
 
 def test_chain_refuses(tmp_path: Path):
@@ -414,6 +466,13 @@ def test_chain_refuses(tmp_path: Path):
 
     def stray(root: Path) -> None:
         write(root / "round-1" / "stray", {})
+
+    def n2_other(root: Path) -> None:
+        # another carded n2 file in one rl run of round 3
+        with sft.CARD.open("a", encoding="utf-8") as f:
+            f.write(f"| n2.jsonl | 13 | `{sha('n2 other')}` |\n")
+        new = {"path": "data/n2.jsonl", "rows": 13, "sha256": sha("n2 other")}
+        edit(root / "replace-3" / "rl-0" / "run.json", lambda r: r["data"].update(n2=new))
 
     def share(root: Path) -> None:
         # rl-1's last policy rl-0's
@@ -473,7 +532,7 @@ def test_chain_refuses(tmp_path: Path):
         (
             rw(at("round-1", "round.json"), lambda r: r.update(commit="9" * 40)),
             ValueError,
-            f"round-1/next-n2-long-0: commit {'1' * 40}, its round's {'9' * 40}",
+            f"round-1/base-n2: commit {'1' * 40}, its round's {'9' * 40}",
         ),
         (
             rw(at("round-2", "round.json"), lambda r: r.update(clean=False)),
@@ -517,6 +576,66 @@ def test_chain_refuses(tmp_path: Path):
             "round-2: its supervised run on h3-accumulate-3.jsonl, not h3-2.jsonl",
         ),
         (share, ValueError, ", the last policy of 2 rl runs of its round"),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(base=None)),
+            ValueError,
+            "round-2: no baseline of its start",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(base=r["next"][0])),
+            ValueError,
+            "round-2: next runs ['base-n2', ",
+        ),
+        (
+            rw(at("round-2", "base-n2", "run.json"), lambda r: r["init"].update(sha256="1" * 64)),
+            ValueError,
+            f"round-2/base-n2: bucket n2, init sha256 {'1' * 64}, not the rl bucket from the "
+            "round's start",
+        ),
+        (
+            rw(
+                at("accumulate-3", "base-n2", "run.json"),
+                lambda r: r["config"].update(eval_take=4),
+            ),
+            ValueError,
+            "accumulate-3/base-n2: other config than its variant's",
+        ),
+        # the review's probe edits: fine-tune config, rl data, round config
+        (
+            rw(
+                at("accumulate-3", "sft", "run.json"),
+                lambda r: r["config"].update(batch_size=32, seed=7, n_layer=12),
+            ),
+            ValueError,
+            "accumulate-3/sft: other fine-tune than its variant's",
+        ),
+        (n2_other, ValueError, "replace-3/rl-0: other data than its variant's"),
+        (
+            rw(at("replace-3", "sft", "run.json"), lambda r: r["config"].update(lr_decay_iters=9)),
+            ValueError,
+            "replace-3/sft: max and decay iters (6, 9), its 6 steps",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r["config"].update(p_next=1)),
+            ValueError,
+            "round-2: other round config than its variant's",
+        ),
+        (
+            rw(
+                at("replace-3", "sft", "run.json"),
+                lambda r: r["data"]["val"].update(sha256=sha("v")),
+            ),
+            ValueError,
+            "replace-3/sft: other fine-tune than its variant's",
+        ),
+        (
+            rw(
+                at("round-1", "base-n2", "run.json"),
+                lambda r: r["data"].update(n2=entry("n3.jsonl")),
+            ),
+            ValueError,
+            "round-1/base-n2: other data than its variant's",
+        ),
     ]
     card = sft.CARD.read_bytes()
     for i, (f, err, msg) in enumerate(cases):
@@ -555,8 +674,9 @@ def test_main(tmp_path: Path):
     assert text.endswith("skipped: notes, round-3\n")
     reach = (tmp_path / "a" / "h3-reach.svg").read_text(encoding="utf-8")
     nxt = (tmp_path / "a" / "h3-next.svg").read_text(encoding="utf-8")
-    for label in ("accumulate mean", "accumulate seeds", "replace mean", "replace seeds"):
-        assert f">{label}</text>" in reach
+    for v in ("accumulate", "replace"):
+        for k in ("mean", "seeds", "bounded and solved", "seeds reaching"):
+            assert f">{v} {k}</text>" in reach
     for label in ("accumulate n3", "accumulate n2-long", "replace n2-long", "saturation / B"):
         assert f">{label}</text>" in nxt
     # rounds as ticks

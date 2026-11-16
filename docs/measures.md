@@ -290,15 +290,18 @@ and committed before the round trains: the round refuses a file other than
 the collection or not in the card, and a commit that changes any file but
 `docs/data.md` since the previous round's.
 
-After RL, each seed's policy kept at its last eval is sampled `p_next`
-times per RL-test theorem on two next rungs, with no update: n3, the
-rule-like rung, and n2-long, the length-like one (`h3_n2_long.py`), each
-with the baseline's settings. `round.json` in the round's directory names
-the runs it read with the SHA-256 of their run and proof files, the
-discoveries file with its rows and SHA-256, the init and start checkpoints
-with their SHA-256, the supervised run, every RL and probe run, the files
-changed since the previous round, and whether the round finished; a round
-directory is never reused.
+Before RL, the round's start checkpoint is sampled on n2's RL-test
+theorems with the rung's config and the baseline's settings
+(`baseline.py`), as the H1 baseline of a rung is, so each round's reach is
+bounded by its own start. After RL, each seed's policy kept at its last
+eval is sampled `p_next` times per RL-test theorem on two next rungs, with
+no update: n3, the rule-like rung, and n2-long, the length-like one
+(`h3_n2_long.py`), each with the baseline's settings. `round.json` in the
+round's directory names the runs it read with the SHA-256 of their run
+and proof files, the discoveries file with its rows and SHA-256, the init
+and start checkpoints with their SHA-256, the supervised run, the
+baseline, every RL and probe run, the files changed since the previous
+round, and whether the round finished; a round directory is never reused.
 
 `python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
 1; for each later t, the same command with `--t=t --collect=True` writes the
@@ -313,35 +316,49 @@ is missing; a round file unfinished, from a dirty tree, of another round
 or variant than its directory, or with a change since the previous round
 to any file but `docs/data.md`; a run of the round refused as the H1
 table refuses one, at another commit than the round file, or other runs
-than the RL and probe runs it names; an RL run not started from the
-round's start checkpoint, or with another config than the variant's other
-rounds but for its seed, output and start, so B is one; a list of runs
-read other than the RL runs of the rounds the variant reads, in order, or
-a run or proof file changed since; at round 1, a fine-tune or a start
-other than the init; from round 2, a supervised run refused as H2 refuses
-one, fine-tuned from another checkpoint than round 1's init, off the
-contract's share and passes, on another file, rows or SHA-256 than the
-round's discoveries, or on discoveries the current card does not list; and
-a probe whose start is the last policy of no RL run of its round, or of
-more than one. Per round it reports solved, reached (c > 0 at the last
-eval) and start over the RL-test theorems, as the H2 table does, with
-their mean and 95% interval, not measured unless the seeds are exactly 0
-to `SEEDS` − 1. From round 2 a plateau is a round whose solved interval's
-low is at or below the previous round's mean, not measured when either is.
-Per next rung, rule-like or length-like (its bucket ends in `long`), each
-seed's probe pools its RL-test theorems: n samples, c accepted, p = c / n
-and the exact one-sided upper bound on p at `CONFIDENCE`, which holds for
-the pooled count though the theorems differ in P; both the bound and p are
-compared with `SATURATION` / B, neither measured when n × `SATURATION` is
-below `RULE_OF_THREE` × B, too few samples to bound p there. A rung is
-bounded when every seed's bound is below, and saturated when the round is
-a plateau and every seed's p is below, neither measured unless the seeds
-are exactly 0 to `SEEDS` − 1 and each seed's comparison is measured. The compute per round is the RL checker calls (B per seed), the
-eval and probe samples, each one checker call, and the fine-tune rows
-(steps times rows a step), each per round and cumulative over the
-variant's rounds. `h3-reach.svg` plots solved per round, the mean and each
-seed; `h3-next.svg` plots log10 of each seed's bound on each next rung,
-with log10(`SATURATION` / B).
+than the RL, baseline and probe runs it names; an RL run or its baseline
+not started from the round's start checkpoint, a baseline on another
+bucket than the RL runs', or either with another config than the
+variant's other rounds but for its seed, output and start, so B is one; a
+round file with another config than the variant's other rounds but for
+its round and variant; an RL or baseline run with other data digests than
+the variant's other runs; a list of runs read other than the RL runs of
+the rounds the variant reads, in order, or a run or proof file changed
+since; at round 1, a fine-tune or a start other than the init; from round
+2, a supervised run refused as H2 refuses one, fine-tuned from another
+checkpoint than round 1's init, off the contract's share and passes, on
+another file, rows or SHA-256 than the round's discoveries, or on
+discoveries the current card does not list, with other iterations than
+the steps its discoveries set, or with another config, training or
+validation file than the variant's other rounds but for its output,
+discoveries and those steps; and a probe whose start is the last policy
+of no RL run of its round, or of more than one. Per round it reports
+solved, accepted any (c > 0 at the last eval) and start over the RL-test
+theorems, as the H2 table does, with their mean and 95% interval, not
+measured unless the seeds are exactly 0 to `SEEDS` − 1. Reach per round is
+the H1 table's against the round's own baseline: per seed, the RL-test
+theorems its baseline bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none
+accepted, and those both bounded and solved, refused when N is below; the
+seeds with one both bounded and solved, as a fraction of seeds, not
+measured unless the seeds are exactly 0 to `SEEDS` − 1. From round 2 a
+plateau is a round whose solved interval's low is at or below the previous
+round's mean, not measured when either is. Per next rung, rule-like or
+length-like (its bucket ends in `long`), each seed's probe pools its
+RL-test theorems: n samples, c accepted, p = c / n and the exact one-sided
+upper bound on p at `CONFIDENCE`, which holds for the pooled count though
+the theorems differ in P; both the bound and p are compared with
+`SATURATION` / B, neither measured when n × `SATURATION` is below
+`RULE_OF_THREE` × B, too few samples to bound p there. A rung is bounded
+when every seed's bound is below, and saturated when the round is a
+plateau and every seed's p is below, neither measured unless the seeds are
+exactly 0 to `SEEDS` − 1 and each seed's comparison is measured. The
+compute per round is the RL checker calls (B per seed), the eval, baseline
+and probe samples, each one checker call, and the fine-tune rows (steps
+times rows a step), each per round and cumulative over the variant's
+rounds. `h3-reach.svg` plots solved per round, the mean and each seed,
+each seed's fraction of RL-test theorems both bounded and solved, and the
+fraction of seeds reaching; `h3-next.svg` plots log10 of each seed's bound
+on each next rung, with log10(`SATURATION` / B).
 
 ## Leakage rules
 

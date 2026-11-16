@@ -13,6 +13,27 @@ from nd_sandbox.data.tokenizer import IDS, PAD, VOCAB
 Pair = tuple[Tensor, Tensor]
 
 
+class Cache:
+    # keys and values per layer for n positions, allocated once, filled in place
+    def __init__(self, n: int):
+        self.n = n
+        self.pos = 0
+        self.kv: list[Pair] = []
+
+    def write(self, i: int, k: Tensor, v: Tensor) -> Pair:
+        b, h, t, d = k.shape
+        # layers written in order on the first forward
+        if i == len(self.kv):
+            self.kv.append((k.new_zeros(b, h, self.n, d), v.new_zeros(b, h, self.n, d)))
+        ck, cv = self.kv[i]
+        ck[:, :, self.pos : self.pos + t] = k
+        cv[:, :, self.pos : self.pos + t] = v
+        return ck[:, :, : self.pos + t], cv[:, :, : self.pos + t]
+
+    def keep(self, rows: Tensor) -> None:
+        self.kv = [(k.index_select(0, rows), v.index_select(0, rows)) for k, v in self.kv]
+
+
 class LayerNorm(nn.Module):
     def __init__(self, ndim: int, bias: bool):
         super().__init__()
@@ -35,17 +56,18 @@ class CausalSelfAttention(nn.Module):
         self.n_embd = config.n_embd
         self.dropout = config.dropout
 
-    def forward(self, x: Tensor, past: Pair | None = None) -> tuple[Tensor, Pair]:
+    def forward(self, x: Tensor, cache: Cache | None = None, i: int = 0) -> Tensor:
         b, t, c = x.size()
         q, k, v = self.c_attn(x).split(self.n_embd, dim=2)
         k = k.view(b, t, self.n_head, c // self.n_head).transpose(1, 2)
         q = q.view(b, t, self.n_head, c // self.n_head).transpose(1, 2)
         v = v.view(b, t, self.n_head, c // self.n_head).transpose(1, 2)
-        if past is not None:
-            k = torch.cat((past[0], k), dim=2)
-            v = torch.cat((past[1], v), dim=2)
+        pos = 0
+        if cache is not None:
+            pos = cache.pos
+            k, v = cache.write(i, k, v)
         p = self.dropout if self.training else 0.0
-        if past is None:
+        if pos == 0:
             y = functional.scaled_dot_product_attention(q, k, v, dropout_p=p, is_causal=True)
         else:
             # new queries see the cache and their own prefix
@@ -53,7 +75,7 @@ class CausalSelfAttention(nn.Module):
             mask = torch.ones(t, s, dtype=torch.bool, device=x.device).tril(s - t)
             y = functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=p)
         y = y.transpose(1, 2).contiguous().view(b, t, c)
-        return self.resid_dropout(self.c_proj(y)), (k, v)
+        return self.resid_dropout(self.c_proj(y))
 
 
 class MLP(nn.Module):
@@ -76,11 +98,10 @@ class Block(nn.Module):
         self.ln_2 = LayerNorm(config.n_embd, bias=config.bias)
         self.mlp = MLP(config)
 
-    def forward(self, x: Tensor, past: Pair | None = None) -> tuple[Tensor, Pair]:
-        y, kv = self.attn(self.ln_1(x), past)
-        x = x + y
+    def forward(self, x: Tensor, cache: Cache | None = None, i: int = 0) -> Tensor:
+        x = x + self.attn(self.ln_1(x), cache, i)
         x = x + self.mlp(self.ln_2(x))
-        return x, kv
+        return x
 
 
 @dataclass
@@ -127,11 +148,11 @@ class GPT(nn.Module):
             torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
     def forward(
-        self, idx: Tensor, targets: Tensor | None = None, past: list[Pair] | None = None
-    ) -> tuple[Tensor, Tensor | None, list[Pair]]:
+        self, idx: Tensor, targets: Tensor | None = None, cache: Cache | None = None
+    ) -> tuple[Tensor, Tensor | None]:
         t = idx.size(1)
         # positions continue after the cache
-        start = past[0][0].size(2) if past else 0
+        start = cache.pos if cache is not None else 0
         if start + t > self.config.block_size:
             raise ValueError(
                 f"cannot forward {start + t} positions, block size is {self.config.block_size}"
@@ -140,10 +161,10 @@ class GPT(nn.Module):
         tok_emb = self.wte(idx)
         pos_emb = self.wpe(pos)
         x = self.drop(tok_emb + pos_emb)
-        present: list[Pair] = []
         for i, block in enumerate(self.h):
-            x, kv = block(x, past[i] if past else None)
-            present.append(kv)
+            x = block(x, cache, i)
+        if cache is not None:
+            cache.pos += t
         x = self.ln_f(x)
         if targets is not None:
             logits = self.lm_head(x)
@@ -154,7 +175,7 @@ class GPT(nn.Module):
             # last position only
             logits = self.lm_head(x[:, [-1], :])
             loss = None
-        return logits, loss, present
+        return logits, loss
 
     def configure_optimizers(
         self,
@@ -186,25 +207,35 @@ class GPT(nn.Module):
             raise ValueError(
                 f"an input of {idx.size(1)} tokens, block size is {self.config.block_size}"
             )
-        past: list[Pair] | None = None
-        done = torch.zeros(idx.size(0), 1, dtype=torch.bool, device=idx.device)
-        for _ in range(min(max_new_tokens, self.config.block_size - idx.size(1))):
+        b, s = idx.shape
+        steps = min(max_new_tokens, self.config.block_size - s)
+        # stopped rows pad
+        out = idx.new_full((b, s + steps), IDS[PAD])
+        out[:, :s] = idx
+        c = Cache(s + steps) if cache else None
+        # rows forwarded, and the positions among them not yet stopped
+        held = torch.arange(b, device=idx.device)
+        live = held
+        end = s
+        for j in range(s, s + steps):
             # the newest token alone once the cache holds the prefix
-            x = idx[:, -1:] if past else idx
-            logits, _, kv = self(x, past=past)
-            if cache:
-                past = kv
-            logits = logits[:, -1, :] / temperature
+            x = out[held, (c.pos if c is not None else 0) : j]
+            logits = self(x, cache=c)[0][live, -1, :] / temperature
             if top_k is not None:
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                 logits[logits < v[:, [-1]]] = -float("Inf")
             probs = functional.softmax(logits, dim=-1)
-            idx_next = torch.multinomial(probs, num_samples=1, generator=generator)
-            # stopped rows pad
-            idx_next = idx_next.masked_fill(done, IDS[PAD])
-            idx = torch.cat((idx, idx_next), dim=1)
+            idx_next = torch.multinomial(probs, num_samples=1, generator=generator)[:, 0]
+            out[held[live], j] = idx_next
+            end = j + 1
             if stop is not None:
-                done |= idx_next == stop
-                if done.all():
+                live = live[idx_next != stop]
+                if len(live) == 0:
                     break
-        return idx
+                # finished rows leave once a quarter of the held ones have stopped
+                if 4 * len(live) <= 3 * len(held):
+                    held = held[live]
+                    if c is not None:
+                        c.keep(live)
+                    live = torch.arange(len(held), device=idx.device)
+        return out[:, :end]

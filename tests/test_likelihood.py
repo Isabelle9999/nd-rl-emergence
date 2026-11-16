@@ -82,7 +82,7 @@ def test_logprob_matches_loss():
         n = int((y != -1).sum())
         assert n == len(text.split("START")[1].split())
         with torch.no_grad():
-            _, loss, _ = m(x, y)
+            _, loss = m(x, y)
         assert loss is not None
         total, _ = logprob(m, text)
         assert total == pytest.approx(-float(loss) * n, rel=1e-5)

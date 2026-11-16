@@ -455,6 +455,36 @@ the checkpoint and rows file with their SHA-256, the device and the
 versions, as a pass@k run file does, and `result.llc`: λ̂, its standard
 error, each chain's estimate, n, β and L_n(w\*).
 
+`python -m nd_sandbox.eval.detection <runs dir> --out=<dir>` reads the RL
+run files as the figures do, with their refusals and rungs, and the scope
+and coefficient run files beside them, told apart by `--held` and
+`--chains` among their arguments (`nd_sandbox/eval/detection.py`). A scope
+or coefficient run is placed by its checkpoint's SHA-256: at every RL run
+and eval whose kept policy has it, and at step 0 of every RL run whose init
+has it; one placed nowhere is listed as unaligned, and an RL eval with no
+kept policy is refused. Refused too: a run from a dirty tree, one without a
+result, a rows file the card does not hold, scope and coefficient runs from
+two commits between them (theirs need not be the RL runs'), two runs of one
+kind on one checkpoint or placed at one RL run and step, and runs of one
+kind whose arguments differ beyond the checkpoint and output directory or
+whose rows differ by SHA-256. Per rung and seed the marked events are each
+discovery class's first accepted proof, the smallest step among the run's
+first successes of that class, the class as the order figure assigns it,
+and the first nested one, at two open subproofs, is drawn across both
+figures. The probe figure plots the last layer's held-out accuracy on
+depth-2 lines and its shuffled-label control against RL step; the last
+layer is the state the next token is read from, while every layer stays in
+each scope run file and the head table searches them all. The coefficient
+figure plots λ̂. The onset is the first eval whose depth-2 accuracy is above
+its control, with no margin, and the lead holds when the onset is at or
+before the first nested proof, the last eval at or before which and the
+first after it are listed.
+The seeds that lead are a count and a fraction only at the contract's seeds
+with every lead measured, else not measured. Per placed scope run and depth
+the head table gives the layer and head with the largest mass over uniform.
+The command writes `detection.md`, `detection.json` and, per rung from 1,
+`detection-probe-<j>.svg` and `detection-llc-<j>.svg`.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

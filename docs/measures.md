@@ -275,7 +275,9 @@ discoveries of every earlier round (`accumulate`) or of round t − 1 alone
 (`replace`), then runs RL from the fine-tuned model. RL is on n2 at the
 contract's seeds with the rung's config, `rl_n2.py`, changed only in its
 start, seed, output and data directory, so B is the same in every round.
-Rounds 1 and 2 read the same discoveries in both variants, so they are run
+The rounds therefore measure the n2 RL-test theorems solved per round, not
+a frontier rung per round, and the H3 table reports the contract's rungs
+per round as not measured. Rounds 1 and 2 read the same discoveries in both variants, so they are run
 once and shared.
 
 A round's discoveries are collected from the RL runs of the rounds it
@@ -330,9 +332,11 @@ Per next rung, rule-like or length-like (its bucket ends in `long`), each
 seed's probe pools its RL-test theorems: n samples, c accepted, p = c / n
 and the exact one-sided upper bound on p at `CONFIDENCE`, which holds for
 the pooled count though the theorems differ in P; both the bound and p are
-compared with `SATURATION` / B. A rung is bounded when every seed's bound
-is below, and saturated when the round is a plateau and every seed's p is
-below. The compute per round is the RL checker calls (B per seed), the
+compared with `SATURATION` / B, neither measured when n × `SATURATION` is
+below `RULE_OF_THREE` × B, too few samples to bound p there. A rung is
+bounded when every seed's bound is below, and saturated when the round is
+a plateau and every seed's p is below, neither measured unless the seeds
+are exactly 0 to `SEEDS` − 1 and each seed's comparison is measured. The compute per round is the RL checker calls (B per seed), the
 eval and probe samples, each one checker call, and the fine-tune rows
 (steps times rows a step), each per round and cumulative over the
 variant's rounds. `h3-reach.svg` plots solved per round, the mean and each

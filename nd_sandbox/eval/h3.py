@@ -5,8 +5,9 @@ its start, one rl config in every round but seed, output and init, the runs it r
 supervised run fine-tuned from round 1's init at the contract's share and passes on the round's
 carded discoveries; per round the rl-test fraction solved, reached at the last eval and at step 0
 with a 95% t interval over the contract's seeds, the plateau against the round before, per next
-rung each seed's pooled p with its exact upper bound against SATURATION / B, and the checker calls
-and fine-tune rows per round and cumulative
+rung each seed's pooled p with its exact upper bound against SATURATION / B when its samples can
+bound p there, the checker calls and fine-tune rows per round and cumulative, and rungs per round
+not measured, since every round's rl is on n2
 
 python -m nd_sandbox.eval.h3 <runs dir> --out=<dir>"""
 
@@ -18,7 +19,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from nd_sandbox.eval import figures, h2
-from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, ROUNDS, SATURATION, SEEDS
+from nd_sandbox.eval.contract import (
+    AUG_PASSES,
+    AUG_SHARE,
+    ROUNDS,
+    RULE_OF_THREE,
+    RUNGS_PER_ROUND,
+    SATURATION,
+    SEEDS,
+)
 from nd_sandbox.eval.figures import Run, Series
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.model import sft
@@ -170,14 +179,16 @@ def probe(x: Run, b: int) -> Run:
     t = figures.tests(x["evals"][-1], "rl-test")
     n, c = sum(v["n"] for v in t.values()), sum(v["c"] for v in t.values())
     u, th = upper(n, c), SATURATION / b
+    # none unless n can bound p below it
+    ok = n * SATURATION >= RULE_OF_THREE * b
     return {
         "n": n,
         "c": c,
         "p": c / n,
         "upper": u,
         "threshold": th,
-        "below": u < th,
-        "point": c / n < th,
+        "below": u < th if ok else None,
+        "point": c / n < th if ok else None,
     }
 
 
@@ -231,7 +242,9 @@ def h3(root: Path) -> Run:
             nxt: list[Run] = []
             for b, g in per.items():
                 g.sort(key=lambda z: z["seed"])
-                good = [z["seed"] for z in g] == list(range(SEEDS))
+                good = [z["seed"] for z in g] == list(range(SEEDS)) and all(
+                    z["point"] is not None for z in g
+                )
                 pt = all(z["point"] for z in g) if good else None
                 nxt.append(
                     {
@@ -268,7 +281,17 @@ def h3(root: Path) -> Run:
                     "next": nxt,
                 }
             )
-        out.append({"variant": v, "rounds": n[v], "required": ROUNDS, "round": rs})
+        # rl on n2 every round, so no rung is reached per round
+        out.append(
+            {
+                "variant": v,
+                "rounds": n[v],
+                "required": ROUNDS,
+                "rungs per round": None,
+                "rungs required": RUNGS_PER_ROUND,
+                "round": rs,
+            }
+        )
     return {"skipped": skipped, "h3": out}
 
 
@@ -284,7 +307,14 @@ def md(f: Run) -> str:
     out: list[str] = []
     for x in f["h3"]:
         out += [f"## {x['variant']}", ""]
-        out += [f"rounds run {x['rounds']}, the contract asks {x['required']}", "", *head(COLUMNS)]
+        k = x["rungs per round"]
+        out += [f"rounds run {x['rounds']}, the contract asks {x['required']}", ""]
+        out += [
+            f"rungs per round {'not measured' if k is None else k}, the contract asks "
+            f"{x['rungs required']}",
+            "",
+            *head(COLUMNS),
+        ]
         for r in x["round"]:
             c = r["cost"]
             out.append(

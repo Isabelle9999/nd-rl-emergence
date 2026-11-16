@@ -11,7 +11,14 @@ from typing import Any
 import pytest
 
 from nd_sandbox.eval import h2, h3
-from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, P_SAMPLES, P_TEMPERATURE, ROUNDS
+from nd_sandbox.eval.contract import (
+    AUG_PASSES,
+    AUG_SHARE,
+    P_SAMPLES,
+    P_TEMPERATURE,
+    ROUNDS,
+    RUNGS_PER_ROUND,
+)
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.model import sft
 from nd_sandbox.rl import rounds
@@ -222,6 +229,9 @@ def test_reach(tmp_path: Path):
         ("accumulate", 3, ROUNDS),
         ("replace", 3, ROUNDS),
     ]
+    # rl on n2 every round: no rung per round measured
+    for x in f["h3"]:
+        assert (x["rungs per round"], x["rungs required"]) == (None, RUNGS_PER_ROUND)
     # per seed, by hand
     want = {
         "round-1": ([1 / 3, 1 / 3, 2 / 3], [2 / 3, 2 / 3, 1.0]),
@@ -262,6 +272,12 @@ def test_plateau(tmp_path: Path):
     assert a3["solved"]["low"] > r2["solved"]["mean"]
     assert [r["plateau"] for r in acc["round"]] == [None, True, False]
     assert [r["plateau"] for r in rep["round"]] == [None, True, True]
+    # a low exactly at the previous mean is a plateau
+    root = tmp_path / "tie"
+    tree(root, {"round-1": (1, 1, 1), "round-2": (1, 1, 1)})
+    r1, r2, _ = h3.h3(root)["h3"][0]["round"]
+    assert r2["solved"]["low"] == r1["solved"]["mean"]
+    assert r2["plateau"] is True
     # two seeds in round 2: not measured there, nor in the round after it
     root = tmp_path / "two"
     tree(root, {"round-2": (2, 2)})
@@ -324,6 +340,27 @@ def test_next_rung(tmp_path: Path):
     msg = f"round-1/next-n3-1: init sha256 {'1' * 64}, the last policy of 0 rl runs of its round"
     with pytest.raises(ValueError, match=re.escape(msg)):
         h3.h3(root)
+    # k samples per theorem, 3 k pooled against 3 b = 300: from 300 measured, below it not
+    for k, want in ((100, (True, True, True)), (99, (None, None, None))):
+        root = tmp_path / str(k)
+        tree(root)
+        for p in root.glob("*/next-*/run.json"):
+            edit(p, lambda r, k=k: [v.update(n=k) for v in r["evals"][0]["theorem"].values()])
+        r2 = h3.h3(root)["h3"][0]["round"][1]
+        assert r2["plateau"] is True
+        for y in r2["next"]:
+            assert [(z["n"], z["below"], z["point"]) for z in y["runs"]] == [(3 * k, *want[:2])] * 3
+            assert (y["bounded"], y["point"], y["saturated"]) == want
+    assert "| 2 | n3 | rule | 0 | 297 | 0 | 0 | 0.01 | 0.01 | not measured | not measured |" in (
+        h3.md(h3.h3(root))
+    )
+    # two seeds in round 2: not measured, though each seed is
+    root = tmp_path / "two"
+    tree(root, {"round-2": (2, 2)})
+    for x in h3.h3(root)["h3"]:
+        for y in x["round"][1]["next"]:
+            assert [(z["below"], z["point"]) for z in y["runs"]] == [(True, True)] * 2
+            assert (y["bounded"], y["point"], y["saturated"]) == (None, None, None)
 
 
 def test_cost(tmp_path: Path):
@@ -374,6 +411,15 @@ def test_chain_refuses(tmp_path: Path):
 
     def rename(root: Path) -> None:
         (root / "accumulate-3").rename(root / "accumulate-4")
+
+    def stray(root: Path) -> None:
+        write(root / "round-1" / "stray", {})
+
+    def share(root: Path) -> None:
+        # rl-1's last policy rl-0's
+        d = root / "round-1"
+        pol = json.loads((d / "rl-0" / "run.json").read_text(encoding="utf-8"))["evals"][-1]
+        edit(d / "rl-1" / "run.json", lambda r: r["evals"][-1].update(policy=pol["policy"]))
 
     cases: list[tuple[Any, type[Exception], str]] = [
         (
@@ -429,6 +475,48 @@ def test_chain_refuses(tmp_path: Path):
             ValueError,
             f"round-1/next-n2-long-0: commit {'1' * 40}, its round's {'9' * 40}",
         ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(clean=False)),
+            ValueError,
+            "round-2: round unfinished or not from a clean tree",
+        ),
+        (
+            rw(at("accumulate-3", "round.json"), lambda r: r.update(variant="replace")),
+            ValueError,
+            "accumulate-3: round 3 of replace, not 3 of accumulate",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(t=1)),
+            ValueError,
+            "round-2: round 1 of shared, not 2 of shared",
+        ),
+        (
+            rw(at("round-1", "round.json"), lambda r: r["init"].update(sha256="1" * 64)),
+            ValueError,
+            "round-1: round 1 fine-tuned or not from its init",
+        ),
+        (
+            rw(at("round-1", "round.json"), lambda r: r.update(data=entry("h3-2.jsonl", 10))),
+            ValueError,
+            "round-1: round 1 fine-tuned or not from its init",
+        ),
+        (
+            rw(at("round-1", "round.json"), lambda r: r.update(next=r["next"][:-1])),
+            ValueError,
+            "round-1: next runs ['next-n2-long-0', 'next-n2-long-1', 'next-n2-long-2', "
+            "'next-n3-0', 'next-n3-1', 'next-n3-2'], the round names ['next-n2-long-0', "
+            "'next-n2-long-1', 'next-n3-0', 'next-n3-1', 'next-n3-2']",
+        ),
+        (stray, ValueError, "round-1: run files without first events ['stray'], not []"),
+        (
+            rw(
+                at("round-2", "sft", "run.json"),
+                lambda r: r["config"].update(aug_file="h3-accumulate-3.jsonl"),
+            ),
+            ValueError,
+            "round-2: its supervised run on h3-accumulate-3.jsonl, not h3-2.jsonl",
+        ),
+        (share, ValueError, ", the last policy of 2 rl runs of its round"),
     ]
     card = sft.CARD.read_bytes()
     for i, (f, err, msg) in enumerate(cases):
@@ -460,7 +548,8 @@ def test_main(tmp_path: Path):
     text = (tmp_path / "a" / "h3.md").read_text(encoding="utf-8")
     assert text == h3.md(got)
     assert text.startswith(
-        "## accumulate\n\nrounds run 3, the contract asks 3\n\n| round | seeds |"
+        "## accumulate\n\nrounds run 3, the contract asks 3\n\n"
+        "rungs per round not measured, the contract asks 1\n\n| round | seeds |"
     )
     assert "\n## replace\n" in text
     assert text.endswith("skipped: notes, round-3\n")

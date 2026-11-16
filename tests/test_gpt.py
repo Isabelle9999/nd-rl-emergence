@@ -52,6 +52,21 @@ def prompt(b: int, t: int) -> torch.Tensor:
     return torch.randint(1, len(VOCAB), (b, t))
 
 
+def ref(m: GPT, x: torch.Tensor, n: int, stop: int, g: torch.Generator) -> torch.Tensor:
+    # the whole batch every step, live rows sampled in row order
+    out = torch.cat((x, torch.full((x.size(0), n), IDS[PAD])), 1)
+    live = torch.ones(x.size(0), dtype=torch.bool)
+    for j in range(x.size(1), x.size(1) + n):
+        with torch.no_grad():
+            logits = m(out[:, :j])[0][live, -1]
+        t = torch.multinomial(functional.softmax(logits, -1), 1, generator=g)[:, 0]
+        out[live.nonzero()[:, 0], j] = t
+        live[live.clone()] = t != stop
+        if not live.any():
+            return out[:, : j + 1]
+    return out
+
+
 def test_shapes():
     torch.manual_seed(0)
     m = tiny()
@@ -203,19 +218,26 @@ def test_finished_rows_leave(monkeypatch: pytest.MonkeyPatch):
             alone = m.generate(x[r : r + 1], 30, top_k=1, stop=stop, cache=cache)[0]
             assert torch.equal(out[r, : len(alone)], alone)
             assert (out[r, len(alone) :] == IDS[PAD]).all()
-    # sampled: the same twice, with the cache or without
+    # sampled: as the whole batch every step, the same twice, with the cache or without
     x = prompt(64, 3)
-    stop = int(x[0, 0])
 
-    def run(cache: bool) -> torch.Tensor:
+    def run(cache: bool, stop: int) -> torch.Tensor:
         g = torch.Generator().manual_seed(3)
         return m.generate(x, 30, stop=stop, cache=cache, generator=g)
 
-    kept.clear()
-    a = run(True)
-    assert kept
-    assert torch.equal(a, run(True))
-    assert torch.equal(a, run(False))
+    # a stop that compacts twice, so rows map back through held
+    stop = None
+    for tok in range(1, len(VOCAB)):
+        kept.clear()
+        run(True, tok)
+        if len(kept) >= 2:
+            stop = tok
+            break
+    assert stop is not None
+    a = run(True, stop)
+    assert torch.equal(a, ref(m, x, 30, stop, torch.Generator().manual_seed(3)))
+    assert torch.equal(a, run(True, stop))
+    assert torch.equal(a, run(False, stop))
     for r in a[:, 3:]:
         if stop in r:
             assert (r[int((r == stop).nonzero()[0]) + 1 :] == IDS[PAD]).all()

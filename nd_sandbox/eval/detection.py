@@ -3,7 +3,7 @@ run by their checkpoint's sha-256 against the policies the run keeps, its init a
 run checked before any number; per rung and seed the first accepted proof of each class of the
 discovery order, at each eval the depth-2 probe accuracy of the last layer and its control, open
 and its control, the coefficient and its error, the evals around the first nested proof, the onset
-of depth 2 above its control against it as a fraction of the contract's seeds, and per scope run
+of depth 2 above every control against it as a fraction of the contract's seeds, and per scope run
 and depth the head with the most mass over uniform
 
 python -m nd_sandbox.eval.detection <runs dir> --out=<dir>"""
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from nd_sandbox.eval import figures
-from nd_sandbox.eval.contract import ORDER, SEEDS
+from nd_sandbox.eval.contract import CONFIDENCE, ORDER, SEEDS
 from nd_sandbox.eval.figures import COLORS, NESTED, Run, Series
 from nd_sandbox.model import sft
 
@@ -44,6 +44,10 @@ def read(root: Path, skipped: Sequence[str]) -> tuple[dict[str, dict[str, Run]],
             raise ValueError(f"{name}: not run on a clean tree")
         if r["result"] is None:
             raise ValueError(f"{name}: unfinished, no result")
+        # the onset's level, one over controls plus 1
+        c = r["args"].get("controls", 1)
+        if ks[0] == "scope" and c + 1 < 1 / (1 - CONFIDENCE):
+            raise ValueError(f"{name}: {c} controls, too few for confidence {CONFIDENCE}")
         d = r["data"]
         try:
             sft.carded(Path(d["path"]), d["rows"], d["sha256"], cards)
@@ -144,7 +148,7 @@ def track(name: str, r: Run, at: dict[str, dict[tuple[str, int], tuple[str, Run]
             "before": next((p for p in reversed(pts) if p["step"] <= n), None),
             "after": next((p for p in pts if p["step"] > n), None),
         }
-    # no margin
+    # above every control: a permutation test
     up = [p["step"] for p in pts if p["depth2"] is not None and p["depth2"] > p["control"]]
     onset = up[0] if up else None
     lead = None if onset is None or nested is None else onset <= nested["step"]

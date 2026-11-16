@@ -106,7 +106,8 @@ def scope(
     per = {"0": (1.0, 0.5), "1": (0.8, 0.4)} | ({} if d2 is None else {"2": d2})
     top = {"depth": task(0.8, 0.4, per), "open": task(*op, {"False": (1.0, 0.6)})}
     low = {"depth": task(0.0, 0.0, dict.fromkeys(per, (0.0, 0.0))), "open": task(0.0, 0.0, {})}
-    args = {"take": 0, "split": "", "device": "cpu", "seed": 0, "held": 5, "steps": 500, "lr": 0.01}
+    args = {"take": 0, "split": "", "device": "cpu", "seed": 0, "controls": 19, "held": 5}
+    args |= {"steps": 500, "lr": 0.01}
     probe = {"layer": [low, top], "lines": {}, "theorems": {}, "depths": {}, "skipped": 0}
     return {
         "args": {"ckpt": f"runs/{h[:8]}.pt", "rows": "data/rows.jsonl", "out_dir": h[:8], **args},
@@ -124,7 +125,8 @@ def scope(
 def llc(h: str, v: float = 10.0) -> Run:
     r = scope(h)
     a = {"eps": 1e-4, "gamma": 100.0, "steps": 200, "burn": 50, "chains": 4, "batch_size": 8}
-    r["args"] = {k: x for k, x in r["args"].items() if k not in ("held", "steps", "lr")} | a
+    drop = ("controls", "held", "steps", "lr")
+    r["args"] = {k: x for k, x in r["args"].items() if k not in drop} | a
     est = {"llc": v, "se": v / 20, "chains": [v] * 4, "n": 100, "beta": 0.2, "init_loss": 1.0}
     r["result"] = {"llc": est}
     return r
@@ -299,12 +301,18 @@ def test_refuses(tmp_path: Path):
     def card(r: Run) -> None:
         r["data"]["rows"] = 14
 
+    def controls(r: Run) -> None:
+        r["args"]["controls"] = 18
+
     def nopolicy(r: Run) -> None:
         del r["evals"][1]["policy"]
 
     cases = [
         ("scope-0-4", lambda r: r.update(clean=False), "scope-0-4: not run on a clean tree"),
         ("scope-0-4", lambda r: r.update(result=None), "scope-0-4: unfinished, no result"),
+        # a level above 1 - confidence, and a run file without the argument: one control
+        ("scope-0-4", controls, "scope-0-4: 18 controls, too few for confidence 0.95"),
+        ("scope-0-8", lambda r: r["args"].pop("controls"), "scope-0-8: 1 controls, too few"),
         (
             "llc-0-8",
             lambda r: r.update(commit="2" * 40),

@@ -391,19 +391,27 @@ training lines, or open and not. It is fit on the frozen states of the
 training lines, standardized by their mean and standard deviation, from
 zero weights for `--steps` full-batch AdamW steps at `--lr` without weight
 decay, so it repeats with no seed. It is scored by its accuracy on the
-held-out lines; a held-out depth that training lacks counts as wrong. The
-control is the same fit on the training labels permuted with `--seed`, one
-permutation for every layer and both labels, scored against the true
-held-out labels, so a probe that beats it reads its label from the states
-and not from the shares of the classes. The majority rate is the held-out
-share of the training lines' most common class.
+held-out lines; a held-out depth that training lacks counts as wrong. Each
+held-out class is scored one against the rest by balanced accuracy: the
+mean of its recall and of the rate at which the other held-out lines are
+not given it, so a probe that never predicts a rare class scores a half on
+it, not 0; with no other held-out line it is none. A class training lacks
+is never predicted and scores a half. The controls are the same fit on the
+training labels permuted `--controls` times (default 19), with seeds
+`--seed` onwards, the same permutations for every layer and both labels,
+scored against the true held-out labels. Per class the largest control's
+value is kept, so a probe above it beats every control, a permutation test
+at one over the controls plus 1, and reads its label from the states and
+not from the shares of the classes; overall, the accuracy of the first
+control alone. Fewer than one control is refused. The majority rate is the held-out share of the training lines'
+most common class.
 
 The run file holds the arguments, the commit, whether the tree was clean,
 the checkpoint and rows file with their SHA-256, the device and the
 versions, as a pass@k run file does, and `result.probe`: per layer, from
 the embeddings to the last block, for the depth and for open, the held-out
-accuracy, the control's, the majority rate and, per held-out class, its
-lines and both accuracies; then the lines and theorems on each side, the
+accuracy, the first control's, the majority rate and, per held-out class,
+its lines, its balanced accuracy and the largest control's; then the lines and theorems on each side, the
 lines per depth on each side, and the rows skipped.
 
 The same run file holds `result.attention`, over the same checked rows. A
@@ -428,8 +436,11 @@ over n targets and β = 1 / log n, λ̂ = nβ (E[L_n(w)] − L_n(w\*)), the
 expectation under the localized tempered posterior, proportional to
 exp(−nβ L_n(w) − (γ/2) ‖w − w\*‖²). Each chain samples it by stochastic
 gradient Langevin dynamics from w\*: w ← w − (ε/2) (nβ ∇L_m(w) + γ (w −
-w\*)) + √ε ξ, with L_m the loss of a minibatch of `--batch_size` rows drawn
-with replacement and ξ standard normal, for `--steps` steps; a chain's
+w\*)) + √ε ξ, with ξ standard normal, for `--steps` steps, and L_m the
+summed loss of the targets of a minibatch of `--batch_size` rows drawn
+with replacement, times the rows over `--batch_size` and over n, so that
+its mean over draws is L_n(w) whatever the rows' lengths, where the token
+mean of a minibatch is not; a chain's
 estimate is nβ times the mean of its minibatch losses after the first
 `--burn`, minus L_n(w\*) computed exactly over every row. λ̂ is the mean
 over `--chains` chains and its standard error their standard deviation
@@ -472,11 +483,14 @@ discovery class's first accepted proof, the smallest step among the run's
 first successes of that class, the class as the order figure assigns it,
 and the first nested one, at two open subproofs, is drawn across both
 figures. The probe figure plots the last layer's held-out accuracy on
-depth-2 lines and its shuffled-label control against RL step; the last
+depth-2 lines and the largest shuffled-label control's, both balanced
+accuracies, against RL step; the last
 layer is the state the next token is read from, while every layer stays in
 each scope run file and the head table searches them all. The coefficient
 figure plots λ̂. The onset is the first eval whose depth-2 accuracy is above
-its control, with no margin, and the lead holds when the onset is at or
+every control, a permutation test, and a scope run with too few controls
+for a level of one minus `CONFIDENCE`, fewer than 19 or none recorded, is
+refused; the lead holds when the onset is at or
 before the first nested proof, the last eval at or before which and the
 first after it are listed.
 The seeds that lead are a count and a fraction only at the contract's seeds

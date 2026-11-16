@@ -1,5 +1,6 @@
 """the local learning coefficient on cpu: a regular and a singular model of known coefficient, the
-sgld step by hand, the chains' seeds and refusals, the run file of a checkpoint"""
+sgld step by hand, the chains' seeds and refusals, the run file of a checkpoint, its minibatch
+loss unbiased"""
 
 import hashlib
 import json
@@ -16,6 +17,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from nd_sandbox.eval import llc
 from nd_sandbox.eval.likelihood import logprob
 from nd_sandbox.eval.llc import chain, estimate, main
 from nd_sandbox.logic.formulas import key, show
@@ -215,3 +217,34 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValueError, match=f"{re.escape(bare['key'])}: no text"):
         go("bare", rows=carded(tmp_path, "bare", [row(texts[1]), bare]))
     assert not (tmp_path / "bare" / "run.json").exists()
+
+
+def test_unbiased(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    torch.manual_seed(0)
+    m = GPT(GPTConfig(n_layer=2, n_head=2, n_embd=32)).eval()
+    ck = tmp_path / "ckpt.pt"
+    torch.save({"model": m.state_dict(), "model_args": asdict(m.config)}, ck)
+    monkeypatch.setattr(sft, "CARD", tmp_path / "data.md")
+    rs = [row(proof(f"pos/{p.name}")) for p in sorted((CORPUS / "pos").iterdir())]
+    f = carded(tmp_path, "rows", rs)
+    got: dict[str, Any] = {}
+    real = llc.estimate
+
+    def spy(model: nn.Module, lo: Any, draw: Any, full: float, n: int, h: Any) -> Any:
+        got.update(model=model, loss=lo)
+        return real(model, lo, draw, full, n, h)
+
+    monkeypatch.setattr(llc, "estimate", spy)
+    flags = ["--eps=1e-6", "--gamma=100", "--steps=2", "--burn=1", "--chains=1", "--batch_size=3"]
+    res = main([str(ck), str(f), f"--out_dir={tmp_path / 'out'}", "--device=cpu", *flags])
+    data, n = llc.pack(rs)
+    assert res["result"]["llc"]["n"] == n
+    # a draw of three copies of each row in turn: the mean over rows, the mean over draws
+    with torch.no_grad():
+        xys = [sft.batch(data, torch.tensor([i] * 3)) for i in range(len(rs))]
+        lm = [got["loss"](got["model"], xy).item() for xy in xys]
+        mean = [llc.loss(got["model"], xy).item() for xy in xys]
+    init = res["result"]["llc"]["init_loss"]
+    assert statistics.fmean(lm) == pytest.approx(init, abs=1e-6)
+    # the token mean of a draw is biased on rows of unequal length
+    assert abs(statistics.fmean(mean) - init) > 1e-3

@@ -1,12 +1,12 @@
 """linear probes of scope at line boundaries: the residual states at the '.' that ends each line,
 labelled by check's scope stack with the subproofs open and whether one is; a probe per layer fit
-on frozen states of training theorems, scored on held-out ones beside a shuffled-label control and
-the majority rate; per head, the attention from the position before each subproof a scope rule
-cites to its assumption line, beside the uniform share, by depth; a run file per checkpoint, from
-sft or a kept rl policy
+on frozen states of training theorems, scored on held-out ones beside shuffled-label controls,
+per class the largest, and the majority rate; per head, the attention from the position before
+each subproof a scope rule cites to its assumption line, beside the uniform share, by depth; a run
+file per checkpoint, from sft or a kept rl policy
 
 python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
-    [--take= --split= --seed= --held= --steps= --lr=]
+    [--take= --split= --seed= --controls= --held= --steps= --lr=]
 """
 
 import argparse
@@ -155,20 +155,28 @@ def task(
     # a held-out value absent from training: label -1, never predicted
     yt = torch.tensor([classes.index(v) for v in vt])
     yh = torch.tensor([classes.index(v) if v in classes else -1 for v in vh])
-    h = score(fit(xt, yt, len(classes), a.steps, a.lr), xh, yh).float()
-    c = score(fit(xt, shuffled(yt, a.seed), len(classes), a.steps, a.lr), xh, yh).float()
+    # the probe, then a control per permutation from the seed
+    ys = [yt, *(shuffled(yt, a.seed + j) for j in range(a.controls))]
+    ps = [fit(xt, y, len(classes), a.steps, a.lr) for y in ys]
+    with torch.no_grad():
+        r = [p(xh).argmax(1) for p in ps]
+    # overall, the first control alone
+    acc = [float(score(p, xh, yh).float().mean()) for p in ps[:2]]
     m = int(torch.bincount(yt).argmax())
     per: dict[str, Any] = {}
     for v in sorted(set(vh)):
         i = torch.tensor([u == v for u in vh])
-        per[str(v)] = {
-            "n": int(i.sum()),
-            "held": float(h[i].mean()),
-            "control": float(c[i].mean()),
-        }
+        k = int(yh[i][0])
+        c: dict[str, Any] = {"n": int(i.sum()), "held": None, "control": None}
+        # one-vs-rest: its recall and the others' rejection, the largest control kept, so a
+        # probe above it beats every one; none without others
+        if not i.all():
+            b = [float((p[i] == k).float().mean() + (p[~i] != k).float().mean()) / 2 for p in r]
+            c |= {"held": b[0], "control": max(b[1:])}
+        per[str(v)] = c
     return {
-        "held": float(h.mean()),
-        "control": float(c.mean()),
+        "held": acc[0],
+        "control": acc[1],
         "majority": float((yh == m).float().mean()),
         "class": per,
     }
@@ -185,6 +193,8 @@ def accepted(rows: Sequence[Row]) -> list[Row]:
 def probe(model: GPT, rows: Sequence[Row], a: argparse.Namespace) -> dict[str, Any]:
     if a.held < 1:
         raise ValueError(f"--held {a.held} is below 1")
+    if a.controls < 1:
+        raise ValueError(f"--controls {a.controls} is below 1")
     kept = accepted(rows)
     keys: dict[str, set[str]] = {"train": set(), "held": set()}
     for r in kept:
@@ -248,7 +258,8 @@ def attention(model: GPT, rows: Sequence[Row]) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     a = parser("python -m nd_sandbox.eval.scope")
-    a.add_argument("--seed", type=int, default=0, help="the control's permutation")
+    a.add_argument("--seed", type=int, default=0, help="the first control's permutation")
+    a.add_argument("--controls", type=int, default=19, help="shuffled-label controls")
     a.add_argument("--held", type=int, default=5, help="one theorem in held out, by key hash")
     a.add_argument("--steps", type=int, default=500, help="full-batch steps per probe")
     a.add_argument("--lr", type=float, default=0.01)

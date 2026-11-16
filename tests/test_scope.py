@@ -1,6 +1,6 @@
 """line-boundary states and scope probes on cpu: the forward written out, check's depths by hand,
-the probe on separable features, its control, the split by theorem, a model trained to track
-depth, the run file"""
+the probe on separable features, its controls and per-class scores, the split by theorem, a model
+trained to track depth against an untrained one, the run file"""
 
 import hashlib
 import inspect
@@ -125,6 +125,49 @@ def test_fit_separable():
     assert torch.equal(p.bias, q.bias)
 
 
+def test_task():
+    g = torch.Generator().manual_seed(0)
+    xt, yt = separable(3000, g)
+    xh, yh = separable(300, g)
+    a = Namespace(seed=3, controls=4, steps=500, lr=0.01)
+    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a)
+    # the controls by hand: fits on permutations seeded 3 to 6, per class the largest kept
+    acc: list[float] = []
+    per: dict[int, list[float]] = {0: [], 1: [], 2: []}
+    for j in range(4):
+        p = fit(xt, shuffled(yt, 3 + j), 3, 500, 0.01)
+        acc.append(float(score(p, xh, yh).float().mean()))
+        with torch.no_grad():
+            r = p(xh).argmax(1)
+        for v in per:
+            i = yh == v
+            per[v].append(float((r[i] == v).float().mean() + (r[~i] != v).float().mean()) / 2)
+    assert res["held"] == 1.0
+    # overall, the first control alone
+    assert res["control"] == acc[0]
+    # the training argmax is class 0, a third of the held lines; float32 means
+    assert res["majority"] == pytest.approx(1 / 3, rel=1e-6)
+    assert set(res["class"]) == {"0", "1", "2"}
+    for v, c in res["class"].items():
+        assert c["n"] == 100
+        assert c["held"] == 1.0
+        assert c["control"] == max(per[int(v)])
+        assert c["control"] < 0.8
+    # class 2 absent from training: never predicted, so half; its lines read as class 1
+    k = yt < 2
+    res = scope.task(xt[k], yt[k].tolist(), xh, yh.tolist(), [0, 1], a)
+    assert res["held"] == pytest.approx(2 / 3, rel=1e-6)
+    assert res["majority"] == pytest.approx(1 / 3, rel=1e-6)
+    want = {"0": 1.0, "1": 0.75, "2": 0.5}
+    assert {v: c["held"] for v, c in res["class"].items()} == want
+    assert res["class"]["2"]["control"] == 0.5
+    # every held line of one class: no others to reject
+    i = yh == 1
+    res = scope.task(xt, yt.tolist(), xh[i], yh[i].tolist(), [0, 1, 2], a)
+    assert res["class"] == {"1": {"n": 100, "held": None, "control": None}}
+    assert res["held"] == 1.0
+
+
 def test_control():
     y = torch.arange(40) % 4
     a = shuffled(y, 0)
@@ -139,7 +182,7 @@ def test_split():
     # a proof and its renaming: one theorem
     for t in texts:
         assert row(t)["key"] == row(renamed(t, SWAP))["key"]
-    a = Namespace(seed=0, held=5, steps=5, lr=0.01)
+    a = Namespace(seed=0, controls=19, held=5, steps=5, lr=0.01)
     res = probe(tiny(), rs, a)
     keys = {n: {r["key"] for r in rs if side(r["key"], 5) == n} for n in ("train", "held")}
     assert not keys["train"] & keys["held"]
@@ -148,12 +191,14 @@ def test_split():
     assert res["lines"] == lines
     assert {n: sum(v.values()) for n, v in res["depths"].items()} == lines
     with pytest.raises(ValueError, match="--held 1: no train theorem"):
-        probe(tiny(), rs, Namespace(seed=0, held=1, steps=5, lr=0.01))
+        probe(tiny(), rs, Namespace(seed=0, controls=19, held=1, steps=5, lr=0.01))
     # no hash is a multiple of a modulus past it
     with pytest.raises(ValueError, match="no held theorem"):
-        probe(tiny(), rs, Namespace(seed=0, held=1 << 256, steps=5, lr=0.01))
+        probe(tiny(), rs, Namespace(seed=0, controls=19, held=1 << 256, steps=5, lr=0.01))
     with pytest.raises(ValueError, match="below 1"):
-        probe(tiny(), rs, Namespace(seed=0, held=0, steps=5, lr=0.01))
+        probe(tiny(), rs, Namespace(seed=0, controls=19, held=0, steps=5, lr=0.01))
+    with pytest.raises(ValueError, match="--controls 0 is below 1"):
+        probe(tiny(), rs, Namespace(seed=0, controls=0, held=5, steps=5, lr=0.01))
 
 
 def test_trained_beats_control():
@@ -177,10 +222,16 @@ def test_trained_beats_control():
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
-    res = probe(m, [row(t) for t in texts], Namespace(seed=0, held=5, steps=500, lr=0.01))
+    a = Namespace(seed=0, controls=19, held=5, steps=500, lr=0.01)
+    res = probe(m, [row(t) for t in texts], a)
     last = res["layer"][-1]
     assert last["depth"]["held"] >= last["depth"]["control"] + 0.2
     assert last["open"]["held"] > last["open"]["control"]
+    # depth 2 above every control, where the untrained model is not
+    d2 = last["depth"]["class"]["2"]
+    assert d2["held"] > d2["control"]
+    d2 = probe(tiny(), [row(t) for t in texts], a)["layer"][-1]["depth"]["class"]["2"]
+    assert d2["held"] <= d2["control"]
 
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -210,6 +261,7 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "split",
         "device",
         "seed",
+        "controls",
         "held",
         "steps",
         "lr",
@@ -226,6 +278,9 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert set(t) == {"held", "control", "majority", "class"}
             assert all(0 <= t[v] <= 1 for v in ("held", "control", "majority"))
         assert set(x["open"]["class"]) <= {"False", "True"}
+        # open: a held line at depth 1 or more
+        up = sum(c for d, c in res["depths"]["held"].items() if int(d) > 0)
+        assert x["open"]["class"]["True"]["n"] == up > 0
     assert res["skipped"] == 1
     assert sum(res["lines"].values()) == sum(len(labels(t)) for t in texts)
     # the same seed, the same result; a kept policy as a checkpoint

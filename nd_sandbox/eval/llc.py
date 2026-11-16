@@ -1,7 +1,7 @@
 """the local learning coefficient by localized sgld: chains from w* on the tempered, localized
 posterior of a minibatch loss, n beta times the mean loss after burn-in above the loss at w*,
 the mean over chains and its standard error; generic over a module, and a run file per checkpoint
-on the completion-only loss of the rows' texts
+on the completion-only loss of the rows' texts, its minibatch unbiased for the loss over them
 
 python -m nd_sandbox.eval.llc <ckpt> <rows.jsonl> --out_dir=<dir> --eps= --gamma= --steps=
     --burn= --chains= --batch_size= [--seed= --take= --split=]
@@ -126,6 +126,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     def draw(g: torch.Generator) -> tuple[Tensor, Tensor]:
         return batch(data, torch.randint(m, (args.batch_size,), generator=g), dev)
 
+    def lm(model: nn.Module, xy: tuple[Tensor, Tensor]) -> Tensor:
+        # the batch's summed loss over its expected targets, so its mean over draws is L_n
+        return loss(model, xy) * int((xy[1] != -1).sum()) * m / (args.batch_size * n)
+
     # the exact mean at w*, weighted by targets
     full = 0.0
     with torch.no_grad():
@@ -133,7 +137,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             xy = batch(data, torch.arange(i, min(i + args.batch_size, m)), dev)
             full += loss(model, xy).item() * int((xy[1] != -1).sum()) / n
     h = {f: getattr(args, f) for f in ("eps", "gamma", "steps", "burn", "chains", "seed")}
-    run["result"] = {"llc": estimate(model, loss, draw, full, n, h)}
+    run["result"] = {"llc": estimate(model, lm, draw, full, n, h)}
     save(args.out_dir / "run.json", run)
     return run
 

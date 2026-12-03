@@ -141,6 +141,12 @@ def test_rates(tmp_path: Path):
     assert note in sweep.md(f)
     (tmp_path / "none").mkdir()
     assert sweep.sweep(tmp_path / "none") == {"skipped": [], "runs": [], "chosen": None}
+    # every rate, none solving more than at step 0, from none or from one
+    for i, t in enumerate((START, [100, 0, 0, 0])):
+        f = sweep.sweep(runs(tmp_path / f"flat{i}", {x: [t, t, t] for x in RATES}))
+        assert ([x["rate"] for x in f["runs"]], f["chosen"]) == (list(RATES), None)
+        note = "\n\nno rate chosen: no run solves more at its last eval than at step 0\n"
+        assert sweep.md(f).endswith(note)
     # a rate twice
     root = runs(tmp_path / "c", RUNS)
     write(root, "lr-9", make(1e-5, RUNS[1e-5], out_dir="runs/sweep/again"))

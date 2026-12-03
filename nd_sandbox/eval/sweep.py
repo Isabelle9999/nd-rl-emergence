@@ -3,7 +3,7 @@ learning rate and output directory, from one checkpoint, on n2 at seed 0 for the
 configs/lr_sweep.py, evaluated on the prompted rl-train theorems alone; per
 run the rl-train theorems solved at each eval and at the last, and p, the mean accepted fraction at
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
-smaller rate, none unless the rates run are exactly RATES
+smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>"""
 
@@ -81,7 +81,9 @@ def sweep(root: Path) -> Run:
     chosen = None
     if [y["rate"] for y in rows] == list(RATES):
         # most solved, then larger p, then smaller rate
-        chosen = max(rows, key=lambda y: (y["solved"], y["p"], -y["rate"]))["rate"]
+        best = max(rows, key=lambda y: (y["solved"], y["p"], -y["rate"]))
+        # only if it solves more than at step 0
+        chosen = best["rate"] if best["solved"] > best["evals"][0][1] else None
     return {"skipped": skipped, "runs": rows, "chosen": chosen}
 
 
@@ -101,11 +103,13 @@ def md(f: Run) -> str:
         )
         out.append("| " + " | ".join(cells) + " |")
     want = ", ".join(map(str, RATES))
-    if f["chosen"] is None:
+    if f["chosen"] is not None:
+        note = f"chosen: {f['chosen']}, of {want}"
+    elif [y["rate"] for y in f["runs"]] == list(RATES):
+        note = "no rate chosen: no run solves more at its last eval than at step 0"
+    else:
         got = ", ".join(str(y["rate"]) for y in f["runs"]) or "none"
         note = f"no rate chosen: the rates run are {got}, the sweep asks {want}"
-    else:
-        note = f"chosen: {f['chosen']}, of {want}"
     return "\n".join([*out, "", note, ""])
 
 

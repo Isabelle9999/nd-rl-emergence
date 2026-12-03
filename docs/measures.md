@@ -347,7 +347,9 @@ solved as the contract defines it, and p, the mean accepted fraction over
 them at the last eval. The chosen rate solves the most RL-train theorems at
 the last eval; a tie goes to the larger p, then to the smaller rate. No
 rate is chosen unless the rates run are exactly `RATES`, and every run is
-still listed. The RL configs then use the chosen rate.
+still listed. Nor is one chosen when that rate solves no more RL-train
+theorems at its last eval than at step 0, since the runs then do not tell
+the rates apart. The RL configs then use the chosen rate.
 
 ## The frozen contract
 

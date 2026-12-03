@@ -3,6 +3,7 @@ rule and its ties, the rates, the refusals, the command"""
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,10 @@ def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     md = tmp_path / "card.md"
     md.write_text(f"| n2.jsonl | 12 | `{sha('n2')}` |\n", "utf-8")
     monkeypatch.setattr(sft, "CARD", md)
+    # the sweep's config at the runs' four steps
+    cfg = tmp_path / "lr_sweep.py"
+    cfg.write_text("max_steps = 4\n", "utf-8")
+    monkeypatch.setattr(sweep, "CONFIG", cfg)
 
 
 def write(root: Path, name: str, r: dict[str, Any]) -> None:
@@ -90,9 +95,9 @@ def write(root: Path, name: str, r: dict[str, Any]) -> None:
     (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
 
 
-def runs(root: Path, rs: dict[float, list[list[int]]]) -> Path:
+def runs(root: Path, rs: dict[float, list[list[int]]], **over: Any) -> Path:
     for i, (x, t) in enumerate(rs.items()):
-        write(root, f"lr-{i}", make(x, t))
+        write(root, f"lr-{i}", make(x, t, **over))
     return root
 
 
@@ -166,6 +171,30 @@ def test_refuses(tmp_path: Path):
         write(root, "lr-3", make(1e-4, RUNS[1e-4], eval_split=s))
         with pytest.raises(ValueError, match=f"lr-3: eval_split {s!r}, the sweep is on 'rl-train'"):
             sweep.sweep(root)
+
+
+def test_refuses_other_rung(tmp_path: Path):
+    # every run on another rung, so they agree
+    with pytest.raises(ValueError, match="lr-0: bucket 'n3', the sweep is on 'n2'"):
+        sweep.sweep(runs(tmp_path / "a", RUNS, bucket="n3"))
+
+
+def test_refuses_other_seed(tmp_path: Path):
+    with pytest.raises(ValueError, match="lr-0: seed 1, the sweep is at seed 0"):
+        sweep.sweep(runs(tmp_path / "a", RUNS, seed=1))
+
+
+def test_refuses_other_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # an eval more, six steps, against the config's four
+    longer = {x: [*t, t[-1]] for x, t in RUNS.items()}
+    want = f"lr-0: max_steps 6, {sweep.CONFIG.as_posix()} has 4"
+    with pytest.raises(ValueError, match=re.escape(want)):
+        sweep.sweep(runs(tmp_path / "a", longer))
+    # the repository's config, from its root
+    monkeypatch.chdir(Path(__file__).parent.parent)
+    monkeypatch.setattr(sweep, "CONFIG", Path("configs/lr_sweep.py"))
+    with pytest.raises(ValueError, match=r"lr-0: max_steps 4, configs/lr_sweep\.py has 256"):
+        sweep.sweep(runs(tmp_path / "b", RUNS))
 
 
 def test_main(tmp_path: Path):

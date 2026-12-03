@@ -338,7 +338,10 @@ RL-train theorems of the take alone, so the sweep never samples an RL-test
 theorem. `python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>` reads
 the run files as the H1 table does and refuses runs whose configs differ
 but for the learning rate and output directory, that start from different
-checkpoints, that repeat a rate, or that are evaluated on another split.
+checkpoints, that repeat a rate, that are evaluated on another split, or
+that are not on `n2`, not at seed 0 or not for the `max_steps` of
+`configs/lr_sweep.py`. It scores the prompted RL-train theorems of the
+take: those the evals label `unprompted` are left out of every count.
 Per run it gives the RL-train theorems solved at each eval and at the last,
 solved as the contract defines it, and p, the mean accepted fraction over
 them at the last eval. The chosen rate solves the most RL-train theorems at

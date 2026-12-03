@@ -217,23 +217,27 @@ theorem as found) and tokens, K, the generator seed, and the SHA-256 of every fi
 
 ## Round discoveries
 
-`nd_sandbox/rl/rounds.py` collects the discoveries a compounding round
-trains on into `h3-<t>.jsonl` for rounds 1 and 2, which both variants
-share, and `h3-<variant>-<t>.jsonl` from round 3. A round reads the RL runs
-of every earlier round (accumulate) or of the last one (replace), each
-round's runs collected as S is above, from one start checkpoint, the one
-that round's file records. Each row is an augmentation row, key, sequent,
-proof and skeleton, with the round, seed and step of its proof. One leak
-rule holds: a proof that covers a held-out theorem of the main experiment
+`nd_sandbox/rl/rounds.py` collects the discoveries each seed k of a
+compounding round trains on into one file per seed, `h3-<t>-<k>.jsonl`
+for round 2, which both variants share, and `h3-<variant>-<t>-<k>.jsonl`
+from round 3; round 1 trains on none, so rounds 2 and later have these
+files. Seed k's file reads its own RL runs of every earlier round
+(accumulate) or of the last one (replace), each round's run collected as S
+is above, from its chain's start checkpoint, the one that round's file
+records for seed k. Each row is an augmentation row, key, sequent, proof
+and skeleton, with the round, seed and step of its proof. One leak rule
+holds: a proof that covers a held-out theorem of the main experiment
 outside the theorems the rounds read discovered is dropped and counted, as
 for the augmentations, before deduplication. Each round's proofs are then
 deduplicated by theorem and skeleton as `h2-rl.jsonl` is, and the rounds
 are merged in order, so the earliest round keeps a theorem and skeleton
 found again later. `python -m nd_sandbox.rl.rounds <config> --t=t
---collect=True` writes the file and prints its card: the runs read with
-their round and seed; per round the theorems in S, the pooled proofs, the
-drops by the leak rule, the proofs after it and after deduplication, the
-theorems solved at step 0 and the rows kept; and the file's SHA-256.
+--collect=True` writes every seed's file and prints one card per seed: the
+runs read with their round and seed; per round the theorems in S, the
+pooled proofs, the drops by the leak rule, the proofs after it and after
+deduplication, the theorems solved at step 0 and the rows kept; and the
+file's SHA-256. A seed with no rows gets its card, the file listed with 0
+lines and not written, and no file.
 
 ## The build
 

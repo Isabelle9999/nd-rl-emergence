@@ -1,8 +1,9 @@
 """the learning-rate sweep, from the run files of the rl driver: runs of one config but for the
-learning rate and output directory, from one checkpoint, evaluated on rl-train theorems alone; per
+learning rate and output directory, from one checkpoint, on n2 at seed 0 for the steps of
+configs/lr_sweep.py, evaluated on the prompted rl-train theorems alone; per
 run the rl-train theorems solved at each eval and at the last, and p, the mean accepted fraction at
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
-smaller rate, none unless the rates run are exactly RATES
+smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>"""
 
@@ -10,10 +11,12 @@ import argparse
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from nd_sandbox.eval.figures import Run, load, solved, tests
 
 RATES = (3e-6, 1e-5, 3e-5, 1e-4)
+CONFIG = Path("configs/lr_sweep.py")
 # what a run may change
 FREE = ("learning_rate", "out_dir")
 COLUMNS = (
@@ -30,6 +33,9 @@ COLUMNS = (
 
 
 def sweep(root: Path) -> Run:
+    ns: dict[str, Any] = {}
+    exec(CONFIG.read_text(encoding="utf-8"), ns)
+    steps = ns["max_steps"]
     runs, skipped = load(root)
     rows: list[Run] = []
     for name, r in runs:
@@ -42,6 +48,13 @@ def sweep(root: Path) -> Run:
         for k in dict.fromkeys([*c0, *c]):
             if k not in FREE and c0.get(k) != c.get(k):
                 raise ValueError(f"{name}: {k} {c.get(k)!r}, {n0} has {c0.get(k)!r}")
+        # the sweep's own settings
+        if c["bucket"] != "n2":
+            raise ValueError(f"{name}: bucket {c['bucket']!r}, the sweep is on 'n2'")
+        if c["seed"] != 0:
+            raise ValueError(f"{name}: seed {c['seed']}, the sweep is at seed 0")
+        if c["max_steps"] != steps:
+            raise ValueError(f"{name}: max_steps {c['max_steps']}, {CONFIG.as_posix()} has {steps}")
         h, h0 = r["init"]["sha256"], r0["init"]["sha256"]
         if h != h0:
             raise ValueError(f"{name}: init sha256 {h}, {n0} has {h0}")
@@ -68,7 +81,9 @@ def sweep(root: Path) -> Run:
     chosen = None
     if [y["rate"] for y in rows] == list(RATES):
         # most solved, then larger p, then smaller rate
-        chosen = max(rows, key=lambda y: (y["solved"], y["p"], -y["rate"]))["rate"]
+        best = max(rows, key=lambda y: (y["solved"], y["p"], -y["rate"]))
+        # only if it solves more than at step 0
+        chosen = best["rate"] if best["solved"] > best["evals"][0][1] else None
     return {"skipped": skipped, "runs": rows, "chosen": chosen}
 
 
@@ -88,11 +103,13 @@ def md(f: Run) -> str:
         )
         out.append("| " + " | ".join(cells) + " |")
     want = ", ".join(map(str, RATES))
-    if f["chosen"] is None:
+    if f["chosen"] is not None:
+        note = f"chosen: {f['chosen']}, of {want}"
+    elif [y["rate"] for y in f["runs"]] == list(RATES):
+        note = "no rate chosen: no run solves more at its last eval than at step 0"
+    else:
         got = ", ".join(str(y["rate"]) for y in f["runs"]) or "none"
         note = f"no rate chosen: the rates run are {got}, the sweep asks {want}"
-    else:
-        note = f"chosen: {f['chosen']}, of {want}"
     return "\n".join([*out, "", note, ""])
 
 

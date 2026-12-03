@@ -52,14 +52,16 @@ def prompt(b: int, t: int) -> torch.Tensor:
     return torch.randint(1, len(VOCAB), (b, t))
 
 
-def ref(m: GPT, x: torch.Tensor, n: int, stop: int, g: torch.Generator) -> torch.Tensor:
+def ref(
+    m: GPT, x: torch.Tensor, n: int, stop: int, g: torch.Generator, temp: float = 1.0
+) -> torch.Tensor:
     # the whole batch every step, live rows sampled in row order
     out = torch.cat((x, torch.full((x.size(0), n), IDS[PAD])), 1)
     live = torch.ones(x.size(0), dtype=torch.bool)
     for j in range(x.size(1), x.size(1) + n):
         with torch.no_grad():
             logits = m(out[:, :j])[0][live, -1]
-        t = torch.multinomial(functional.softmax(logits, -1), 1, generator=g)[:, 0]
+        t = torch.multinomial(functional.softmax(logits / temp, -1), 1, generator=g)[:, 0]
         out[live.nonzero()[:, 0], j] = t
         live[live.clone()] = t != stop
         if not live.any():
@@ -184,6 +186,34 @@ def test_stop():
     n = max(ends) if len(ends) == 4 else free.size(1)
     assert torch.equal(out, want[:, :n])
     assert IDS[PAD] == 0
+
+
+def test_temperature():
+    torch.manual_seed(0)
+    m = tiny()
+    # logits spread wide enough for the temperature to matter
+    with torch.no_grad():
+        m.ln_f.weight.fill_(30.0)
+    x = prompt(3, 4)
+
+    def run(t: float) -> torch.Tensor:
+        return m.generate(x, 20, temperature=t, generator=torch.Generator().manual_seed(0))
+
+    # no stop token
+    want = ref(m, x, 20, -1, torch.Generator().manual_seed(0), 2.0)
+    assert torch.equal(run(2.0), want)
+    assert not torch.equal(run(1.0), want)
+
+
+def test_all_stopped():
+    torch.manual_seed(0)
+    m = tiny()
+    # one prompt in every row, so every row emits the same first token
+    x = prompt(1, 3).repeat(4, 1)
+    stop = int(m.generate(x, 30, top_k=1)[0, 3])
+    for cache in (True, False):
+        out = m.generate(x, 30, top_k=1, stop=stop, cache=cache)
+        assert torch.equal(out, torch.cat((x, torch.full((4, 1), stop)), 1))
 
 
 def test_finished_rows_leave(monkeypatch: pytest.MonkeyPatch):

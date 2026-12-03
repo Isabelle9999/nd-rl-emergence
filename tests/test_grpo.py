@@ -2,6 +2,7 @@
 normalizer, the reference penalty, reward from check alone, the halt on an unsound acceptance,
 one update against the advantages"""
 
+import ast
 import hashlib
 import json
 import math
@@ -862,6 +863,26 @@ def test_float32_rollouts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
     assert run["dtype"] == "float32"
     with pytest.raises(ValueError, match="unknown config key: dtype"):
         config(data, ck, tmp_path / "b", "--dtype=bfloat16")
+
+    # no autocast in the source, the cuda path included
+    def casts(src: str) -> list[ast.AST]:
+        return [
+            n
+            for n in ast.walk(ast.parse(src))
+            if (isinstance(n, ast.Attribute) and n.attr == "autocast")
+            or (isinstance(n, ast.Name) and n.id == "autocast")
+            or (isinstance(n, ast.alias) and n.name == "autocast")
+        ]
+
+    for f in (grpo.__file__, rl.__file__):
+        assert not casts(Path(f).read_text(encoding="utf-8")), f
+    for src in (
+        "c = torch.autocast(d, dtype=torch.bfloat16) if d == 'cuda' else nullcontext()",
+        "with torch.amp.autocast('cuda'):\n    pass",
+        "from torch import autocast\nwith autocast('cuda'):\n    pass",
+        "from torch import autocast as a",
+    ):
+        assert casts(src), src
 
 
 def test_kept_policies(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

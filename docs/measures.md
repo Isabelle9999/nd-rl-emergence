@@ -327,52 +327,74 @@ and figures (`nd_sandbox/eval/h3.py`) from the round directories alone,
 each variant's rounds read from 1 in order, rounds 1 and 2 counted in
 both. Before any number it refuses a round directory whose earlier round
 is missing; a round file unfinished, from a dirty tree, of another round
-or variant than its directory, or with a change since the previous round
-to any file but `docs/data.md`; a run of the round refused as the H1
-table refuses one, at another commit than the round file, or other runs
-than the RL, baseline and probe runs it names; an RL run or its baseline
-not started from the round's start checkpoint, a baseline on another
-bucket than the RL runs', or either with another config than the
-variant's other rounds but for its seed, output and start, so B is one; a
-round file with another config than the variant's other rounds but for
-its round and variant; an RL or baseline run with other data digests than
-the variant's other runs; a list of runs read other than the RL runs of
-the rounds the variant reads, in order, or a run or proof file changed
-since; at round 1, a fine-tune or a start other than the init; from round
-2, a supervised run refused as H2 refuses one, fine-tuned from another
-checkpoint than round 1's init, off the contract's share and passes, on
-another file, rows or SHA-256 than the round's discoveries, or on
+or variant than its directory, of a round past the ladder's last rung,
+with a change since the previous round to any file but `docs/data.md`,
+or with chains whose seeds are not their places 0, 1, …; a chain without
+its RL run or baseline; a run of the round refused as the H1 table
+refuses one, at another commit than the round file, or other runs than
+the RL, baseline and probe runs its chains name; an RL run of another
+seed than its chain's, on another bucket than the round's rung, or not
+started from its chain's start checkpoint; a baseline on another bucket
+than the rung or not of its chain's start; a chain probing other buckets
+than the next rung, or a probe whose start is not the last policy of its
+chain's RL run; an RL, baseline or probe run with another config than the
+variant's other runs of its kind but for its seed, output, start, bucket
+and `eval_take`, so B is one, another `eval_take` than the variant's other
+runs on its bucket, so a probe samples the theorems the next round trains
+on, or other data digests than the variant's other runs; a probe sampled
+other than the round's `p_next` times; a round file with another config
+than the variant's other rounds but for its round and variant; a list of
+runs a chain read other than its own RL runs of the rounds the variant
+reads, in order, or a run or proof file changed since; at round 1, a
+fine-tune or a start other than the init; from round 2, a chain without a
+supervised run, or one refused as H2 refuses one, at another commit than
+the round, fine-tuned from another checkpoint than round 1's init, at
+another seed than its chain's, off the contract's share and passes, on
+another file, rows or SHA-256 than its chain's discoveries, or on
 discoveries the current card does not list, with other iterations than
 the steps its discoveries set, or with another config, training or
-validation file than the variant's other rounds but for its output,
-discoveries and those steps; and a probe whose start is the last policy
-of no RL run of its round, or of more than one. Per round it reports
-solved, accepted any (c > 0 at the last eval) and start over the RL-test
-theorems, as the H2 table does, with their mean and 95% interval, not
-measured unless the seeds are exactly 0 to `SEEDS` − 1. Reach per round is
-the H1 table's against the round's own baseline: per seed, the RL-test
-theorems its baseline bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none
-accepted, and those both bounded and solved, refused when N is below; the
-seeds with one both bounded and solved, as a fraction of seeds, not
-measured unless the seeds are exactly 0 to `SEEDS` − 1. From round 2 a
-plateau is a round whose solved interval's low is at or below the previous
-round's mean, not measured when either is. Per next rung, rule-like or
-length-like (its bucket ends in `long`), each seed's probe pools its
-RL-test theorems: n samples, c accepted, p = c / n and the exact one-sided
-upper bound on p at `CONFIDENCE`, which holds for the pooled count though
-the theorems differ in P; both the bound and p are compared with
-`SATURATION` / B, neither measured when n × `SATURATION` is below
-`RULE_OF_THREE` × B, too few samples to bound p there. A rung is bounded
-when every seed's bound is below, and saturated when the round is a
-plateau and every seed's p is below, neither measured unless the seeds are
-exactly 0 to `SEEDS` − 1 and each seed's comparison is measured. The
-compute per round is the RL checker calls (B per seed), the eval, baseline
-and probe samples, each one checker call, and the fine-tune rows (steps
-times rows a step), each per round and cumulative over the variant's
-rounds. `h3-reach.svg` plots solved per round, the mean and each seed,
-each seed's fraction of RL-test theorems both bounded and solved, and the
-fraction of seeds reaching; `h3-next.svg` plots log10 of each seed's bound
-on each next rung, with log10(`SATURATION` / B).
+validation file than the variant's other fine-tunes but for its seed,
+output, discoveries and those steps.
+
+Per round it reports the rung and its kind, nesting for n2 and n3 and
+length for a bucket ending in `long`, and solved, accepted any (c > 0 at
+the last eval) and start over the rung's RL-test theorems, as the H2 table
+does, with their mean and 95% interval, not measured unless the seeds are
+exactly 0 to `SEEDS` − 1. A chain reaches the round's rung as the H1 table
+has reach, against its own start's baseline: of the RL-test theorems that
+baseline bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none accepted,
+refused when N is below, at least one solved. A chain plateaus at round t
+when it does not reach rung t. Per round the table gives the chains that
+reached and those that plateaued, as fractions of chains, not measured
+unless the seeds are exactly 0 to `SEEDS` − 1. A chain compounds when it
+reaches its rung at every round from 1 to `ROUNDS`; per variant the table
+gives the fraction of chains that compounded and each chain's rungs per
+round, the least over those rounds of the rungs it reached in a round,
+one or none since a round climbs one rung, so a chain compounds when it
+has at least `RUNGS_PER_ROUND`; neither measured unless the variant ran
+`ROUNDS` rounds and each round's reach is measured.
+
+Each chain's probe of rung t + 1 pools its RL-test theorems: n samples, c
+accepted, p = c / n and the exact one-sided upper bound on p at
+`CONFIDENCE`, which holds for the pooled count though the theorems differ
+in P; both p and the bound are compared with `SATURATION` / B, B the
+budget of the RL run whose policy it samples, neither measured when n ×
+`SATURATION` is below `RULE_OF_THREE` × B, too few samples to bound p
+there. A chain's plateau at round t + 1 coincides with saturation when p
+on rung t + 1 from its round t policy is below `SATURATION` / B: the
+contract defines saturation on P, and p is its estimate. Per round from 2
+the table gives, of the chains that plateaued, those saturated and, beside
+them, those whose bound is below, not measured unless the round's reach is
+measured and the round before probed exactly the seeds 0 to `SEEDS` − 1,
+each comparison measured. The compute per round is the RL checker calls
+(B per chain), the eval, baseline and probe samples, each one checker
+call, and the fine-tune rows (steps times rows a step), each per round and
+cumulative over the variant's rounds. `h3-reach.svg` plots solved per
+round, the mean and each chain, each chain's fraction of RL-test theorems
+both bounded and solved, and the fraction of chains reaching;
+`h3-next.svg` plots log10 of each chain's bound on rung t + 1 at round
+t + 1, with log10(`SATURATION` / B); both mark each round with its rung
+and kind.
 
 ## Leakage rules
 

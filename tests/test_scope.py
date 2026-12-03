@@ -16,11 +16,13 @@ import torch
 from torch import nn
 from torch.nn import functional
 
+from nd_sandbox.data.splits import LADDER
 from nd_sandbox.data.tokenizer import IDS, encode
-from nd_sandbox.eval import scope
+from nd_sandbox.eval import likelihood, scope
 from nd_sandbox.eval.scope import fit, labels, main, probe, score, shuffled, side, states
 from nd_sandbox.logic.formulas import key, show
-from nd_sandbox.logic.verifier import header
+from nd_sandbox.logic.generator import generate
+from nd_sandbox.logic.verifier import check, header
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 
@@ -218,9 +220,19 @@ def test_split():
 
 def test_trained_beats_control():
     texts = [x for t in corpus() for x in (t, renamed(t, SWAP), renamed(t, CYCLE))]
+    rs = [row(t) for t in texts]
+    ks = {r["key"] for r in rs}
+    # generated nested proofs of training theorems only, none of the corpus's
+    gen = [
+        x
+        for x in generate(LADDER, 2000, 0)
+        if x.nesting >= 2 and side(x.key, 5) == "train" and x.key not in ks
+    ]
+    assert len(gen) > 200
+    assert all(check(x.text).ok for x in gen)
     m = tiny()
     data: list[tuple[list[int], list[int], torch.Tensor]] = []
-    for t in texts:
+    for t in (x.text for x in gen):
         ls = labels(t)
         ds = torch.tensor([d for _, d in ls])
         data.append((encode(t)[: ls[-1][0] + 1], [p for p, _ in ls], ds))
@@ -229,7 +241,7 @@ def test_trained_beats_control():
     # the forward with gradients
     fwd = inspect.unwrap(states)
     g = torch.Generator().manual_seed(0)
-    for _ in range(200):
+    for _ in range(300):
         loss = torch.zeros(())
         for i in torch.randint(len(data), (8,), generator=g).tolist():
             ids, pos, ds = data[i]
@@ -238,16 +250,33 @@ def test_trained_beats_control():
         loss.backward()
         opt.step()
     a = Namespace(seed=0, controls=19, held=5, steps=500, lr=0.01)
-    res = probe(m, [row(t) for t in texts], a)
+    res = probe(m, rs, a)
     last = res["layer"][-1]
-    assert last["depth"]["held"] >= last["depth"]["control"] + 0.2
-    assert last["open"]["held"] > last["open"]["control"]
+    dp, op = last["depth"], last["open"]
+    assert dp["held"] >= max(dp["control"], dp["majority"]) + 0.2
+    assert op["held"] > max(op["control"], op["majority"])
     # depth 2 above every control, where the untrained model is not
-    d2 = last["depth"]["class"]["2"]
+    d2 = dp["class"]["2"]
+    assert d2["n"] > 0
     assert d2["held"] > max(d2["control"], d2["untrained"])
-    d2 = probe(tiny(), [row(t) for t in texts], a)["layer"][-1]["depth"]["class"]["2"]
+    d2 = probe(tiny(), rs, a)["layer"][-1]["depth"]["class"]["2"]
     assert d2["held"] <= d2["control"]
     assert d2["held"] <= d2["untrained"]
+
+
+def test_accepted(monkeypatch: pytest.MonkeyPatch):
+    texts = corpus()
+    rs = [row(t) for t in texts] + [{**row(texts[0]), "proof": ""}]
+    assert scope.accepted(rs) == rs[:-1]
+    # a goal or premises other than its proof's header
+    r = row(proof("pos/impi.txt"))
+    for bad in ({**r, "goal": "p"}, {**r, "prems": [*r["prems"], "p"]}):
+        with pytest.raises(ValueError, match="states another sequent"):
+            scope.accepted([*rs, bad])
+    # an accepted invalid proof halts
+    monkeypatch.setattr(likelihood, "valid", lambda *_: False)
+    with pytest.raises(RuntimeError, match="accepted and invalid"):
+        scope.accepted(rs)
 
 
 def test_untrained():

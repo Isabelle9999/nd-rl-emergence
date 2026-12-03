@@ -158,9 +158,14 @@ def track(name: str, r: Run, at: dict[str, dict[tuple[str, int], tuple[str, Run]
     # above every shuffled and untrained control, at that eval and every later one
     up = [p["depth2"] is not None and p["depth2"] > max(p["control"], p["untrained"]) for p in pts]
     onset = next((pts[i]["step"] for i in range(len(pts)) if all(up[i:])), None)
-    # none unless every eval has a scope run
-    probed = all((name, e["step"]) in at["scope"] for e in r["evals"])
-    lead = None if onset is None or nested is None or not probed else onset <= nested["step"]
+    # none unless every eval has a scope run with depth 2 held out and in training
+    ss = [at["scope"].get((name, e["step"])) for e in r["evals"]]
+    probed = all(
+        s is not None and "2" in s[1]["result"]["probe"]["depths"]["train"] for s in ss
+    ) and all(p["depth2"] is not None for p in pts)
+    lead = None
+    if nested is not None and probed:
+        lead = onset is not None and onset <= nested["step"]
     return {
         "run": name,
         "seed": r["seed"],
@@ -221,7 +226,8 @@ def detection(root: Path) -> Run:
 
 
 def draw(x: Run) -> tuple[str, str]:
-    # a color slot per seed of the rung; the first nested proof across each figure's range
+    # a color slot per seed of the rung; the controls the onset must pass; each class's first
+    # proof a dot on the lowest tick, the nested one across each figure's range
     ts = x["runs"]
     if len(ts) > len(COLORS):
         raise ValueError(f"{len(ts)} seeds, {len(COLORS)} colors")
@@ -230,15 +236,22 @@ def draw(x: Run) -> tuple[str, str]:
     llc: list[Series] = []
     for c, t in enumerate(ts):
         k, ps = t["seed"], t["points"]
-        d2 = [(p["step"], p["depth2"]) for p in ps if p["depth2"] is not None]
-        ctl = [(p["step"], p["control"]) for p in ps if p["control"] is not None]
-        probe += [(f"seed {k} depth 2", c, d2, "line"), (f"seed {k} control", c, ctl, "ring")]
+        up = [p for p in ps if p["depth2"] is not None]
+        d2 = [(p["step"], p["depth2"]) for p in up]
+        ctl = [(p["step"], max(p["control"], p["untrained"])) for p in up]
+        probe += [(f"seed {k} depth 2", c, d2, "line"), (f"seed {k} controls", c, ctl, "ring")]
         lc = [(p["step"], p["llc"]) for p in ps if p["llc"] is not None]
         llc.append((f"seed {k} llc", c, lc, "line"))
-        if t["nested"] is not None:
-            n, mark = t["nested"]["step"], f"seed {k} first nested proof"
-            probe.append((mark, c, [(n, 0.0), (n, 1.0)], "line"))
-            llc.append((mark, c, [(n, yt[0][0]), (n, yt[-1][0])], "line"))
+        for i, e in enumerate(t["first"]):
+            if e is None:
+                continue
+            n, mark = e["step"], f"seed {k} first {' '.join(ORDER[i])}"
+            if i == NESTED:
+                probe.append((mark, c, [(n, 0.0), (n, 1.0)], "line"))
+                llc.append((mark, c, [(n, yt[0][0]), (n, yt[-1][0])], "line"))
+            else:
+                probe.append((mark, c, [(n, 0.0)], "dot"))
+                llc.append((mark, c, [(n, yt[0][0])], "dot"))
     return (
         figures.svg(
             [s for s in probe if s[2]], "rl step", "held-out accuracy at depth 2, last layer"

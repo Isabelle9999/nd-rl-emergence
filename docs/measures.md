@@ -422,7 +422,7 @@ and kind.
 ## Detection
 
 `python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
-[--take= --split= --seed= --held= --steps= --lr=]` asks whether a model's
+[--take= --split= --seed= --controls= --held= --steps= --lr=]` asks whether a model's
 states hold the scope of a proof (`nd_sandbox/eval/scope.py`). The
 checkpoint is a supervised one or a policy an RL run keeps at an eval
 (`ckpt-<step>.pt`); the rows file must be in `data.md`, and `--take` and
@@ -514,16 +514,22 @@ two streams, seeded by the SHA-256 of `--seed` and its index, and the
 weights return to w\* after it; a loss that is not finite stops the run
 with the chain, the step and ε. The loss is the supervised one: the mean
 cross-entropy of the tokens after `START` in the rows' `text`, the format
-of the training streams, so n counts those tokens, and one rows file gives
-every checkpoint the same loss. A row without `text` is refused before the
+of the training streams, so n counts those target tokens, not rows, and
+λ̂ scales with it: estimates compare across checkpoints only on one rows
+file, which gives every checkpoint the same loss and the same n. A row
+without `text` is refused before the
 run file is written. ε, γ, the steps, the burn-in, the chains and the
 minibatch have no default, since no value fits every model: ε times the
 curvature of nβ L_n must stay well below 1, γ well below that curvature,
 and the minibatch adds noise of about nβ times the loss's standard
 deviation over √batch at every step. The stated error: within 10% of the
-known value on the models of the tests, half the parameter count for a
-regular linear model and 1/2 for a product of two parameters, with the
-standard error over chains reported. At an RL checkpoint w\* is not a
+known value on the models of the tests with every row in the minibatch,
+half the parameter count for a regular linear model and 1/2 for a product
+of two parameters, with the standard error over chains reported. With a
+minibatch of 500 drawn from the 10,000 rows of the regular models, of 4
+and 16 parameters, the drawn losses add noise of about nβ times their
+standard deviation over √(batch · chains · steps after burn-in), near 0.4
+there, and the stated error is within 1.5 of the known value. At an RL checkpoint w\* is not a
 minimum of the supervised loss, so the chains can drift below L_n(w\*) and
 λ̂ is read as a comparison across checkpoints on one loss, not as the
 coefficient of a minimum. The run file holds the arguments, the commit,
@@ -545,22 +551,29 @@ kind on one checkpoint or placed at one RL run and step, and runs of one
 kind whose arguments differ beyond the checkpoint and output directory or
 whose rows differ by SHA-256. Per rung and seed the marked events are each
 discovery class's first accepted proof, the smallest step among the run's
-first successes of that class, the class as the order figure assigns it,
-and the first nested one, at two open subproofs, is drawn across both
-figures. The probe figure plots the last layer's held-out accuracy on
-depth-2 lines and the largest shuffled-label control's, both balanced
+first successes of that class, the class as the order figure assigns it
+and named as the table names it; each is marked in both figures, the
+first nested one, at two open subproofs, by a line across the figure, the
+others by a dot on the lowest tick. The probe figure plots the last
+layer's held-out accuracy on depth-2 lines and the controls, at each eval
+the larger of the largest shuffled-label control's and the largest
+untrained control's, the level the onset compares against, all balanced
 accuracies, against RL step; the last
 layer is the state the next token is read from, while every layer stays in
 each scope run file and the head table searches them all. The coefficient
-figure plots λ̂; the table beside them lists the largest untrained control
-too. The onset is the first eval from which the depth-2 accuracy is above
+figure plots λ̂; the table beside them lists the two controls apart. The
+onset is the first eval from which the depth-2 accuracy is above
 every shuffled and every untrained control at each eval to the last, so any
 onset needs the last eval to pass and the evals do not add chances to pass.
 A scope run with too few controls for a level of one minus `CONFIDENCE`,
 fewer than 19 or none recorded, is refused, and so is one without the
 untrained controls. The lead holds when the onset is at or before the first
-nested proof, and is measured only when every eval of the RL run has a
-scope run placed; the last eval at or before the first nested proof and the
+nested proof. It is measured only when there is a first nested proof and
+every eval of the RL run has a scope run placed whose training lines
+include depth 2 and whose held-out lines do too, so that the depth-2 probe
+was measured at each; then a run with no onset counts as not leading. Else
+it is not measured, since a depth training lacks is never predicted and
+scores a half, as its controls do; the last eval at or before the first nested proof and the
 first after it are listed. The seeds that lead are a count and a fraction
 only at the contract's seeds with every lead measured, else not measured. Per placed scope run and depth
 the head table gives the layer and head with the largest mass over uniform.

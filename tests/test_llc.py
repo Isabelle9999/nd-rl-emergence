@@ -33,8 +33,8 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""
 N = 10_000
 NB = N / math.log(N)
 # calibrated here: eps times the curvature of n beta L at w* is 0.1, so the euler step raises the
-# estimate by about 2.5%; gamma well below that curvature; the minibatch is every row, since a
-# drawn one adds n beta sd(loss) / sqrt(batch) a step, about 24 at 1000 rows
+# estimate by about 2.5%; gamma well below that curvature; the minibatch is every row for 10%,
+# since a drawn one adds n beta sd(loss) / sqrt(batch) a step, about 24 at 1000 rows
 REGULAR = {"gamma": 1.0, "steps": 2500, "burn": 200, "chains": 4, "seed": 0}
 SINGULAR = {"eps": 0.05 / NB, "gamma": 10.0, "steps": 6000, "burn": 200, "chains": 4, "seed": 0}
 
@@ -90,6 +90,17 @@ def test_regular():
         assert (r["n"], r["beta"], len(r["chains"])) == (N, 1 / math.log(N), 4)
         assert r["init_loss"] == mse(m, (x, y)).item()
 
+        # a drawn minibatch of 500 rows: its losses add n beta sd / sqrt(batch) a step, about 34,
+        # near 0.4 over the chains' steps after burn-in, so within 1.5, not 10%
+        def draw(g: torch.Generator, x: Tensor = x, y: Tensor = y) -> tuple[Tensor, Tensor]:
+            ix = torch.randint(N, (500,), generator=g)
+            return x[ix], y[ix]
+
+        f = r["init_loss"]
+        mb = estimate(m, mse, draw, f, N, {**REGULAR, "eps": d / (10 * NB)})
+        assert abs(mb["llc"] - d / 2) <= 1.5
+        assert mb["se"] > 0
+
 
 def test_singular():
     m, x, y = singular()
@@ -131,6 +142,10 @@ def test_chain():
     assert chain(m, mse, draw, N, h, 0) != got
     r = estimate(m, mse, draw, 0.5, N, {**h, "steps": 50})
     assert torch.equal(m.weight, w)
+    # each chain by hand: n beta times its mean loss after the burn-in, above the loss at w*
+    cs = [chain(m, mse, draw, N, {**h, "steps": 50}, k) for k in range(2)]
+    want = [N / math.log(N) * (statistics.fmean(c[1:]) - 0.5) for c in cs]
+    assert r["chains"] == pytest.approx(want, rel=1e-12)
     assert estimate(m, mse, draw, 0.5, N, {**h, "steps": 50}) == r
     assert estimate(m, mse, draw, 0.5, N, {**h, "steps": 50, "chains": 1})["se"] == 0.0
     with pytest.raises(ValueError, match="burn 3 leaves no step of 3"):

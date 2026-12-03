@@ -103,13 +103,14 @@ def task(held: float, control: float, per: dict[str, tuple[float, float]]) -> Ru
 def scope(
     h: str, d2: tuple[float, float] | None = (0.6, 0.3), op: tuple[float, float] = (0.9, 0.5)
 ) -> Run:
-    # two layers, the first all zero; depth 2 held out unless d2 is none
+    # two layers, the first all zero; depth 2 held out unless d2 is none, always in training
     per = {"0": (1.0, 0.5), "1": (0.8, 0.4)} | ({} if d2 is None else {"2": d2})
     top = {"depth": task(0.8, 0.4, per), "open": task(*op, {"False": (1.0, 0.6)})}
     low = {"depth": task(0.0, 0.0, dict.fromkeys(per, (0.0, 0.0))), "open": task(0.0, 0.0, {})}
     args = {"take": 0, "split": "", "device": "cpu", "seed": 0, "controls": 19, "held": 5}
     args |= {"steps": 500, "lr": 0.01}
-    probe = {"layer": [low, top], "lines": {}, "theorems": {}, "depths": {}, "skipped": 0}
+    depths = {"train": dict.fromkeys(("0", "1", "2"), 4), "held": dict.fromkeys(per, 4)}
+    probe = {"layer": [low, top], "lines": {}, "theorems": {}, "depths": depths, "skipped": 0}
     return {
         "args": {"ckpt": f"runs/{h[:8]}.pt", "rows": "data/rows.jsonl", "out_dir": h[:8], **args},
         "commit": "1" * 40,
@@ -267,13 +268,13 @@ def test_first(tmp_path: Path):
     )
     (t,) = detection.detection(tmp_path / "h")["rungs"][0]["runs"]
     assert (t["onset"], t["lead"]) == (8, False)
-    # above at 0 and 4, not at 8, the last: no onset
+    # above at 0 and 4, not at 8, the last: no onset, so measured and no lead
     full(tmp_path / "i", {0: 0})
     (tmp_path / "i" / "scope-0-8" / "run.json").write_text(
         json.dumps(scope(pol(0, 8), (0.2, 0.3))), "utf-8"
     )
     (t,) = detection.detection(tmp_path / "i")["rungs"][0]["runs"]
-    assert (t["onset"], t["lead"]) == (None, None)
+    assert (t["onset"], t["lead"]) == (None, False)
     # no scope run at step 0: the onset measured, the lead not
     full(tmp_path / "j", {0: 4})
     (tmp_path / "j" / "scope-0-0" / "run.json").unlink()
@@ -289,23 +290,19 @@ def test_leading(tmp_path: Path):
     assert (x["seeds"], x["required"], x["leading"], x["fraction"]) == (3, 3, 2, 2 / 3)
     text = detection.md(detection.detection(tmp_path / "three"))
     assert "nested proof: 2 of 3 (0.67); seeds run 3, the contract asks 3\n" in text
-    # other seeds, or one lead unmeasured: not measured, not a count
+    # other seeds: not measured, not a count
     full(tmp_path / "others", {0: 4, 1: 4, 5: 4})
-    full(tmp_path / "unmeasured", {0: 4, 1: 4, 2: 99})
-    for d in ("others", "unmeasured"):
-        f = detection.detection(tmp_path / d)
-        (x,) = f["rungs"]
-        assert (x["seeds"], x["leading"], x["fraction"]) == (3, None, None)
-        text = detection.md(f)
-        assert "nested proof: not measured; seeds run 3, the contract asks 3\n" in text
-        assert "of 3 (" not in text
-    assert [
-        t["lead"] for t in detection.detection(tmp_path / "unmeasured")["rungs"][0]["runs"]
-    ] == [
-        True,
-        True,
-        None,
-    ]
+    f = detection.detection(tmp_path / "others")
+    (x,) = f["rungs"]
+    assert (x["seeds"], x["leading"], x["fraction"]) == (3, None, None)
+    text = detection.md(f)
+    assert "nested proof: not measured; seeds run 3, the contract asks 3\n" in text
+    assert "of 3 (" not in text
+    # depth 2 probed and never above its controls: no onset, a lead of no, counted
+    full(tmp_path / "never", {0: 4, 1: 4, 2: 99})
+    (x,) = detection.detection(tmp_path / "never")["rungs"]
+    assert [(t["onset"], t["lead"]) for t in x["runs"]] == [(4, True), (4, True), (None, False)]
+    assert (x["seeds"], x["leading"], x["fraction"]) == (3, 2, 2 / 3)
     # the contract's seeds, nested at 5, one scope and one llc run of the shared init: no rl
     # policy probed, so no lead, count or fraction
     d = tmp_path / "init"
@@ -316,6 +313,23 @@ def test_leading(tmp_path: Path):
     (x,) = detection.detection(d)["rungs"]
     assert [(t["missing"], t["lead"]) for t in x["runs"]] == [([4, 8], None)] * 3
     assert (x["leading"], x["fraction"]) == (None, None)
+
+
+def test_lead_none_without_depth2(tmp_path: Path):
+    # no training line at depth 2: never predicted, a half beside controls of a half
+    full(tmp_path, {0: 4, 1: 4, 2: 4})
+    for t in STEPS:
+        s = scope(pol(0, t), (0.5, 0.5))
+        del s["result"]["probe"]["depths"]["train"]["2"]
+        (tmp_path / f"scope-0-{t}" / "run.json").write_text(json.dumps(s), "utf-8")
+    (x,) = detection.detection(tmp_path)["rungs"]
+    assert [(t["onset"], t["lead"]) for t in x["runs"]] == [(None, None), (4, True), (4, True)]
+    assert (x["leading"], x["fraction"]) == (None, None)
+    # depth 2 in training, no held line at depth 2 at one eval: not measured either
+    s = scope(pol(1, 8), None)
+    (tmp_path / "scope-1-8" / "run.json").write_text(json.dumps(s), "utf-8")
+    (x,) = detection.detection(tmp_path)["rungs"]
+    assert [t["lead"] for t in x["runs"]] == [None, None, True]
 
 
 def test_refuses(tmp_path: Path):
@@ -444,14 +458,11 @@ def test_main(tmp_path: Path):
     assert "| 2 | 8 | 5 | no |" in text
     assert "| 0 | 0 | scope-0-0 | 1 | 1 | 0 | 0.200 | 0.050 |" in text
     assert text.endswith("skipped: passk, sft\n")
-    for kind, n in (("probe", 3), ("llc", 2)):
+    for kind, n in (("probe", 4), ("llc", 3)):
         doc = ET.fromstring((tmp_path / "a" / f"detection-{kind}-1.svg").read_bytes())
         texts = [x.text for x in doc.iter(f"{SVG}text")]
-        ends = (
-            ("depth 2", "control", "first nested proof")
-            if kind == "probe"
-            else ("llc", "first nested proof")
-        )
+        marks = ("first local", "first nested")
+        ends = ("depth 2", "controls", *marks) if kind == "probe" else ("llc", *marks)
         assert len(ends) == n
         labels = [f"seed {s} {e}" for s in range(3) for e in ends]
         assert all(texts.count(x) == 1 for x in labels)
@@ -461,6 +472,15 @@ def test_main(tmp_path: Path):
     lines = doc.findall(f"{SVG}polyline")
     assert len(lines) == 6
     assert len({x.attrib["stroke"] for x in lines}) == 3
+    # the controls the larger of the shuffled and untrained at each eval; the local class a dot
+    y = copy.deepcopy(ret["rungs"][0])
+    y["runs"][0]["points"][1]["untrained"] = 0.9
+    doc = ET.fromstring(detection.draw(y)[0])
+    titles = [x.text for x in doc.iter(f"{SVG}title")]
+    for s in ("controls: 0.00, 0.30", "controls: 4.00, 0.90", "controls: 8.00, 0.30"):
+        assert f"seed 0 {s}" in titles
+    assert "seed 0 first local: 1.00, 0.00" in titles
+    assert "seed 0 first nested: 5.00, 1.00" in titles
     # more seeds than colors
     many = {**ret["rungs"][0], "runs": ret["rungs"][0]["runs"] * 3}
     with pytest.raises(ValueError, match="9 seeds, 8 colors"):

@@ -437,13 +437,12 @@ def test_discoveries_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             lambda d: add(d / "rl-0", k("reit-nested"), REIT, 1),
         ),
         (RuntimeError, "accepted and invalid: " + UNSOUND, None),
-        (ValueError, "round 2, seed 0: no discoveries", None),
     ]
     for i, (err, msg, f) in enumerate(cases):
         data = home(tmp_path / str(i))
         root = tmp_path / str(i) / "h3"
         d = root / "round-1"
-        write(d, data, {} if "no discoveries" in msg else plan)
+        write(d, data, plan)
         if f is not None:
             f(d)
         if "started from" in msg:
@@ -653,6 +652,68 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert {(r["round"], r["seed"]) for r in rows} == {(2, s)}
     assert (root / "replace-3" / "round.json").exists()
     assert x.rl[0]["init"] == str(root / "replace-3" / "sft-0" / "ckpt.pt")
+
+
+def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em, ore = proof("contraposition"), proof("excluded-middle-deep"), proof("ore-in-impi")
+    # seed 1 discovers nothing in round 1, nor in round 2
+    write(root / "round-1", data, {0: [(ct, 1)], 2: [(em, 1)]}, start=sha(init))
+    x = stood(monkeypatch, data)
+    x.plan = {0: [(ore, 2)], 2: [(ore, 2)]}
+    base = (f"--init={init}", "--device=cpu")
+    a = argv(root, data, "replace", 2, *base)
+    card = rounds.main([*a, "--collect=True"])
+    assert isinstance(card, str)
+    # its card, no file
+    assert "### h3 h3-2-1\n" in card
+    assert "| h3-2-1.jsonl | 0 | not written |\n" in card
+    assert sorted(p.name for p in data.glob("h3-*")) == ["h3-2-0.jsonl", "h3-2-2.jsonl"]
+    md.write_text(card, encoding="utf-8")
+    # a file for it refused, by the collect step and by the round
+    f = data / "h3-2-1.jsonl"
+    f.write_bytes(b"")
+    for over in (["--collect=True"], []):
+        with pytest.raises(ValueError, match=re.escape(f"{f}: exists, the collection has no rows")):
+            rounds.main([*a, *over])
+    assert not (root / "round-2").exists()
+    assert (x.sft, x.rl) == ([], [])
+    f.unlink()
+    for t in (2, 3):
+        if t == 3:
+            card = rounds.main(argv(root, data, "replace", 3, *base, "--collect=True"))
+            assert isinstance(card, str)
+            assert "| h3-replace-3-1.jsonl | 0 | not written |\n" in card
+            assert not (data / "h3-replace-3-1.jsonl").exists()
+            md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+        x.sft.clear()
+        x.rl.clear()
+        run = rounds.main(argv(root, data, "replace", t, *base))
+        assert isinstance(run, dict)
+        assert run["finished"] is True
+        d = rounds.where(root, "replace", t)
+        # the other chains fine-tuned, this one not
+        assert [c["seed"] for c in x.sft] == [0, 2]
+        ch = run["chains"][1]
+        assert (ch["data"], ch["sft"]) == (rounds.NONE, None)
+        assert [z["round"] for z in ch["read"]] == [t - 1]
+        assert ch["start"] == {"path": str(init), "sha256": sha(init)}
+        # its baseline and rl from the init on the rung, its probe of the next, as in round 1
+        b = rounds.RUNGS[t - 1][0]
+        mine = [c for c in x.rl if c["seed"] == 1 and "next-" not in c["out_dir"]]
+        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [
+            (f"base-{b}-1", str(init)),
+            ("rl-1", str(init)),
+        ]
+        assert ch["next"] == ([str(d / "next-n3-1")] if t == 2 else [])
+        assert run["chains"][0]["start"]["path"] == str(d / "sft-0" / "ckpt.pt")
 
 
 def test_rung_per_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

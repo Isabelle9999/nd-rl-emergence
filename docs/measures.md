@@ -281,7 +281,11 @@ original supervised model, the `sft_m.py` checkpoint, never from an
 earlier round's. Round 1 runs RL from it directly at each seed; from round
 2, seed k fine-tunes it as the H2 arms are, at seed k, on its own
 discoveries of every earlier round (`accumulate`) or of round t − 1 alone
-(`replace`), then runs RL at seed k from its fine-tuned model. No chain
+(`replace`), then runs RL at seed k from its fine-tuned model. A seed with
+no discoveries in the rounds it reads, a chain saturated under `replace`
+for one, is not fine-tuned: its round file records no file and 0 rows, and
+its baseline, RL and probe start from the init as in round 1, so the round
+and every other chain go on and its reach stays measured. No chain
 reads another seed's runs, so the fraction of seeds measures independent
 chains, not seeds of one shared model. RL uses the rung's config changed
 only in its start, seed, output and data directory, so B is the same in
@@ -296,10 +300,11 @@ with the leak rule and deduplication of `data.md`'s round discoveries, a
 later round's new skeleton of an earlier round's theorem kept. The files,
 one per seed (`h3-<t>-<k>.jsonl`, `h3-<variant>-<t>-<k>.jsonl` from round
 3), are written and their cards printed by one collect step, none written
-on a refusal, and the cards must be in `data.md` and committed before the
-round trains: the round refuses an init other than round 1's, a file other
-than the collection or not in the card, and a commit that changes any file
-but `docs/data.md` since round t − 1's.
+on a refusal and none for a seed with no rows, and the cards must be in
+`data.md` and committed before the round trains: the round refuses an init
+other than round 1's, a file other than the collection or not in the card,
+a file for a seed whose collection has no rows, and a commit that changes
+any file but `docs/data.md` since round t − 1's.
 
 Before RL, each chain's start checkpoint is sampled on the rung's RL-test
 theorems with the rung's config and the baseline's settings
@@ -347,7 +352,8 @@ than the variant's other rounds but for its round and variant; a list of
 runs a chain read other than its own RL runs of the rounds the variant
 reads, in order, or a run or proof file changed since; at round 1, a
 fine-tune or a start other than the init; from round 2, a chain without a
-supervised run, or one refused as H2 refuses one, at another commit than
+supervised run unless it records no discoveries and its start is round 1's
+init, or one refused as H2 refuses one, at another commit than
 the round, fine-tuned from another checkpoint than round 1's init, at
 another seed than its chain's, off the contract's share and passes, on
 another file, rows or SHA-256 than its chain's discoveries, or on
@@ -373,6 +379,20 @@ round, the least over those rounds of the rungs it reached in a round,
 one or none since a round climbs one rung, so a chain compounds when it
 has at least `RUNGS_PER_ROUND`; neither measured unless the variant ran
 `ROUNDS` rounds and each round's reach is measured.
+
+Reach in a round is bounded against the chain's own start, not against RL
+without discoveries, so it does not by itself attribute reach to the
+discoveries. `--control <dir> ...` names directories of H1 rung runs,
+`rl_n2_long.py` and `rl_n3.py` from the `sft_m.py` checkpoint, each read
+as the H1 table reads one; per round the table gives, beside the chains
+that reached the rung, the fraction of the control's seeds that reached it
+against the control's baseline, not run without a control of the rung and
+not measured unless its seeds are exactly 0 to `SEEDS` − 1. It refuses a
+second control of one bucket, and a control RL run or baseline started
+from another checkpoint than round 1's init, or with another config than
+the round's runs of its kind but for seed, output and start, another
+`eval_take`, or other data digests, so the control and the chains differ
+only in the fine-tune on the discoveries.
 
 Each chain's probe of rung t + 1 pools its RL-test theorems: n samples, c
 accepted, p = c / n and the exact one-sided upper bound on p at

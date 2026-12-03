@@ -1,9 +1,9 @@
 """the h3 round driver: round t climbs rung t of the ladder, each seed k an independent chain: from
 round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
-(accumulate) or of the last one (replace), collected as s is; then samples its start as the rung's
-baseline, runs rl at seed k and samples the next rung from its final policy; the discoveries
-written and carded before the round trains, a round file per round naming each chain's runs and
-the runs it read; rounds 1 and 2 shared
+(accumulate) or of the last one (replace), collected as s is, or with none starts from the size m
+model as in round 1; then samples its start as the rung's baseline, runs rl at seed k and samples
+the next rung from its final policy; the discoveries written and carded before the round trains,
+a round file per round naming each chain's runs and the runs it read; rounds 1 and 2 shared
 
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
@@ -23,6 +23,8 @@ from nd_sandbox.model.sft import git, save
 from nd_sandbox.rl import grpo
 
 VARIANTS = ("accumulate", "replace")
+# a chain's discoveries when it has none
+NONE = {"path": None, "rows": 0, "sha256": None}
 # rounds that read round 1 alone, one run for both variants
 SHARED = 2
 # round t on rung t, nesting first, then length, over the buckets with at least rl_test_min rl-test
@@ -147,8 +149,6 @@ def discoveries(c: dict[str, Any], k: int) -> tuple[list[Row], str]:
         counts[s]["kept"] = n
     for x in rows:
         augment.sound(x["text"], seq(x))
-    if not rows:
-        raise ValueError(f"round {t}, seed {k}: no discoveries")
     f = seeded(v, t, k)
     card = [f"### h3 {Path(f).stem}", "", "| round | run | seed |", "|---|---|---|"]
     card += [f"| {s} | {p} | {k} |" for s, p in runs]
@@ -165,17 +165,15 @@ def discoveries(c: dict[str, Any], k: int) -> tuple[list[Row], str]:
     keys = ("s", "pooled", "leak", "clean", "dedupe", "zero", "kept")
     card += [f"| {s} | " + " | ".join(str(x[j]) for j in keys) + " |" for s, x in counts.items()]
     digest = hashlib.sha256(augment.lines(rows)).hexdigest()
-    card += [
-        "",
-        "| file | lines | SHA-256 |",
-        "|---|---|---|",
-        f"| {f} | {len(rows)} | `{digest}` |",
-    ]
+    card += ["", "| file | lines | SHA-256 |", "|---|---|---|"]
+    # no rows, no file
+    card.append(f"| {f} | {len(rows)} | `{digest}` |" if rows else f"| {f} | 0 | not written |")
     return rows, "\n".join(card) + "\n"
 
 
 def gather(c: dict[str, Any]) -> str:
-    # every seed's discoveries file and their cards, none written on a refusal; no round directory
+    # every seed's discoveries file and their cards, none written on a refusal, none for a seed
+    # with no rows; no round directory
     v, t = c["variant"], c["t"]
     known(v, t)
     if t == 1:
@@ -184,10 +182,13 @@ def gather(c: dict[str, Any]) -> str:
     fs = [Path(c["data_dir"]) / seeded(v, t, k) for k in range(augment.SEEDS)]
     raws = [augment.lines(rows) for rows, _ in got]
     for f, raw in zip(fs, raws, strict=True):
+        if f.exists() and not raw:
+            raise ValueError(f"{f}: exists, the collection has no rows")
         if f.exists() and f.read_bytes() != raw:
             raise ValueError(f"{f}: exists with other bytes")
     for f, raw in zip(fs, raws, strict=True):
-        f.write_bytes(raw)
+        if raw:
+            f.write_bytes(raw)
     card = "\n".join(x for _, x in got)
     print(card, end="")
     return card
@@ -229,11 +230,16 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             rows = discoveries(c, k)[0]
             f = Path(dd) / seeded(v, t, k)
             raw = augment.lines(rows)
-            if not f.exists() or f.read_bytes() != raw:
-                raise ValueError(f"{f}: not the collection, run with --collect=True")
-            digest = hashlib.sha256(raw).hexdigest()
-            sft.carded(f, len(rows), digest, sft.card(sft.CARD))
-            x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
+            if not rows:
+                if f.exists():
+                    raise ValueError(f"{f}: exists, the collection has no rows")
+                x["data"] = dict(NONE)
+            else:
+                if not f.exists() or f.read_bytes() != raw:
+                    raise ValueError(f"{f}: not the collection, run with --collect=True")
+                digest = hashlib.sha256(raw).hexdigest()
+                sft.carded(f, len(rows), digest, sft.card(sft.CARD))
+                x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
             for s in earlier(v, t):
                 p = Path(state(where(root, v, s))["chains"][k]["rl"])
                 h = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
@@ -259,7 +265,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     save(d / "round.json", run)
     for k, x in enumerate(chains):
         start = Path(c["init"])
-        if t >= 2:
+        # a seed with no discoveries runs from the init, as in round 1
+        if t >= 2 and x["data"]["rows"]:
             # h2's recipe at seed k: the init's optimizer, aug_share of every batch for aug_passes
             # passes, the learning rate decayed to 0
             o = d / f"sft-{k}"

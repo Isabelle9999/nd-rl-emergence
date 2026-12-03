@@ -6,7 +6,9 @@ round's rung and its probe from its rl run's last policy on the next, one config
 round but seed, output, init, bucket and take, one take per bucket, the probes at the round's
 p_next, one set of data digests, the runs each chain read unchanged, each chain's supervised run
 fine-tuned from round 1's init at its seed and the contract's share and passes on its carded
-discoveries, of one config and one training and validation file in every round; per round the
+discoveries, of one config and one training and validation file in every round, or with no
+discoveries none and its start round 1's init; the h1 rung runs of any control directory from
+round 1's init at the round's configs, take and data, their reach beside the round's; per round the
 rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% t interval over the
 contract's seeds, the chains that reached the round's rung as h1 has it against their own start's
 baseline and those that plateaued, each as a fraction of chains, and the plateaued chains whose
@@ -14,7 +16,7 @@ policy of the round before has p on the rung below SATURATION / B, with the exac
 beside it; per variant the chains that compounded, reaching their rung at every round to ROUNDS,
 and their rungs per round; the checker calls and fine-tune rows per round and cumulative
 
-python -m nd_sandbox.eval.h3 <runs dir> --out=<dir>"""
+python -m nd_sandbox.eval.h3 <runs dir> --out=<dir> [--control <h1 runs dir> ...]"""
 
 import argparse
 import json
@@ -68,6 +70,7 @@ COLUMNS = (
     "cumulative rows",
 )
 PER = ("round", "seed", "rows", "B", "solved", "accepted any", "start", "N", "bounded", "both")
+CONTROL = ("round", "rung", "reached", "reached from sft-m alone")
 NEXT = ("round", "rung", "kind", "seed", "n", "c", "p", "upper", "saturation / B", "below", "point")
 
 
@@ -204,7 +207,12 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                 raise ValueError(f"{d.name}: round 1 fine-tuned or not from its init")
             continue
         if x["sft"] is None:
-            raise ValueError(f"{d.name}: seed {k} has no supervised run")
+            # no discoveries: rl from round 1's init, as in round 1
+            if x["data"] != rounds.NONE:
+                raise ValueError(f"{d.name}: seed {k} has no supervised run")
+            if h != first:
+                raise ValueError(f"{d.name}: seed {k} has no discoveries, its start not the init")
+            continue
         sn = f"{d.name}/{Path(x['sft']).name}"
         # the rl run's checkpoint unchanged
         s = h2.supervised(f"{d.name}/{n}", y)
@@ -232,6 +240,19 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
         sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
         c.update(sft=(sn, s), rows=w["rows"])
     return r, out
+
+
+def control(dirs: Sequence[Path]) -> dict[str, list[tuple[Run, Run | None]]]:
+    # the h1 rung runs as the h1 table reads them, by bucket, one rung each
+    out: dict[str, list[tuple[Run, Run | None]]] = {}
+    for p in dirs:
+        runs, _ = figures.load(p)
+        for label, _, g in figures.rungs(runs):
+            b = g[0][0]["config"]["bucket"]
+            if label != b or b in out:
+                raise ValueError(f"{p}: a second control of {b}")
+            out[b] = g
+    return out
 
 
 def measure(r: Run) -> Run:
@@ -269,9 +290,10 @@ def part(k: int | None, n: int) -> str:
     return f"{k} of {n}" + (f" ({k / n:.2f})" if n else "")
 
 
-def h3(root: Path) -> Run:
+def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
     n, skipped = found(root)
     cards = sft.card(sft.CARD)
+    cs = control(ctl)
     out: list[Run] = []
     for v in VARIANTS:
         # one config per role and one take per bucket, so b is one; one data and one fine-tune
@@ -373,6 +395,24 @@ def h3(root: Path) -> Run:
             calls, rows = calls + cost["calls"], rows + ft
             cost["cumulative"] = {"calls": calls, "rows": rows}
             rung = RUNGS[t - 1][0]
+            # the rung's h1 runs and baseline from round 1's init, of the round's configs, take and
+            # data, so they differ from the chains only in the discoveries; none unless given
+            ctrl = None
+            if rung in cs:
+                first = rounds.state(where(root, v, 1))["init"]["sha256"]
+                for y in (z for p in cs[rung] for z in p if z is not None):
+                    k = "rl" if y["config"]["max_steps"] > 0 else "base"
+                    yn = f"control {k} on {rung} at seed {y['seed']}"
+                    c = y["config"]
+                    same = {a: w for a, w in c.items() if a not in (*FREE, *RUNG)}
+                    data = {a: w["sha256"] for a, w in y["data"].items()}
+                    if (same, c["eval_take"], data) != (cfg[k], take[rung], cfg["data"]):
+                        raise ValueError(f"{yn}: other config, take or data than the round's")
+                    h = y["init"]["sha256"]
+                    if h != first:
+                        raise ValueError(f"{yn}: init sha256 {h}, round 1's {first}")
+                g = figures.found([figures.h1(a, b) for a, b in cs[rung]])
+                ctrl = {"seeds": len(cs[rung]), "found": g["found"], "fraction": g["fraction"]}
             rs.append(
                 {
                     "t": t,
@@ -390,6 +430,7 @@ def h3(root: Path) -> Run:
                     "saturation": sat,
                     "cost": cost,
                     "next": nx,
+                    "control": ctrl,
                 }
             )
         # a chain compounds when it reaches its rung at every round to ROUNDS, one rung a round
@@ -448,6 +489,14 @@ def md(f: Run) -> str:
                 f"{r['runs'][0]['B']} | {c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | "
                 f"{c['calls']} | {c['cumulative']['calls']} | {c['cumulative']['rows']} |"
             )
+        # beside each round's reach, the h1 runs' on its rung
+        out += ["", *head(CONTROL)]
+        out += [
+            f"| {r['t']} | {r['rung']} | {part(r['reach']['found'], r['seeds'])} | "
+            f"{'not run' if y is None else part(y['found'], y['seeds'])} |"
+            for r in x["round"]
+            for y in [r["control"]]
+        ]
         out += ["", *head(PER)]
         for r in x["round"]:
             out += [
@@ -516,8 +565,9 @@ def main(argv: Sequence[str] | None = None) -> Run:
     a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.h3")
     a.add_argument("runs", type=Path, help="a directory of round directories")
     a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--control", type=Path, nargs="+", default=[], help="h1 rung run directories")
     args = a.parse_args(argv)
-    f = h3(args.runs)
+    f = h3(args.runs, args.control)
     reach, nxt = draw(f)
     files = {"h3.md": md(f), "h3.json": json.dumps(f, indent=2) + "\n"}
     files |= {"h3-reach.svg": reach, "h3-next.svg": nxt}

@@ -197,12 +197,13 @@ def tree(
     solved: dict[str, tuple[int, ...]] | None = None,
     hits: dict[tuple[str, int], int] | None = None,
     base: dict[tuple[str, int], dict[str, int]] | None = None,
+    empty: set[tuple[str, int]] | None = None,
 ) -> None:
     # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, each chain's policy
     # probed on the next rung, hits accepted of each of its theorems; each chain's baseline
-    # accepting a, or base's
+    # accepting a, or base's; the chains of empty with no discoveries, so from the init
     ks_all = {**SOLVED, **(solved or {})}
-    hits, base = hits or {}, base or {}
+    hits, base, empty = hits or {}, base or {}, empty or set()
     init = root.with_name(f"{root.name}-sft-m.pt")
     init.write_bytes(b"sft-m")
     for v, t in ORDER:
@@ -212,7 +213,8 @@ def tree(
         chains: list[dict[str, Any]] = []
         for k, n in enumerate(ks_all[d.name]):
             f = rounds.seeded(v, t, k)
-            start = sup(d, k, f, init, commit) if t >= 2 else init
+            tuned = t >= 2 and (d.name, k) not in empty
+            start = sup(d, k, f, init, commit) if tuned else init
             p = d / f"rl-{k}"
             rl(p, k, n, rung, start, commit)
             # round 1's one start sampled once
@@ -239,8 +241,8 @@ def tree(
                 {
                     "seed": k,
                     "read": read,
-                    "data": entry(f, AUG[d.name] + k) if t >= 2 else None,
-                    "sft": str(d / f"sft-{k}") if t >= 2 else None,
+                    "data": None if t == 1 else entry(f, AUG[d.name] + k) if tuned else rounds.NONE,
+                    "sft": str(d / f"sft-{k}") if tuned else None,
                     "start": {"path": str(start), "sha256": digest(start)},
                     "base": str(bp),
                     "rl": str(p),
@@ -388,6 +390,82 @@ def test_compound_fraction(tmp_path: Path):
     for x in h3.h3(root)["h3"]:
         assert x["rounds"] == 2
         assert (x["rungs per round"], x["compounded"]["found"]) == (None, None)
+
+
+def test_chain_without_discoveries(tmp_path: Path):
+    # replace-3's seed 1 has none: no fine-tune, rl from round 1's init, still a chain
+    root = tmp_path / "h3"
+    tree(root, empty={("replace-3", 1)})
+    acc, rep = h3.h3(root)["h3"]
+    r3 = rep["round"][2]
+    assert [m["rows"] for m in r3["runs"]] == [20, 0, 22]
+    assert r3["rows"] == 42
+    # two fine-tunes of 6 iterations by 4 rows by 2 accumulation steps
+    assert r3["cost"]["rows"] == 96
+    assert (r3["reach"]["found"], r3["plateau"]["found"]) == (2, 1)
+    assert rep["compounded"] == {"found": 1, "fraction": 1 / 3}
+    # accumulate as with every chain fine-tuned
+    tree(tmp_path / "full")
+    assert acc["round"] == h3.h3(tmp_path / "full")["h3"][0]["round"]
+    assert "| 3 | 1 | 0 | 100 | 0.667 |" in h3.md(h3.h3(root))
+
+
+def ctl(d: Path, init: Path, ks: dict[str, tuple[int, ...]]) -> None:
+    # the h1 rung runs from init, k solved per seed, each rung's baseline accepting a
+    for b, ns in ks.items():
+        for k, n in enumerate(ns):
+            rl(d / f"rl-{b}-{k}", k, n, b, init, "c" * 40)
+        probe(d / f"base-{b}", 0, b, init, "c" * 40, {"a": 1, "b": 0, "c": 0}, BASE_N)
+
+
+def test_control(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    init = tmp_path / "h3-sft-m.pt"
+    a, b = tmp_path / "rl-n2-long", tmp_path / "rl-n3"
+    ctl(a, init, {"n2-long": (1, 1, 2)})
+    ctl(b, init, {"n3": (2, 2, 2)})
+    f = h3.h3(root, [a, b])
+    for x in f["h3"]:
+        assert [r["control"] for r in x["round"]] == [
+            None,
+            {"seeds": 3, "found": 1, "fraction": 1 / 3},
+            {"seeds": 3, "found": 3, "fraction": 1.0},
+        ]
+    text = h3.md(f)
+    assert "| round | rung | reached | reached from sft-m alone |" in text
+    assert "| 1 | n2 | 2 of 3 (0.67) | not run |" in text
+    assert "| 2 | n2-long | 3 of 3 (1.00) | 1 of 3 (0.33) |" in text
+    assert "| 3 | n3 | 3 of 3 (1.00) | 3 of 3 (1.00) |" in text
+    assert "| 3 | n3 | 2 of 3 (0.67) | 3 of 3 (1.00) |" in text
+    # without a control the rest unchanged
+    g = h3.h3(root)
+    for x, y in zip(f["h3"], g["h3"], strict=True):
+        assert [r["control"] for r in y["round"]] == [None] * 3
+        assert [{**r, "control": None} for r in x["round"]] == y["round"]
+    assert "| 2 | n2-long | 3 of 3 (1.00) | not run |" in h3.md(g)
+    ret = h3.main([str(root), f"--out={tmp_path / 'o'}", "--control", str(a), str(b)])
+    assert ret == f
+    # two seeds: not measured
+    shutil.rmtree(a / "rl-n2-long-2")
+    assert "| 2 | n2-long | 3 of 3 (1.00) | not measured |" in h3.md(h3.h3(root, [a, b]))
+    other = tmp_path / "other.pt"
+    other.write_bytes(b"other")
+    c, e, t = tmp_path / "from-other", tmp_path / "config", tmp_path / "take"
+    ctl(c, other, {"n3": (2, 2, 2)})
+    ctl(e, init, {"n3": (2, 2, 2)})
+    for p in e.glob("rl-*/run.json"):
+        edit(p, lambda r: r["config"].update(group=8))
+    ctl(t, init, {"n3": (2, 2, 2)})
+    edit(t / "base-n3" / "run.json", lambda r: r["config"].update(eval_take=4))
+    for dirs, msg in (
+        ([b, b], f"{b}: a second control of n3"),
+        ([c], f"control rl on n3 at seed 0: init sha256 {digest(other)}, round 1's {digest(init)}"),
+        ([e], "control rl on n3 at seed 0: other config, take or data than the round's"),
+        ([t], "control base on n3 at seed 0: other config, take or data than the round's"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.h3(root, dirs)
 
 
 def test_plateau(tmp_path: Path):
@@ -643,6 +721,11 @@ def test_chain_refuses(tmp_path: Path):
         shutil.rmtree(root / "round-2" / "sft-2")
         edit(root / "round-2" / "round.json", ch(2, sft=None))
 
+    def nodata(root: Path) -> None:
+        # no discoveries, yet started from its fine-tune
+        shutil.rmtree(root / "replace-3" / "sft-1")
+        edit(root / "replace-3" / "round.json", ch(1, sft=None, data=rounds.NONE))
+
     def share(root: Path) -> None:
         # rl-1's last policy rl-0's
         d = root / "round-1"
@@ -862,6 +945,11 @@ def test_chain_refuses(tmp_path: Path):
             "'sft-1']",
         ),
         (unsup, ValueError, "round-2: seed 2 has no supervised run"),
+        (
+            nodata,
+            ValueError,
+            "replace-3: seed 1 has no discoveries, its start not the init",
+        ),
     ]
     card = sft.CARD.read_bytes()
     for i, (f, err, msg) in enumerate(cases):

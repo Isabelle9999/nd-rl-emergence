@@ -268,44 +268,58 @@ all before it trains.
 ## Compounding
 
 The rounds (`nd_sandbox/rl/rounds.py`, `configs/h3_*.py`) are numbered t
-from 1. Every round starts from the original supervised model, the
-`sft_m.py` checkpoint, never from an earlier round's. Round 1 runs RL from
-it directly; round t from 2 first fine-tunes it as the H2 arms are, on the
+from 1, and round t climbs rung t of a ladder (`RUNGS`): the plan's order,
+nesting first and length second, over the buckets with at least
+`RL_TEST_MIN` RL-test theorems: n2 (`rl_n2.py`), n2-long (`rl_n2_long.py`),
+counted as an H3 rung, and n3 (`rl_n3.py`); n3-long is below the minimum.
+The schedule is fixed, not chosen from a round's results, so every seed
+climbs the same rungs in the same rounds and the fraction of seeds per rung
+stays defined; there is no round after the last rung.
+
+Each contract seed k is an independent chain. Every round starts from the
+original supervised model, the `sft_m.py` checkpoint, never from an
+earlier round's. Round 1 runs RL from it directly at each seed; from round
+2, seed k fine-tunes it as the H2 arms are, at seed k, on its own
 discoveries of every earlier round (`accumulate`) or of round t − 1 alone
-(`replace`), then runs RL from the fine-tuned model. RL is on n2 at the
-contract's seeds with the rung's config, `rl_n2.py`, changed only in its
-start, seed, output and data directory, so B is the same in every round.
-The rounds therefore measure the n2 RL-test theorems solved per round, not
-a frontier rung per round, and the H3 table reports the contract's rungs
-per round as not measured. Rounds 1 and 2 read the same discoveries in both variants, so they are run
-once and shared.
+(`replace`), then runs RL at seed k from its fine-tuned model. No chain
+reads another seed's runs, so the fraction of seeds measures independent
+chains, not seeds of one shared model. RL uses the rung's config changed
+only in its start, seed, output and data directory, so B is the same in
+every chain. Rounds 1 and 2 read the same discoveries in both variants, so
+they are run once and shared.
 
-A round's discoveries are collected from the RL runs of the rounds it
-reads as S is in `data.md`: finished runs from a clean tree, of one commit
-and one start checkpoint, the contract's seeds, every proof through `check`
-and the truth table, theorems solved at step 0 left out; with the leak rule
-and deduplication of `data.md`'s round discoveries. The file is written
-and its card printed by a collect step, and the card must be in `data.md`
-and committed before the round trains: the round refuses a file other than
-the collection or not in the card, and a commit that changes any file but
-`docs/data.md` since the previous round's.
+A chain's discoveries are collected from its own RL runs of the rounds it
+reads as S is in `data.md`: finished runs from a clean tree, its seed's
+alone, from the start checkpoint its round file records, every proof
+through `check` and the truth table, theorems solved at step 0 left out;
+with the leak rule and deduplication of `data.md`'s round discoveries, a
+later round's new skeleton of an earlier round's theorem kept. The files,
+one per seed (`h3-<t>-<k>.jsonl`, `h3-<variant>-<t>-<k>.jsonl` from round
+3), are written and their cards printed by one collect step, none written
+on a refusal, and the cards must be in `data.md` and committed before the
+round trains: the round refuses an init other than round 1's, a file other
+than the collection or not in the card, and a commit that changes any file
+but `docs/data.md` since round t − 1's.
 
-Before RL, the round's start checkpoint is sampled on n2's RL-test
+Before RL, each chain's start checkpoint is sampled on the rung's RL-test
 theorems with the rung's config and the baseline's settings
-(`baseline.py`), as the H1 baseline of a rung is, so each round's reach is
-bounded by its own start. After RL, each seed's policy kept at its last
-eval is sampled `p_next` times per RL-test theorem on two next rungs, with
-no update: n3, the rule-like rung, and n2-long, the length-like one
-(`h3_n2_long.py`), each with the baseline's settings. `round.json` in the
-round's directory names the runs it read with the SHA-256 of their run
-and proof files, the discoveries file with its rows and SHA-256, the init
-and start checkpoints with their SHA-256, the supervised run, the
-baseline, every RL and probe run, the files changed since the previous
-round, and whether the round finished; a round directory is never reused.
+(`baseline.py`), as the H1 baseline of a rung is, so each chain's reach is
+bounded by its own start; in round 1 every chain starts from the one init,
+so its one baseline, at seed 0, is every chain's. After RL, each chain's
+policy kept at its last eval is sampled `p_next` times per RL-test theorem
+on the next rung, rung t + 1, with no update and the baseline's settings;
+the last round probes none. `round.json` in the round's directory names
+the init checkpoint with its SHA-256, the files changed since the previous
+round, whether the round finished, and per chain its seed, the runs it
+read with the SHA-256 of their run and proof files, its discoveries file
+with its rows and SHA-256, its supervised run, its start checkpoint with
+its SHA-256, its baseline, its RL run and its probes; a round directory is
+never reused.
 
 `python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
-1; for each later t, the same command with `--t=t --collect=True` writes the
-discoveries and prints their card, and with `--t=t` alone runs the round.
+1; for each later t, the same command with `--t=t --collect=True` writes
+every seed's discoveries and prints their cards, and with `--t=t` alone
+runs the round.
 `configs/h3_replace.py` runs the other variant.
 
 `python -m nd_sandbox.eval.h3 runs/h3 --out=<dir>` builds the H3 table

@@ -1,8 +1,9 @@
-"""the h3 round driver: round t fine-tunes the size m model on the discoveries of every earlier
-round (accumulate) or of the last one (replace), collected as s is, then samples its start as the
-rung's baseline, runs rl at the contract's seeds and samples the next rungs from each final policy;
-the discoveries written and carded before the round trains, a round file per round naming the runs
-it read; rounds 1 and 2 shared
+"""the h3 round driver: round t climbs rung t of the ladder, each seed k an independent chain: from
+round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
+(accumulate) or of the last one (replace), collected as s is; then samples its start as the rung's
+baseline, runs rl at seed k and samples the next rung from its final policy; the discoveries
+written and carded before the round trains, a round file per round naming each chain's runs and
+the runs it read; rounds 1 and 2 shared
 
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
@@ -24,6 +25,13 @@ from nd_sandbox.rl import grpo
 VARIANTS = ("accumulate", "replace")
 # rounds that read round 1 alone, one run for both variants
 SHARED = 2
+# round t on rung t, nesting first, then length, over the buckets with at least rl_test_min rl-test
+# theorems; a fixed schedule, so every chain climbs the same rungs
+RUNGS = (
+    ("n2", "configs/rl_n2.py"),
+    ("n2-long", "configs/rl_n2_long.py"),
+    ("n3", "configs/rl_n3.py"),
+)
 
 # lowercase globals are the config
 out_dir = "runs/h3"
@@ -34,11 +42,8 @@ collect = False
 data_dir = "data"
 init = "runs/sft-m/ckpt.pt"
 sft_config = "configs/sft_m.py"
-rl_config = "configs/rl_n2.py"
-# config paths, space-separated
-next_rungs = "configs/rl_n3.py configs/h3_n2_long.py"
 baseline = "configs/baseline.py"
-# samples per rl-test theorem on a next rung
+# samples per rl-test theorem on the next rung
 p_next = 16_384
 # system, no cuda probe on import
 device = "cuda"
@@ -75,6 +80,11 @@ def name(variant: str, t: int) -> str:
     return f"h3-{t}.jsonl" if t <= SHARED else f"h3-{variant}-{t}.jsonl"
 
 
+def seeded(variant: str, t: int, k: int) -> str:
+    # seed k's discoveries
+    return name(variant, t).removesuffix(".jsonl") + f"-{k}.jsonl"
+
+
 def state(d: Path) -> dict[str, Any]:
     return json.loads((d / "round.json").read_text(encoding="utf-8"))
 
@@ -83,11 +93,11 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def discoveries(c: dict[str, Any]) -> tuple[list[Row], str]:
-    # every earlier round's runs collected as s is, the leak rule against the main experiment's
-    # held-out theorems outside the rounds' s, the earliest round kept per key and skeleton
+def discoveries(c: dict[str, Any], k: int) -> tuple[list[Row], str]:
+    # seed k's runs of every earlier round collected as s is, the leak rule against the main
+    # experiment's held-out theorems outside its s, the earliest round kept per key and skeleton
     root, data, v, t = Path(c["out_dir"]), Path(c["data_dir"]), c["variant"], c["t"]
-    runs: list[tuple[int, Path, int]] = []
+    runs: list[tuple[int, Path]] = []
     pools: dict[int, list[Row]] = {}
     counts: dict[int, dict[str, int]] = {}
     found: set[str] = set()
@@ -96,16 +106,16 @@ def discoveries(c: dict[str, Any]) -> tuple[list[Row], str]:
         r = state(d)
         if r.get("finished") is not True:
             raise ValueError(f"{d}: round {s} unfinished")
-        ps = [Path(p) for p in r["rl"]]
-        got, pooled, zero = augment.collect(ps, data)
-        for p in ps:
-            x = augment.run(p)
-            if x["init"]["sha256"] != r["start"]["sha256"]:
-                raise ValueError(
-                    f"{p}: init sha256 {x['init']['sha256']}, round {s} started from "
-                    f"{r['start']['sha256']}"
-                )
-            runs.append((s, p, x["config"]["seed"]))
+        ch = r["chains"][k]
+        p = Path(ch["rl"])
+        # seed k's run alone
+        got, pooled, zero = augment.collect([p], data, [k])
+        h = augment.run(p)["init"]["sha256"]
+        if h != ch["start"]["sha256"]:
+            raise ValueError(
+                f"{p}: init sha256 {h}, seed {k} of round {s} started from {ch['start']['sha256']}"
+            )
+        runs.append((s, p))
         by = {x["key"]: x for x in got}
         found |= set(by)
         pools[s] = [
@@ -138,10 +148,10 @@ def discoveries(c: dict[str, Any]) -> tuple[list[Row], str]:
     for x in rows:
         augment.sound(x["text"], seq(x))
     if not rows:
-        raise ValueError(f"round {t}: no discoveries")
-    f = name(v, t)
+        raise ValueError(f"round {t}, seed {k}: no discoveries")
+    f = seeded(v, t, k)
     card = [f"### h3 {Path(f).stem}", "", "| round | run | seed |", "|---|---|---|"]
-    card += [f"| {s} | {p} | {k} |" for s, p, k in runs]
+    card += [f"| {s} | {p} | {k} |" for s, p in runs]
     head = (
         "theorems in S",
         "pooled proofs",
@@ -153,7 +163,7 @@ def discoveries(c: dict[str, Any]) -> tuple[list[Row], str]:
     )
     card += ["", "| round | " + " | ".join(head) + " |", "|---" * (len(head) + 1) + "|"]
     keys = ("s", "pooled", "leak", "clean", "dedupe", "zero", "kept")
-    card += [f"| {s} | " + " | ".join(str(x[k]) for k in keys) + " |" for s, x in counts.items()]
+    card += [f"| {s} | " + " | ".join(str(x[j]) for j in keys) + " |" for s, x in counts.items()]
     digest = hashlib.sha256(augment.lines(rows)).hexdigest()
     card += [
         "",
@@ -165,16 +175,20 @@ def discoveries(c: dict[str, Any]) -> tuple[list[Row], str]:
 
 
 def gather(c: dict[str, Any]) -> str:
-    # the discoveries file and its card; no round directory
-    known(c["variant"], c["t"])
-    if c["t"] == 1:
+    # every seed's discoveries file and their cards, none written on a refusal; no round directory
+    v, t = c["variant"], c["t"]
+    known(v, t)
+    if t == 1:
         raise ValueError("round 1 has no discoveries")
-    rows, card = discoveries(c)
-    raw = augment.lines(rows)
-    f = Path(c["data_dir"]) / name(c["variant"], c["t"])
-    if f.exists() and f.read_bytes() != raw:
-        raise ValueError(f"{f}: exists with other bytes")
-    f.write_bytes(raw)
+    got = [discoveries(c, k) for k in range(augment.SEEDS)]
+    fs = [Path(c["data_dir"]) / seeded(v, t, k) for k in range(augment.SEEDS)]
+    raws = [augment.lines(rows) for rows, _ in got]
+    for f, raw in zip(fs, raws, strict=True):
+        if f.exists() and f.read_bytes() != raw:
+            raise ValueError(f"{f}: exists with other bytes")
+    for f, raw in zip(fs, raws, strict=True):
+        f.write_bytes(raw)
+    card = "\n".join(x for _, x in got)
     print(card, end="")
     return card
 
@@ -183,33 +197,53 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     v, t, dev, dd = c["variant"], c["t"], c["device"], c["data_dir"]
     root = Path(c["out_dir"])
     d = where(root, v, t)
+    if t > len(RUNGS):
+        raise ValueError(f"round {t}, the ladder has {len(RUNGS)} rungs")
     # one round per directory, no resume
     if (d / "round.json").exists():
         raise ValueError(f"{d}: round.json exists")
-    # the discoveries as collected and carded, and no change since the last round but the card,
-    # before anything is written
-    info: dict[str, Any] | None = None
+    bucket, rl = RUNGS[t - 1]
+    nxt = [n for _, n in RUNGS[t : t + 1]]
+    init = {"path": c["init"], "sha256": sha(Path(c["init"]))}
+    chains: list[dict[str, Any]] = [
+        {
+            "seed": k,
+            "read": [],
+            "data": None,
+            "sft": None,
+            "start": None,
+            "base": None,
+            "rl": None,
+            "next": [],
+        }
+        for k in range(augment.SEEDS)
+    ]
+    # round 1's init, each seed's discoveries as collected and carded, and no change since the last
+    # round but the card, before anything is written
     changed: list[str] = []
-    read: list[dict[str, Any]] = []
     if t >= 2:
-        rows = discoveries(c)[0]
-        f = Path(dd) / name(v, t)
-        raw = augment.lines(rows)
-        if not f.exists() or f.read_bytes() != raw:
-            raise ValueError(f"{f}: not the collection, run with --collect=True")
-        digest = hashlib.sha256(raw).hexdigest()
-        sft.carded(f, len(rows), digest, sft.card(sft.CARD))
+        first = state(where(root, v, 1))["init"]["sha256"]
+        if init["sha256"] != first:
+            raise ValueError(f"init sha256 {init['sha256']}, round 1's {first}")
+        for k, x in enumerate(chains):
+            rows = discoveries(c, k)[0]
+            f = Path(dd) / seeded(v, t, k)
+            raw = augment.lines(rows)
+            if not f.exists() or f.read_bytes() != raw:
+                raise ValueError(f"{f}: not the collection, run with --collect=True")
+            digest = hashlib.sha256(raw).hexdigest()
+            sft.carded(f, len(rows), digest, sft.card(sft.CARD))
+            x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
+            for s in earlier(v, t):
+                p = Path(state(where(root, v, s))["chains"][k]["rl"])
+                h = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
+                x["read"].append({"round": s, "path": str(p), **h})
         # finished, as discoveries reads it
         prev = state(where(root, v, t - 1))
         changed = git("diff", "--name-only", prev["commit"], "HEAD").split()
         bad = [x for x in changed if x != "docs/data.md"]
         if bad:
             raise ValueError(f"changed since round {t - 1} at {prev['commit']}: {', '.join(bad)}")
-        for s in earlier(v, t):
-            for p in map(Path, state(where(root, v, s))["rl"]):
-                x = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
-                read.append({"round": s, "path": str(p), **x})
-        info = {"path": str(f), "rows": len(rows), "sha256": digest}
     run: dict[str, Any] = {
         "t": t,
         "variant": "shared" if t <= SHARED else v,
@@ -217,48 +251,44 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "commit": git("rev-parse", "HEAD"),
         "clean": git("status", "--porcelain") == "",
         "changed": changed,
-        "read": read,
-        "data": info,
-        "init": {"path": c["init"], "sha256": sha(Path(c["init"]))},
-        "sft": None,
-        "start": None,
-        "base": None,
-        "rl": [],
-        "next": [],
+        "init": init,
+        "chains": chains,
         "finished": False,
     }
     d.mkdir(parents=True, exist_ok=True)
     save(d / "round.json", run)
-    start = Path(c["init"])
-    if t >= 2:
-        # h2's recipe: the init's optimizer, aug_share of every batch for aug_passes passes, the
-        # learning rate decayed to 0
-        o = d / "sft"
-        args = [c["sft_config"], f"--init={c['init']}", f"--aug_file={name(v, t)}"]
-        sft.train(sft.configure([*args, f"--data_dir={dd}", f"--out_dir={o}", f"--device={dev}"]))
-        run["sft"], start = str(o), o / "ckpt.pt"
-    run["start"] = {"path": str(start), "sha256": sha(start)}
-    save(d / "round.json", run)
-    # the start sampled on the rung's rl-test theorems with no update, so reach is per round
-    o = d / "base-n2"
-    args = [c["rl_config"], c["baseline"], f"--init={start}", "--seed=0", f"--out_dir={o}"]
-    grpo.train(sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG))
-    run["base"] = str(o)
-    save(d / "round.json", run)
-    # the rung's config but for these keys, so b is the same in every round
-    steps: list[int] = []
-    for k in range(augment.SEEDS):
+    for k, x in enumerate(chains):
+        start = Path(c["init"])
+        if t >= 2:
+            # h2's recipe at seed k: the init's optimizer, aug_share of every batch for aug_passes
+            # passes, the learning rate decayed to 0
+            o = d / f"sft-{k}"
+            args = [c["sft_config"], f"--init={c['init']}", f"--aug_file={seeded(v, t, k)}"]
+            args += [f"--seed={k}", f"--data_dir={dd}", f"--out_dir={o}", f"--device={dev}"]
+            sft.train(sft.configure(args))
+            x["sft"], start = str(o), o / "ckpt.pt"
+        x["start"] = {"path": str(start), "sha256": sha(start)}
+        save(d / "round.json", run)
+        # the start sampled on the rung's rl-test theorems with no update, so reach is per chain;
+        # round 1's one start sampled once
+        if t >= 2 or k == 0:
+            o = d / f"base-{bucket}-{k}"
+            args = [rl, c["baseline"], f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
+            grpo.train(sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG))
+            x["base"] = str(o)
+        else:
+            x["base"] = chains[0]["base"]
+        save(d / "round.json", run)
+        # the rung's config but for these keys, so b is the same in every chain
         o = d / f"rl-{k}"
-        args = [c["rl_config"], f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
+        args = [rl, f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
         rc = sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG)
         grpo.train(rc)
-        steps.append(rc["max_steps"])
-        run["rl"].append(str(o))
+        x["rl"] = str(o)
         save(d / "round.json", run)
-    # the policy kept at the last eval, sampled on each next rung with no update
-    for k in range(augment.SEEDS):
-        pol = Path(run["rl"][k]) / f"ckpt-{steps[k]}.pt"
-        for n in c["next_rungs"].split():
+        # the policy kept at the last eval, sampled on the next rung with no update
+        pol = o / f"ckpt-{rc['max_steps']}.pt"
+        for n in nxt:
             args = [n, c["baseline"], f"--p_samples={c['p_next']}", f"--init={pol}"]
             pc = sft.configure(
                 [*args, f"--seed={k}", f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG
@@ -266,7 +296,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             # the composed config's bucket
             o = d / f"next-{pc['bucket']}-{k}"
             grpo.train(sft.configure([f"--out_dir={o}"], pc))
-            run["next"].append(str(o))
+            x["next"].append(str(o))
             save(d / "round.json", run)
     run["finished"] = True
     save(d / "round.json", run)

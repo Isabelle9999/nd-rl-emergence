@@ -90,14 +90,15 @@ def test_regular():
         assert (r["n"], r["beta"], len(r["chains"])) == (N, 1 / math.log(N), 4)
         assert r["init_loss"] == mse(m, (x, y)).item()
 
-        # a drawn minibatch of 500 rows: its losses add n beta sd / sqrt(batch) a step, about 34,
-        # near 0.4 over the chains' steps after burn-in, so within 1.5, not 10%
+        # a drawn minibatch of 500 rows: gradient noise widens the chains and raises the estimate,
+        # 3 to 20% over seeds at 16 chains, so within 25%, not 10%
         def draw(g: torch.Generator, x: Tensor = x, y: Tensor = y) -> tuple[Tensor, Tensor]:
             ix = torch.randint(N, (500,), generator=g)
             return x[ix], y[ix]
 
         f = r["init_loss"]
-        mb = estimate(m, mse, draw, f, N, {**REGULAR, "eps": d / (10 * NB)})
+        mb = estimate(m, mse, draw, f, N, {**REGULAR, "eps": d / (10 * NB), "chains": 16})
+        assert abs(mb["llc"] - d / 2) <= 0.25 * d / 2
         assert abs(mb["llc"] - d / 2) <= 1.5
         assert mb["se"] > 0
 

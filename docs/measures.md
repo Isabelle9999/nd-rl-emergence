@@ -525,11 +525,11 @@ and the minibatch adds noise of about nβ times the loss's standard
 deviation over √batch at every step. The stated error: within 10% of the
 known value on the models of the tests with every row in the minibatch,
 half the parameter count for a regular linear model and 1/2 for a product
-of two parameters, with the standard error over chains reported. With a
-minibatch of 500 drawn from the 10,000 rows of the regular models, of 4
-and 16 parameters, the drawn losses add noise of about nβ times their
-standard deviation over √(batch · chains · steps after burn-in), near 0.4
-there, and the stated error is within 1.5 of the known value. At an RL checkpoint w\* is not a
+of two parameters, with the standard error over chains reported. A drawn
+minibatch also raises λ̂, because gradient noise widens the chains; on the
+tests' regular models, of 4 and 16 parameters, with a minibatch of 500 of
+their 10,000 rows and 16 chains, the stated error is 25% of the known
+value. At an RL checkpoint w\* is not a
 minimum of the supervised loss, so the chains can drift below L_n(w\*) and
 λ̂ is read as a comparison across checkpoints on one loss, not as the
 coefficient of a minimum. The run file holds the arguments, the commit,

@@ -127,6 +127,13 @@ def test_fit_separable():
     assert torch.equal(p.bias, q.bias)
 
 
+def untrained(xt: torch.Tensor, yt: torch.Tensor, xh: torch.Tensor, k: int) -> torch.Tensor:
+    # a fresh init's fit on the true labels, its held-out predictions
+    p = fit(xt, yt, k, 500, 0.01)
+    with torch.no_grad():
+        return p(xh).argmax(1)
+
+
 def test_task():
     g = torch.Generator().manual_seed(0)
     xt, yt = separable(3000, g)
@@ -136,7 +143,8 @@ def test_task():
     fresh = [
         (torch.randn(3000, 20, generator=g), torch.randn(300, 20, generator=g)) for _ in range(2)
     ]
-    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, fresh)
+    us = [untrained(u, yt, h, 3) for u, h in fresh]
+    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, us)
     # the controls by hand: fits on permutations seeded 3 to 6, then the true labels on each
     # fresh init's states, per class the largest of each kept
     acc: list[float] = []
@@ -166,13 +174,14 @@ def test_task():
         assert c["untrained"] == max(un[int(v)])
         assert c["untrained"] < 0.8
     # states any init would give: above every shuffled control, not above the untrained one
-    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, [(xt, xh)])
+    res = scope.task(xt, yt.tolist(), xh, yh.tolist(), [0, 1, 2], a, [untrained(xt, yt, xh, 3)])
     for c in res["class"].values():
         assert c["held"] > c["control"]
         assert c["held"] == c["untrained"]
     # class 2 absent from training: never predicted, so half; its lines read as class 1
     k = yt < 2
-    res = scope.task(xt[k], yt[k].tolist(), xh, yh.tolist(), [0, 1], a, [(xt[k], xh)])
+    us = [untrained(xt[k], yt[k], xh, 2)]
+    res = scope.task(xt[k], yt[k].tolist(), xh, yh.tolist(), [0, 1], a, us)
     assert res["held"] == pytest.approx(2 / 3, rel=1e-6)
     assert res["majority"] == pytest.approx(1 / 3, rel=1e-6)
     want = {"0": 1.0, "1": 0.75, "2": 0.5}
@@ -180,7 +189,8 @@ def test_task():
     assert res["class"]["2"]["control"] == res["class"]["2"]["untrained"] == 0.5
     # every held line of one class: no others to reject
     i = yh == 1
-    res = scope.task(xt, yt.tolist(), xh[i], yh[i].tolist(), [0, 1, 2], a, [(xt, xh[i])])
+    us = [untrained(xt, yt, xh[i], 3)]
+    res = scope.task(xt, yt.tolist(), xh[i], yh[i].tolist(), [0, 1, 2], a, us)
     assert res["class"] == {"1": {"n": 100, "held": None, "control": None, "untrained": None}}
     assert res["held"] == 1.0
 

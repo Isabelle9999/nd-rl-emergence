@@ -151,17 +151,16 @@ def task(
     vh: Sequence[int],
     classes: Sequence[int],
     a: argparse.Namespace,
-    fresh: Sequence[tuple[Tensor, Tensor]],
+    untrained: Sequence[Tensor],
 ) -> dict[str, Any]:
     # a held-out value absent from training: label -1, never predicted
     yt = torch.tensor([classes.index(v) for v in vt])
     yh = torch.tensor([classes.index(v) if v in classes else -1 for v in vh])
-    # the probe, a control per permutation from the seed, then the true labels on each fresh init
+    # the probe, a control per permutation from the seed, then each fresh init's predictions
     ys = [yt, *(shuffled(yt, a.seed + j) for j in range(a.controls))]
     ps = [fit(xt, y, len(classes), a.steps, a.lr) for y in ys]
-    us = [(fit(u, yt, len(classes), a.steps, a.lr), h) for u, h in fresh]
     with torch.no_grad():
-        r = [p(xh).argmax(1) for p in ps] + [p(h).argmax(1) for p, h in us]
+        r = [p(xh).argmax(1) for p in ps] + list(untrained)
     # overall, the first control alone
     acc = [float(score(p, xh, yh).float().mean()) for p in ps[:2]]
     m = int(torch.bincount(yt).argmax())
@@ -218,22 +217,33 @@ def probe(model: GPT, rows: Sequence[Row], a: argparse.Namespace) -> dict[str, A
         return torch.cat(xs["train"], 1), torch.cat(xs["held"], 1)
 
     xt, xh = at(model)
-    # a fresh init of the model's shape per control
-    fresh: list[tuple[Tensor, Tensor]] = []
-    for j in range(a.controls):
-        torch.manual_seed(a.seed + 1000 + j)
-        fresh.append(at(GPT(model.config).to(next(model.parameters()).device).eval()))
     dt, dh = ds["train"], ds["held"]
     bt, bh = [d > 0 for d in dt], [d > 0 for d in dh]
-    layer: list[dict[str, Any]] = []
-    for i in range(model.config.n_layer + 1):
-        us = [(u[i], h[i]) for u, h in fresh]
-        layer.append(
-            {
-                "depth": task(xt[i], dt, xh[i], dh, sorted(set(dt)), a, us),
-                "open": task(xt[i], bt, xh[i], bh, [False, True], a, us),
-            }
-        )
+    ts: dict[str, tuple[Sequence[int], Sequence[int]]] = {
+        "depth": (dt, sorted(set(dt))),
+        "open": (bt, [False, True]),
+    }
+    nl = model.config.n_layer + 1
+    # a fresh init of the model's shape per control, fit on the true labels; only its held-out
+    # predictions kept
+    un: list[dict[str, list[Tensor]]] = [{t: [] for t in ts} for _ in range(nl)]
+    for j in range(a.controls):
+        torch.manual_seed(a.seed + 1000 + j)
+        ut, uh = at(GPT(model.config).to(next(model.parameters()).device).eval())
+        for i in range(nl):
+            for t, (v, cs) in ts.items():
+                p = fit(ut[i], torch.tensor([cs.index(x) for x in v]), len(cs), a.steps, a.lr)
+                with torch.no_grad():
+                    un[i][t].append(p(uh[i]).argmax(1))
+        # one network's states at a time
+        del ut, uh
+    layer = [
+        {
+            "depth": task(xt[i], dt, xh[i], dh, ts["depth"][1], a, un[i]["depth"]),
+            "open": task(xt[i], bt, xh[i], bh, ts["open"][1], a, un[i]["open"]),
+        }
+        for i in range(nl)
+    ]
     return {
         "layer": layer,
         "lines": {n: len(d) for n, d in ds.items()},

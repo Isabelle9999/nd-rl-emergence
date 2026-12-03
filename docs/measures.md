@@ -373,10 +373,13 @@ refused when N is below, at least one solved. A chain plateaus at round t
 when it does not reach rung t. Per round the table gives the chains that
 reached and those that plateaued, as fractions of chains, not measured
 unless the seeds are exactly 0 to `SEEDS` − 1. A chain compounds when it
-reaches its rung at every round from 1 to `ROUNDS`; per variant the table
-gives the fraction of chains that compounded and each chain's rungs per
-round, the least over those rounds of the rungs it reached in a round,
-one or none since a round climbs one rung, so a chain compounds when it
+reaches its rung at every round from 1 to `ROUNDS` and has discoveries at
+every round from 2, so a round it runs from the init alone, the control
+without discoveries, never counts; per variant the table gives the
+fraction of chains that compounded and each chain's rungs per round, the
+least over those rounds of the rungs it reached in a round, none in a
+round from 2 without discoveries, one or none since a round climbs one
+rung, so a chain compounds when it
 has at least `RUNGS_PER_ROUND`; neither measured unless the variant ran
 `ROUNDS` rounds and each round's reach is measured.
 

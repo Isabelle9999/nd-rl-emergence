@@ -13,8 +13,9 @@ rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% 
 contract's seeds, the chains that reached the round's rung as h1 has it against their own start's
 baseline and those that plateaued, each as a fraction of chains, and the plateaued chains whose
 policy of the round before has p on the rung below SATURATION / B, with the exact upper bound
-beside it; per variant the chains that compounded, reaching their rung at every round to ROUNDS,
-and their rungs per round; the checker calls and fine-tune rows per round and cumulative
+beside it; per variant the chains that compounded, reaching their rung at every round to ROUNDS
+with discoveries at every round from 2, and their rungs per round; the checker calls and fine-tune
+rows per round and cumulative
 
 python -m nd_sandbox.eval.h3 <runs dir> --out=<dir> [--control <h1 runs dir> ...]"""
 
@@ -433,11 +434,18 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                     "control": ctrl,
                 }
             )
-        # a chain compounds when it reaches its rung at every round to ROUNDS, one rung a round
+        # a chain compounds when it reaches its rung at every round to ROUNDS, one rung a round,
+        # with discoveries at every round from 2, so never as the control without them
         ws = [r["reach"] for r in rs[:ROUNDS]]
         per = None
         if len(ws) == ROUNDS and all(w["found"] is not None for w in ws):
-            per = [min(int(w["rows"][s]["both"] >= 1) for w in ws) for s in range(SEEDS)]
+            per = [
+                min(
+                    int(w["rows"][s]["both"] >= 1 and (i == 0 or rs[i]["runs"][s]["rows"] > 0))
+                    for i, w in enumerate(ws)
+                )
+                for s in range(SEEDS)
+            ]
         k = None if per is None else sum(x >= RUNGS_PER_ROUND for x in per)
         out.append(
             {
@@ -472,7 +480,7 @@ def md(f: Run) -> str:
             f"the contract asks {x['rungs required']}",
             "",
             f"chains compounding {part(x['compounded']['found'], SEEDS)}, each reaching its rung "
-            f"at every round from 1 to {x['required']}",
+            f"at every round from 1 to {x['required']}, with discoveries at every round from 2",
             "",
             *head(COLUMNS),
         ]

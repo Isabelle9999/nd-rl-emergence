@@ -408,6 +408,14 @@ def test_chain_without_discoveries(tmp_path: Path):
     tree(tmp_path / "full")
     assert acc["round"] == h3.h3(tmp_path / "full")["h3"][0]["round"]
     assert "| 3 | 1 | 0 | 100 | 0.667 |" in h3.md(h3.h3(root))
+    # replace-3's seed 2, the one chain reaching every rung, has none: it does not compound
+    root = tmp_path / "late"
+    tree(root, empty={("replace-3", 2)})
+    rep = h3.h3(root)["h3"][1]
+    assert [m["rows"] for m in rep["round"][2]["runs"]] == [20, 21, 0]
+    assert [z["both"] for z in rep["round"][2]["reach"]["rows"]] == [0, 1, 1]
+    assert rep["rungs per round"] == [0, 0, 0]
+    assert rep["compounded"] == {"found": 0, "fraction": 0.0}
 
 
 def ctl(d: Path, init: Path, ks: dict[str, tuple[int, ...]]) -> None:
@@ -983,7 +991,8 @@ def test_main(tmp_path: Path):
     assert text.startswith(
         "## accumulate\n\nrounds run 3, the contract asks 3\n\n"
         "rungs per round by seed 1, 0, 1, the contract asks 1\n\n"
-        "chains compounding 2 of 3 (0.67), each reaching its rung at every round from 1 to 3\n\n"
+        "chains compounding 2 of 3 (0.67), each reaching its rung at every round from 1 to 3, "
+        "with discoveries at every round from 2\n\n"
         "| round | rung | kind | seeds |"
     )
     assert "\n## replace\n" in text

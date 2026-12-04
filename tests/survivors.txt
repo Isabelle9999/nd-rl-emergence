@@ -53,8 +53,8 @@ nd_sandbox.logic.minimal.x_rules__mutmut_82 equivalent: the prover reads any com
 nd_sandbox.logic.minimal.x_rules__mutmut_83 equivalent: the prover reads any compound hypothesis but A or O as an implication, so this tag only reaches the identity shortcut
 nd_sandbox.logic.search.x_cands__mutmut_14 equivalent: a repeated negation in the candidate list changes no set built from it
 nd_sandbox.logic.search.x_cands__mutmut_15 equivalent: a repeated negation in the candidate list changes no set built from it
-nd_sandbox.logic.search.x_search__mutmut_39 equivalent: budget=False is the default of Labels
-nd_sandbox.logic.search.x_search__mutmut_66 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
+nd_sandbox.logic.search.x_search__mutmut_75 equivalent: cut=False is the default of Labels
+nd_sandbox.logic.search.x_search__mutmut_93 equivalent: cut=False is the default of Labels
 nd_sandbox.logic.search.xǁFixǁlocal__mutmut_3 equivalent: only the truth of the value is read
 nd_sandbox.logic.search.xǁFixǁlocal__mutmut_8 equivalent: only the truth of the value is read
 nd_sandbox.logic.search.xǁFrameǁfind__mutmut_3 equivalent: a formula from an enclosing level is in the subproof's base, which delegates to that level
@@ -138,7 +138,6 @@ nd_sandbox.logic.search.xǁSearchǁreach__mutmut_29 search heuristic: with this 
 nd_sandbox.logic.search.xǁSearchǁreach__mutmut_5 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁreach__mutmut_6 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁreach__mutmut_7 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
-nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_4 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_40 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_44 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁsolve__mutmut_50 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents

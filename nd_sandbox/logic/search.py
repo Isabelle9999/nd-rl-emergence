@@ -25,6 +25,8 @@ class Labels(NamedTuple):
     nesting: int
     proofs: tuple[str, ...]
     budget: bool = False
+    longer: tuple[str, ...] = ()
+    cut: bool = False
 
 
 Then = Callable[[St, int], None]
@@ -513,6 +515,7 @@ def search(
     max_lines: int = MAX_LINES,
     budget: int = BUDGET,
     negelim: bool = True,
+    longer: bool = False,
 ) -> Labels:
     s = Search(goal, prems, budget, negelim)
     n = nesting(goal, prems, negelim)
@@ -520,7 +523,15 @@ def search(
         for size in range(max(len(prems), 1), max_lines + 1):
             s.run(size)
             if s.found:
-                return Labels(True, size, n, tuple(sorted(s.found)), False)
+                proofs, cut = tuple(sorted(s.found)), False
+                # one line more, on the same budget, even past max_lines
+                try:
+                    if longer:
+                        s.run(size + 1)
+                except BudgetError:
+                    cut = True
+                more = tuple(sorted(set(s.found) - set(proofs)))
+                return Labels(True, size, n, proofs, False, more, cut)
     except BudgetError:
-        return Labels(False, 0, n, (), True)
-    return Labels(False, 0, n, (), False)
+        return Labels(False, 0, n, (), True, (), False)
+    return Labels(False, 0, n, (), False, (), False)

@@ -208,7 +208,7 @@ def estimate_loss(
             ix = torch.randint(len(rows[1]) - 1, (c["batch_size"],), generator=ge)
             x, y = batch(rows, ix, c["device"])
             with ctx:
-                _, loss, _ = model(x, y)
+                _, loss = model(x, y)
             assert loss is not None
             losses[k] = loss.item()
         res[split] = losses.mean().item()
@@ -417,7 +417,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             ix = torch.cat([a, rest])
             x, y = batch(mix, ix, c["device"])
             with ctx:
-                _, loss, _ = model(x, y)
+                _, loss = model(x, y)
             assert loss is not None
             (loss / c["gradient_accumulation_steps"]).backward()
         if c["grad_clip"] != 0.0:

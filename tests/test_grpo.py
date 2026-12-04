@@ -2,6 +2,7 @@
 normalizer, the reference penalty, reward from check alone, the halt on an unsound acceptance,
 one update against the advantages"""
 
+import ast
 import hashlib
 import json
 import math
@@ -23,7 +24,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
-from nd_sandbox.eval import figures, passk
+from nd_sandbox.eval import figures, passk, sweep
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import covers, key, show
@@ -43,7 +44,7 @@ ABLATIONS = ("abl_group.py", "abl_temp.py", "abl_kl.py", "abl_rho.py", "abl_clip
 NOPROBE = (
     "import torch\ndef boom():\n    raise RuntimeError('cuda probed')\n"
     "torch.cuda.is_available = boom\nfrom nd_sandbox.rl import grpo\n"
-    "print(grpo.CONFIG['device'], grpo.CONFIG['dtype'])"
+    "print(grpo.CONFIG['device'], 'dtype' in grpo.CONFIG)"
 )
 # no openmp pool for a forked mutant run to inherit
 torch.set_num_threads(1)
@@ -839,6 +840,83 @@ def test_last_eval(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.
     assert [e["B"] for e in run["evals"]] == [0, 32, 48]
 
 
+def test_float32_rollouts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    seen: list[tuple[bool, set[torch.dtype]]] = []
+    real = grpo.rollout
+
+    def roll(model: GPT, *a: Any) -> Batch:
+        on = torch.is_autocast_enabled() or torch.is_autocast_enabled("cpu")
+        seen.append((on, {p.dtype for p in model.parameters()}))
+        return real(model, *a)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("autocast")
+
+    monkeypatch.setattr(torch, "autocast", boom)
+    monkeypatch.setattr(grpo, "rollout", roll)
+    run = grpo.train(config(data, ck, tmp_path / "a"))
+    # four evals of four theorems in chunks of 3, 3 and 2, then three training steps
+    assert len(seen) == 4 * 4 * 3 + 3
+    assert all(x == (False, {torch.float32}) for x in seen)
+    assert run["dtype"] == "float32"
+    with pytest.raises(ValueError, match="unknown config key: dtype"):
+        config(data, ck, tmp_path / "b", "--dtype=bfloat16")
+
+    # no autocast in the source, the cuda path included
+    def casts(src: str) -> list[ast.AST]:
+        return [
+            n
+            for n in ast.walk(ast.parse(src))
+            if (isinstance(n, ast.Attribute) and n.attr == "autocast")
+            or (isinstance(n, ast.Name) and n.id == "autocast")
+            or (isinstance(n, ast.alias) and n.name == "autocast")
+        ]
+
+    for f in (grpo.__file__, rl.__file__):
+        assert not casts(Path(f).read_text(encoding="utf-8")), f
+    for src in (
+        "c = torch.autocast(d, dtype=torch.bfloat16) if d == 'cuda' else nullcontext()",
+        "with torch.amp.autocast('cuda'):\n    pass",
+        "from torch import autocast\nwith autocast('cuda'):\n    pass",
+        "from torch import autocast as a",
+    ):
+        assert casts(src), src
+
+
+def test_kept_policies(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    out = tmp_path / "a"
+    run = grpo.train(config(data, ck, out))
+    names = sorted(p.name for p in out.glob("ckpt*.pt"))
+    assert names == ["ckpt-0.pt", "ckpt-1.pt", "ckpt-2.pt", "ckpt-3.pt", "ckpt.pt"]
+    kept = [torch.load(out / f"ckpt-{i}.pt") for i in range(4)]
+    init, last = torch.load(ck), torch.load(out / "ckpt.pt")
+    for x in kept:
+        assert set(x) == {"model", "model_args"}
+        assert x["model_args"] == init["model_args"]
+
+    def same(a: dict[str, Tensor], b: dict[str, Tensor]) -> bool:
+        return a.keys() == b.keys() and all(torch.equal(v, b[k]) for k, v in a.items())
+
+    # the policy as loaded, then as it stands at each eval
+    assert same(kept[0]["model"], init["model"])
+    assert same(kept[3]["model"], last["model"])
+    assert not same(kept[0]["model"], kept[3]["model"])
+    assert [e["policy"] for e in run["evals"]] == [sha(out / f"ckpt-{i}.pt") for i in range(4)]
+    # one run per directory, a kept policy alone too
+    b = tmp_path / "b"
+    b.mkdir()
+    shutil.copy(out / "ckpt-0.pt", b)
+    disk = (b / "ckpt-0.pt").read_bytes()
+    with pytest.raises(ValueError, match=re.escape(f"{b}: ckpt-0.pt exists")):
+        grpo.train(config(data, ck, b))
+    assert (b / "ckpt-0.pt").read_bytes() == disk
+    assert not (b / "run.json").exists()
+
+
 def test_driver_halts_unsound(
     home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1171,7 +1249,32 @@ def test_configs():
     assert base["rl_n2.py"]["init"] == base["rl_n3.py"]["init"] == f"{m['out_dir']}/ckpt.pt"
 
 
+def test_run_settings():
+    cfg = grpo.CONFIG
+    assert cfg["eval_interval"] == 128
+    for r in RUNGS:
+        assert sft.configure([str(CONFIGS / r)], cfg)["eval_interval"] == 128
+        for a in ABLATIONS:
+            assert sft.configure([str(CONFIGS / r), str(CONFIGS / a)], cfg)["eval_interval"] == 128
+    over = [str(CONFIGS / "rl_n2.py"), str(CONFIGS / "lr_sweep.py")]
+    s = sft.configure(over, cfg)
+    assert (s["max_steps"], s["seed"], s["bucket"], s["eval_split"]) == (256, 0, "n2", "rl-train")
+    assert s["learning_rate"] == cfg["learning_rate"]
+    assert s["out_dir"].startswith("runs/sweep/")
+    runs = [
+        sft.configure([*over, f"--learning_rate={x}", f"--out_dir=runs/sweep/lr-{x}"], cfg)
+        for x in sweep.RATES
+    ]
+    assert [x["learning_rate"] for x in runs] == list(sweep.RATES)
+    assert len({x["out_dir"] for x in runs}) == len(runs)
+    # the rate and output directory alone
+    rest = [{k: v for k, v in x.items() if k not in sweep.FREE} for x in [s, *runs]]
+    assert all(x == rest[0] for x in rest)
+    n = sft.configure([str(CONFIGS / "rl_n2.py"), str(CONFIGS / "baseline.py")], cfg)
+    assert grpo.budget(s) <= n["p_samples"]
+
+
 def test_import_no_cuda_probe():
     # a forked mutant run inherits what the import set up
     r = subprocess.run([sys.executable, "-c", NOPROBE], capture_output=True, text=True, check=True)
-    assert r.stdout.split() == ["cuda", "bfloat16"]
+    assert r.stdout.split() == ["cuda", "False"]

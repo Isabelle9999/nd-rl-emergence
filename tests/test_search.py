@@ -11,7 +11,7 @@ from nd_sandbox.logic.formulas import RENAME, Formula, parse, parts
 from nd_sandbox.logic.fuzz import PARAMS
 from nd_sandbox.logic.generator import sample as draw
 from nd_sandbox.logic.minimal import needs_negelim
-from nd_sandbox.logic.search import Fix, Labels, nesting, search, witness
+from nd_sandbox.logic.search import BUDGET, Fix, Labels, Search, nesting, search, witness
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
 
@@ -104,6 +104,75 @@ def test_unknown():
     assert search(parse("I p p"), [], max_lines=2).lines == 2
     assert nesting(parse("q"), [parse("p")]) == -1
     assert nesting(parse("p"), [parse("N N p")], negelim=False) == -1
+
+
+def test_longer():
+    # the same labels, and the proofs one line longer apart from them
+    full = cuts = 0
+    for path in POS:
+        g, ps = sequent(proof(path))
+        got = search(g, ps)
+        more = search(g, ps, longer=True)
+        assert more[:4] == got[:4]
+        assert (got.longer, got.cut) == ((), False)
+        assert more.longer == tuple(sorted(set(more.longer)))
+        assert not set(more.longer) & set(more.proofs)
+        for x in more.longer:
+            assert check(x).ok, x
+            assert sequent(x) == (g, ps)
+            assert shape(x)[0] == got.lines + 1
+        cuts += more.cut
+        full += bool(more.longer)
+    # ore-derived-disjunction alone, cut at the budget
+    assert (full, cuts) == (1, 1)
+
+
+# p and q, p -> q |- q: and elimination, or both conjuncts through implication elimination
+AND = (parse("q"), [parse("A p q"), parse("I p q")])
+
+
+def test_longer_text():
+    got = search(*AND, longer=True)
+    assert (got.lines, got.proofs) == (
+        3,
+        ("GOAL q PREMS A p q ; I p q ; START 1 A p q PREM . 2 I p q PREM . 3 q ANDE 1 . QED",),
+    )
+    assert got.longer == (
+        "GOAL q PREMS A p q ; I p q ; START 1 A p q PREM . 2 I p q PREM . 3 p ANDE 1 . "
+        "4 q IMPE 2 3 . QED",
+    )
+    assert check(got.longer[0]).ok
+    assert shape(got.longer[0]) == (4, 0)
+    # not listed unless asked
+    assert search(*AND) == got._replace(longer=())
+    # two, found in the other order
+    head = "GOAL q PREMS A p q ; I r q ; I p q ; A r q ; START 1 A p q PREM . 2 I r q PREM . "
+    two = search(parse("q"), [parse(x) for x in ("A p q", "I r q", "I p q", "A r q")], longer=True)
+    assert two.longer == (
+        f"{head}3 I p q PREM . 4 A r q PREM . 5 p ANDE 1 . 6 q IMPE 3 5 . QED",
+        f"{head}3 I p q PREM . 4 A r q PREM . 5 r ANDE 4 . 6 q IMPE 2 5 . QED",
+    )
+
+
+def test_longer_budget():
+    # the ticks l* takes: the run one line longer is cut at its first step
+    g, ps = AND
+    s = Search(g, ps, BUDGET, True)
+    for size in range(len(ps), 4):
+        s.run(size)
+    t = s.ticks
+    got = search(g, ps, budget=t, longer=True)
+    assert (got.known, got.lines, got.budget, got.cut) == (True, 3, False, True)
+    assert got.proofs == search(g, ps).proofs
+    assert got.longer == ()
+    assert search(g, ps, longer=True).cut is False
+    assert search(g, ps, budget=t - 1)[:5] == (False, 0, 0, (), True)
+
+
+def test_longer_past_max_lines():
+    got = search(*AND, max_lines=3, longer=True)
+    assert got.lines == 3
+    assert got.longer == search(*AND, longer=True).longer != ()
 
 
 @pytest.mark.parametrize(

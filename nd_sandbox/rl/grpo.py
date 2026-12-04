@@ -4,7 +4,8 @@ separate low and high clip ranges, the reference penalty off by default; what a 
 successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
 covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
 intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
-it with its proof, every accepted training proof of a frontier row in a proofs file beside it
+it with its proof, every accepted training proof of a frontier row in a proofs file beside it, the
+policy's weights kept at every eval; the run samples, scores and updates in float32
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
 
@@ -14,7 +15,6 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
-from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,7 @@ from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
-from nd_sandbox.model.sft import DTYPES, git, save
+from nd_sandbox.model.sft import git, save
 from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
@@ -71,7 +71,7 @@ kl = 0.0
 std = False
 max_steps = 1024
 # eval
-eval_interval = 64
+eval_interval = 128
 # at least the contract's rl-test minimum on n2 and rule
 eval_take = 450
 # one split of the take, '' all
@@ -81,7 +81,6 @@ p_temperature = 1.0
 eval_chunk = 200
 # system, no cuda probe on import
 device = "cuda"
-dtype = "bfloat16"
 
 CONFIG = {
     k: v
@@ -329,18 +328,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"std over a group of {c['group']}")
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
-    # one run per directory
-    for f in ("run.json", "ckpt.pt", "proofs.jsonl"):
+    # one run per directory, kept policies too
+    pol = sorted(p.name for p in out.glob("ckpt-*.pt"))
+    for f in ("run.json", "ckpt.pt", "proofs.jsonl", *pol):
         if (out / f).exists():
             raise ValueError(f"{out}: {f} exists")
     device_type = "cuda" if "cuda" in c["device"] else "cpu"
-    # float32 on cpu
-    dt = c["dtype"] if device_type == "cuda" else "float32"
-    if dt not in DTYPES:
-        raise ValueError(f"dtype {dt}, not one of {', '.join(DTYPES)}")
-    if dt == "bfloat16" and not torch.cuda.is_bf16_supported():
-        raise ValueError("bfloat16 is not supported on this device")
-    ctx = nullcontext() if dt == "float32" else torch.autocast(device_type, dtype=DTYPES[dt])
     # data before anything is written, so a tripped assertion leaves no run file
     data = Path(c["data_dir"])
     held, sums, tests = heldout(data)
@@ -411,7 +404,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "data": info,
         "seed": c["seed"],
         "device": c["device"],
-        "dtype": dt,
+        "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),
         **env,
         "B": 0,
         "steps": [],
@@ -450,8 +443,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             while n < c["p_samples"]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
-                with ctx:
-                    b = rollout(model, [r], m, tp, model.config.block_size, ge)
+                b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
                 k += int(scored(b, [r], it).sum())
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
@@ -478,12 +470,15 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 },
                 out / "ckpt.pt",
             )
+            # the policy alone, for the probes
+            p = out / f"ckpt-{it}.pt"
+            torch.save({"model": model.state_dict(), "model_args": asdict(model.config)}, p)
+            run["evals"][-1]["policy"] = hashlib.sha256(p.read_bytes()).hexdigest()
             save(out / "run.json", run)
         if it == c["max_steps"]:
             break
         prompts = mix.draw(c["n_prompts"])
-        with ctx:
-            b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
+        b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
         # the guard halts here, nothing scored after it
         rew = scored(b, prompts, it)
         # one checker call per rollout
@@ -494,9 +489,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         keep(out / "proofs.jsonl", kept, b, rew, prompts, it, run["B"])
         # counted, still rewarded
         cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
-        with torch.no_grad(), ctx:
+        with torch.no_grad():
             ent = logps(model, b, c["temperature"])[1]
-        # float32, no backward under autocast
+        # in float32, the policy that sampled
         x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
         s = stats(b, rew, ent, prompts)
         run["steps"].append({"step": it, "B": run["B"], "loss": x, **s, "covered": cov})

@@ -178,6 +178,8 @@ def gather(c: dict[str, Any]) -> str:
     known(v, t)
     if t == 1:
         raise ValueError("round 1 has no discoveries")
+    if t > len(RUNGS):
+        raise ValueError(f"round {t}, the ladder has {len(RUNGS)} rungs")
     got = [discoveries(c, k) for k in range(augment.SEEDS)]
     fs = [Path(c["data_dir"]) / seeded(v, t, k) for k in range(augment.SEEDS)]
     raws = [augment.lines(rows) for rows, _ in got]
@@ -198,6 +200,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     v, t, dev, dd = c["variant"], c["t"], c["device"], c["data_dir"]
     root = Path(c["out_dir"])
     d = where(root, v, t)
+    # a clean tree before anything is read or run
+    st = git("status", "--porcelain")
+    if st:
+        raise ValueError(f"{d.name}: not from a clean tree")
     if t > len(RUNGS):
         raise ValueError(f"round {t}, the ladder has {len(RUNGS)} rungs")
     # one round per directory, no resume
@@ -255,7 +261,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "variant": "shared" if t <= SHARED else v,
         "config": c,
         "commit": git("rev-parse", "HEAD"),
-        "clean": git("status", "--porcelain") == "",
+        "clean": st == "",
         "changed": changed,
         "init": init,
         "chains": chains,
@@ -263,6 +269,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     }
     d.mkdir(parents=True, exist_ok=True)
     save(d / "round.json", run)
+    # baseline run by start sha256
+    bases: dict[str, str] = {}
     for k, x in enumerate(chains):
         start = Path(c["init"])
         # a seed with no discoveries runs from the init, as in round 1
@@ -277,14 +285,14 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         x["start"] = {"path": str(start), "sha256": sha(start)}
         save(d / "round.json", run)
         # the start sampled on the rung's rl-test theorems with no update, so reach is per chain;
-        # round 1's one start sampled once
-        if t >= 2 or k == 0:
+        # one start sampled once, round 1's and the init of the chains without discoveries
+        sh = x["start"]["sha256"]
+        if sh not in bases:
             o = d / f"base-{bucket}-{k}"
             args = [rl, c["baseline"], f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
             grpo.train(sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG))
-            x["base"] = str(o)
-        else:
-            x["base"] = chains[0]["base"]
+            bases[sh] = str(o)
+        x["base"] = bases[sh]
         save(d / "round.json", run)
         # the rung's config but for these keys, so b is the same in every chain
         o = d / f"rl-{k}"

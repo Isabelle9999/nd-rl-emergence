@@ -503,6 +503,7 @@ class Stand:
         self.diff = "docs/data.md"
         # the files changed since a commit, by commit
         self.diffs: dict[str, str] = {}
+        self.status = ""
         self.calls: list[tuple[str, ...]] = []
 
     def train_sft(self, c: dict[str, Any]) -> dict[str, Any]:
@@ -524,7 +525,7 @@ class Stand:
         self.calls.append(a)
         if a[0] == "diff":
             return self.diffs.get(a[2], self.diff)
-        return {"rev-parse": "1" * 40, "status": ""}[a[0]]
+        return {"rev-parse": "1" * 40, "status": self.status}[a[0]]
 
 
 def stood(mp: pytest.MonkeyPatch, data: Path) -> Stand:
@@ -716,6 +717,71 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert run["chains"][0]["start"]["path"] == str(d / "sft-0" / "ckpt.pt")
 
 
+def test_zero_rows_share_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    # seeds 1 and 2 discover nothing in round 1
+    write(root / "round-1", data, {0: [(proof("contraposition"), 1)]}, start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(run, dict)
+    d = root / "round-2"
+    # seed 0's own start, and the init sampled once at seed 1 for both chains from it
+    bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
+    assert [(Path(c["out_dir"]).name, c["init"], c["seed"]) for c in bases] == [
+        ("base-n2-long-0", str(d / "sft-0" / "ckpt.pt"), 0),
+        ("base-n2-long-1", str(init), 1),
+    ]
+    assert [ch["base"] for ch in run["chains"]] == [
+        str(d / "base-n2-long-0"),
+        str(d / "base-n2-long-1"),
+        str(d / "base-n2-long-1"),
+    ]
+    assert [ch["start"]["sha256"] for ch in run["chains"][1:]] == [sha(init)] * 2
+    # each chain its own rl run and probe
+    rls = [Path(c["out_dir"]).name for c in x.rl if not Path(c["out_dir"]).name.startswith("base-")]
+    assert rls == [n for s in range(SEEDS) for n in (f"rl-{s}", f"next-n3-{s}")]
+
+
+def test_dirty_refused_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    write(root / "round-1", data, every((proof("contraposition"), 1)), start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    x.status = " M nd_sandbox/rl/grpo.py"
+    for r, t in ((tmp_path / "fresh", 1), (root, 2)):
+        with pytest.raises(ValueError, match=re.escape(f"round-{t}: not from a clean tree")):
+            rounds.main(argv(r, data, "accumulate", t, *base))
+        assert not rounds.where(r, "accumulate", t).exists()
+    # the status asked before anything else, no run started
+    assert x.calls == [("status", "--porcelain")] * 2
+    assert (x.sft, x.rl) == ([], [])
+    x.status = ""
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(run, dict)
+    assert run["clean"] is True
+
+
 def test_rung_per_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(ROOT)
     assert [b for b, _ in rounds.RUNGS] == ["n2", "n2-long", "n3"]
@@ -754,9 +820,11 @@ def test_rung_per_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert [ch["next"] for ch in run["chains"]] == [
             [str(d / f"next-{n}-{s}") for n in nb] for s in range(SEEDS)
         ]
-    with pytest.raises(ValueError, match=re.escape("round 4, the ladder has 3 rungs")):
-        rounds.main(argv(root, data, "accumulate", 4, *base))
+    for over in (["--collect=True"], []):
+        with pytest.raises(ValueError, match=re.escape("round 4, the ladder has 3 rungs")):
+            rounds.main(argv(root, data, "accumulate", 4, *base, *over))
     assert not rounds.where(root, "accumulate", 4).exists()
+    assert not list(data.glob("h3-accumulate-4-*"))
 
 
 def test_init_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -916,6 +984,9 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return out
 
     monkeypatch.setattr(grpo.Mixture, "draw", draw)
+    # the driver's tree clean, so the round runs on a working copy with edits
+    gt = rounds.git
+    monkeypatch.setattr(rounds, "git", lambda *a: "" if a[0] == "status" else gt(*a))
     root = tmp_path / "h3"
     run = rounds.main(
         [

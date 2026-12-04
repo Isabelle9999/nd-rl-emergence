@@ -211,17 +211,19 @@ def tree(
         commit = str(t) * 40
         rung = rounds.RUNGS[t - 1][0]
         chains: list[dict[str, Any]] = []
+        bases: dict[Path, Path] = {}
         for k, n in enumerate(ks_all[d.name]):
             f = rounds.seeded(v, t, k)
             tuned = t >= 2 and (d.name, k) not in empty
             start = sup(d, k, f, init, commit) if tuned else init
             p = d / f"rl-{k}"
             rl(p, k, n, rung, start, commit)
-            # round 1's one start sampled once
-            bp = d / f"base-{rung}-{k if t >= 2 else 0}"
-            if t >= 2 or k == 0:
+            # one start sampled once: round 1's, and the init of a round's chains without any
+            if start not in bases:
+                bases[start] = d / f"base-{rung}-{k}"
                 cs = {x: base.get((d.name, k), {"a": 1}).get(x, 0) for x in "abc"}
-                probe(bp, k, rung, start, commit, cs, BASE_N)
+                probe(bases[start], k, rung, start, commit, cs, BASE_N)
+            bp = bases[start]
             ns: list[Path] = []
             for b, _ in rounds.RUNGS[t : t + 1]:
                 ns.append(d / f"next-{b}-{k}")
@@ -416,6 +418,19 @@ def test_chain_without_discoveries(tmp_path: Path):
     assert [z["both"] for z in rep["round"][2]["reach"]["rows"]] == [0, 1, 1]
     assert rep["rungs per round"] == [0, 0, 0]
     assert rep["compounded"] == {"found": 0, "fraction": 0.0}
+    # replace-3's seeds 0 and 2 from the init: one baseline, read as round 1's
+    root = tmp_path / "both"
+    tree(root, empty={("replace-3", 0), ("replace-3", 2)})
+    assert sorted(p.name for p in (root / "replace-3").glob("base-*")) == [
+        "base-n3-0",
+        "base-n3-1",
+    ]
+    r3 = h3.h3(root)["h3"][1]["round"][2]
+    assert [m["rows"] for m in r3["runs"]] == [0, 21, 0]
+    assert [z["N"] for z in r3["reach"]["rows"]] == [BASE_N] * 3
+    full = h3.h3(tmp_path / "full")["h3"][1]["round"][2]
+    # the shared baseline's samples counted once
+    assert r3["cost"]["base"] == full["cost"]["base"] * 2 // 3
 
 
 def ctl(d: Path, init: Path, ks: dict[str, tuple[int, ...]]) -> None:

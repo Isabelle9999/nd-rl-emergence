@@ -284,7 +284,8 @@ discoveries of every earlier round (`accumulate`) or of round t − 1 alone
 (`replace`), then runs RL at seed k from its fine-tuned model. A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
-its baseline, RL and probe start from the init as in round 1, so the round
+its baseline and RL start from the init as in round 1 and its probe from
+its own last RL policy, so the round
 and every other chain go on and its reach stays measured. No chain
 reads another seed's runs, so the fraction of seeds measures independent
 chains, not seeds of one shared model. RL uses the rung's config changed
@@ -301,7 +302,8 @@ later round's new skeleton of an earlier round's theorem kept. The files,
 one per seed (`h3-<t>-<k>.jsonl`, `h3-<variant>-<t>-<k>.jsonl` from round
 3), are written and their cards printed by one collect step, none written
 on a refusal and none for a seed with no rows, and the cards must be in
-`data.md` and committed before the round trains: the round refuses an init
+`data.md` and committed before the round trains: the round refuses a tree
+with uncommitted changes before it writes or runs anything, an init
 other than round 1's, a file other than the collection or not in the card,
 a file for a seed whose collection has no rows, and a commit that changes
 any file but `docs/data.md` since round t − 1's.
@@ -309,8 +311,10 @@ any file but `docs/data.md` since round t − 1's.
 Before RL, each chain's start checkpoint is sampled on the rung's RL-test
 theorems with the rung's config and the baseline's settings
 (`baseline.py`), as the H1 baseline of a rung is, so each chain's reach is
-bounded by its own start; in round 1 every chain starts from the one init,
-so its one baseline, at seed 0, is every chain's. After RL, each chain's
+bounded by its own start; chains of one start share one baseline, at the
+first such chain's seed: in round 1 every chain starts from the one init,
+so its one baseline, at seed 0, is every chain's, and from round 2 so do
+the chains without discoveries. After RL, each chain's
 policy kept at its last eval is sampled `p_next` times per RL-test theorem
 on the next rung, rung t + 1, with no update and the baseline's settings;
 the last round probes none. `round.json` in the round's directory names
@@ -691,13 +695,16 @@ sampled from the supervised model per theorem.
   from more than one commit, a seed trained or scored twice, a seed trained
   with another config or other data than its condition's, a checkpoint
   changed since scoring, and a file scored two ways.
-- RL rungs (`n2`, `n3` and `rule`): at least `RL_TEST_MIN` RL-test
+- RL rungs (`n2`, `n3` and `rule` for H1): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
-  buckets beyond `K_TRAIN` are not rungs and have no minimum. Every RL
-  seed of a rung starts from one supervised checkpoint and shares its one
-  baseline, that checkpoint sampled N times per theorem on the same bucket
-  file, on the RL-test theorems alone of the take the runs evaluate
-  (`eval_split` in `configs/baseline.py`). `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
+  buckets beyond `K_TRAIN` are not H1 rungs and have no minimum. Every RL
+  seed of an H1 rung starts from one supervised checkpoint and shares its
+  one baseline, that checkpoint sampled N times per theorem on the same
+  bucket file, on the RL-test theorems alone of the take the runs evaluate
+  (`eval_split` in `configs/baseline.py`). H3 also climbs `n2-long`, the
+  plan's ladder, nesting first and length second (see Compounding), with a
+  baseline per chain, since each chain starts from its own fine-tuned
+  model, and one for a round's chains that start from the init. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints
   or run with another config, run files from more than one commit, a

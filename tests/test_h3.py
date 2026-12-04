@@ -1,0 +1,1025 @@
+"""the h3 table, figure and saturation analysis from round files written by hand in the round
+driver's shape, round t on rung t, each seed a chain: reach of each round's rung per chain, the
+chains that compound and plateau, saturation from the point on the rung a plateau fails, the
+labels, the next rung, the compute, the chain refused, the command"""
+
+import hashlib
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nd_sandbox.eval import figures, h2, h3
+from nd_sandbox.eval.contract import (
+    AUG_PASSES,
+    AUG_SHARE,
+    P_SAMPLES,
+    P_TEMPERATURE,
+    ROUNDS,
+    RUNGS_PER_ROUND,
+)
+from nd_sandbox.eval.reach import upper
+from nd_sandbox.model import sft
+from nd_sandbox.rl import rounds
+
+# rl-test theorems of its rung solved per chain; each chain reaches it from two, its start's
+# baseline accepting a
+SOLVED = {
+    "round-1": (2, 1, 2),
+    "round-2": (2, 2, 3),
+    "accumulate-3": (3, 3, 3),
+    "replace-3": (1, 2, 2),
+}
+ITERS = {"round-2": 5, "accumulate-3": 7, "replace-3": 6}
+# discovery rows of seed 0, one more per seed
+AUG = {"round-2": 10, "accumulate-3": 30, "replace-3": 20}
+ORDER = (("accumulate", 1), ("accumulate", 2), ("accumulate", 3), ("replace", 3))
+BUCKETS = [b for b, _ in rounds.RUNGS]
+TAKE = {"n2": 450, "n2-long": 0, "n3": 0}
+P_NEXT = 1000
+# samples per theorem of each baseline, at least b
+BASE_N = 400
+
+
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def digest(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def entry(f: str, rows: int = 12) -> dict[str, Any]:
+    return {"path": f"data/{f}", "rows": rows, "sha256": sha(f)}
+
+
+def buckets() -> dict[str, Any]:
+    # every held-out bucket, as rl records them
+    return {b: entry(f"{b}.jsonl") for b in BUCKETS}
+
+
+@pytest.fixture(autouse=True)
+def few(monkeypatch: pytest.MonkeyPatch) -> None:
+    # three rl-test theorems per run file here
+    monkeypatch.setattr(h2, "RL_TEST_MIN", 3)
+    monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+
+
+@pytest.fixture(autouse=True)
+def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the buckets and each chain's discoveries
+    md = tmp_path / "card.md"
+    fs = [(f"{b}.jsonl", 12) for b in BUCKETS]
+    fs += [
+        (rounds.seeded(v, t, k), AUG[rounds.where(tmp_path, v, t).name] + k)
+        for v, t in ORDER[1:]
+        for k in range(3)
+    ]
+    md.write_text("".join(f"| {f} | {n} | `{sha(f)}` |\n" for f, n in fs), "utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+
+
+def write(d: Path, r: dict[str, Any], name: str = "run.json") -> None:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(json.dumps(r, indent=2), encoding="utf-8")
+
+
+def edit(path: Path, f: Any) -> None:
+    r = json.loads(path.read_text(encoding="utf-8"))
+    f(r)
+    path.write_text(json.dumps(r), encoding="utf-8")
+
+
+def rl(out: Path, seed: int, k: int, b: str, start: Path, commit: str) -> None:
+    # k of a, b, c solved at the last eval, the next one reached; a reached at step 0 on odd seeds
+    last = {x: 150 if i < k else 5 if i == k else 0 for i, x in enumerate("abc")}
+    evals = ({"a": seed % 2, "b": 0, "c": 0, "d": 0}, {**last, "d": 0})
+    out.mkdir(parents=True)
+    pol = out / "ckpt-1.pt"
+    pol.write_bytes(f"policy {out}".encode())
+    c = {"bucket": b, "init": str(start), "seed": seed, "out_dir": str(out), "max_steps": 1}
+    c |= {"eval_take": TAKE[b], "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE, "group": 4}
+    r = {
+        "config": c,
+        "commit": commit,
+        "clean": True,
+        "init": {"path": str(start), "sha256": digest(start)},
+        "data": buckets(),
+        "seed": seed,
+        "B": 100,
+        "evals": [
+            {
+                "step": i,
+                "B": 100 * i,
+                "temperature": P_TEMPERATURE,
+                "theorem": {
+                    x: {"split": "rl-train" if x == "d" else "rl-test", "n": P_SAMPLES, "c": n}
+                    for x, n in e.items()
+                },
+                "policy": digest(pol) if i else sha(f"policy {out} 0"),
+            }
+            for i, e in enumerate(evals)
+        ],
+        "first": {},
+        "covered": {},
+    }
+    write(out, r)
+    (out / "proofs.jsonl").write_bytes(f"{out}\n".encode())
+
+
+def probe(
+    out: Path, seed: int, b: str, pol: Path, commit: str, cs: dict[str, int], n: int = P_NEXT
+) -> None:
+    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each
+    cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
+    r = {
+        "config": {**cfg, "eval_take": TAKE[b], "p_samples": n, "p_temperature": P_TEMPERATURE},
+        "commit": commit,
+        "clean": True,
+        "init": {"path": str(pol), "sha256": digest(pol)},
+        "data": buckets(),
+        "seed": seed,
+        "B": 0,
+        "evals": [
+            {
+                "step": 0,
+                "B": 0,
+                "temperature": P_TEMPERATURE,
+                "theorem": {x: {"split": "rl-test", "n": n, "c": c} for x, c in cs.items()},
+                "policy": sha(f"{out}"),
+            }
+        ],
+        "first": {},
+        "covered": {},
+    }
+    write(out, r)
+
+
+def sup(d: Path, k: int, f: str, init: Path, commit: str) -> Path:
+    # seed k's fine-tune of sft-m on its discoveries, in sft's run file shape
+    o = d / f"sft-{k}"
+    cfg = {
+        "seed": k,
+        "out_dir": str(o),
+        "init": str(init),
+        "arm": "",
+        "aug_file": f,
+        "aug_share": AUG_SHARE,
+        "aug_passes": AUG_PASSES,
+        "n_layer": 6,
+        "max_iters": ITERS[d.name],
+        "lr_decay_iters": ITERS[d.name],
+        "batch_size": 4,
+        "gradient_accumulation_steps": 2,
+    }
+    aug = {**entry(f, AUG[d.name] + k), "tokens": 30, "share": 0.25, "passes": AUG_PASSES}
+    aug["steps"] = ITERS[d.name]
+    r = {
+        "config": cfg,
+        "commit": commit,
+        "clean": True,
+        "stopped": "max_iters",
+        "seed": k,
+        "init": {"path": str(init), "sha256": digest(init)},
+        "data": {"train": entry("train.jsonl", 100), "val": entry("val.jsonl", 10), "aug": aug},
+    }
+    write(o, r)
+    ck = o / "ckpt.pt"
+    ck.write_bytes(f"sft {d.name} {k}".encode())
+    return ck
+
+
+def tree(
+    root: Path,
+    solved: dict[str, tuple[int, ...]] | None = None,
+    hits: dict[tuple[str, int], int] | None = None,
+    base: dict[tuple[str, int], dict[str, int]] | None = None,
+    empty: set[tuple[str, int]] | None = None,
+) -> None:
+    # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, each chain's policy
+    # probed on the next rung, hits accepted of each of its theorems; each chain's baseline
+    # accepting a, or base's; the chains of empty with no discoveries, so from the init
+    ks_all = {**SOLVED, **(solved or {})}
+    hits, base, empty = hits or {}, base or {}, empty or set()
+    init = root.with_name(f"{root.name}-sft-m.pt")
+    init.write_bytes(b"sft-m")
+    for v, t in ORDER:
+        d = rounds.where(root, v, t)
+        commit = str(t) * 40
+        rung = rounds.RUNGS[t - 1][0]
+        chains: list[dict[str, Any]] = []
+        bases: dict[Path, Path] = {}
+        for k, n in enumerate(ks_all[d.name]):
+            f = rounds.seeded(v, t, k)
+            tuned = t >= 2 and (d.name, k) not in empty
+            start = sup(d, k, f, init, commit) if tuned else init
+            p = d / f"rl-{k}"
+            rl(p, k, n, rung, start, commit)
+            # one start sampled once: round 1's, and the init of a round's chains without any
+            if start not in bases:
+                bases[start] = d / f"base-{rung}-{k}"
+                cs = {x: base.get((d.name, k), {"a": 1}).get(x, 0) for x in "abc"}
+                probe(bases[start], k, rung, start, commit, cs, BASE_N)
+            bp = bases[start]
+            ns: list[Path] = []
+            for b, _ in rounds.RUNGS[t : t + 1]:
+                ns.append(d / f"next-{b}-{k}")
+                c = dict.fromkeys("pqr", hits.get((d.name, k), 0))
+                probe(ns[-1], k, b, p / "ckpt-1.pt", commit, c)
+            read = [
+                {
+                    "round": e,
+                    "path": str(q),
+                    "run": digest(q / "run.json"),
+                    "proofs": digest(q / "proofs.jsonl"),
+                }
+                for e in rounds.earlier(v, t)
+                for q in [Path(rounds.state(rounds.where(root, v, e))["chains"][k]["rl"])]
+            ]
+            chains.append(
+                {
+                    "seed": k,
+                    "read": read,
+                    "data": None if t == 1 else entry(f, AUG[d.name] + k) if tuned else rounds.NONE,
+                    "sft": str(d / f"sft-{k}") if tuned else None,
+                    "start": {"path": str(start), "sha256": digest(start)},
+                    "base": str(bp),
+                    "rl": str(p),
+                    "next": [str(q) for q in ns],
+                }
+            )
+        r = {
+            "t": t,
+            "variant": "shared" if t <= rounds.SHARED else v,
+            "config": {"variant": v, "t": t, "p_next": P_NEXT},
+            "commit": commit,
+            "clean": True,
+            "changed": ["docs/data.md"] if t >= 2 else [],
+            "init": {"path": str(init), "sha256": digest(init)},
+            "chains": chains,
+            "finished": True,
+        }
+        write(d, r, "round.json")
+
+
+# two chains from round 2 on
+TWO = {"round-2": (2, 2), "accumulate-3": (3, 3), "replace-3": (1, 2)}
+
+
+def test_reach(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    f = h3.h3(root)
+    acc, rep = f["h3"]
+    assert [(x["variant"], x["rounds"], x["required"]) for x in f["h3"]] == [
+        ("accumulate", 3, ROUNDS),
+        ("replace", 3, ROUNDS),
+    ]
+    assert [r["dir"] for r in acc["round"]] == ["round-1", "round-2", "accumulate-3"]
+    assert [r["dir"] for r in rep["round"]] == ["round-1", "round-2", "replace-3"]
+    # per chain, by hand: solved and accepted any
+    want = {
+        "round-1": ([2 / 3, 1 / 3, 2 / 3], [1.0, 2 / 3, 1.0]),
+        "round-2": ([2 / 3, 2 / 3, 1.0], [1.0, 1.0, 1.0]),
+        "accumulate-3": ([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]),
+        "replace-3": ([1 / 3, 2 / 3, 2 / 3], [2 / 3, 1.0, 1.0]),
+    }
+    start = [0.0, 1 / 3, 0.0]
+    for x in (acc, rep):
+        for r in x["round"]:
+            solved, acc_any = want[r["dir"]]
+            assert [m["seed"] for m in r["runs"]] == [0, 1, 2]
+            assert [m["solved"] for m in r["runs"]] == solved
+            assert [m["accepted any"] for m in r["runs"]] == acc_any
+            assert [m["start"] for m in r["runs"]] == start
+            assert [m["B"] for m in r["runs"]] == [100] * 3
+            assert (r["seeds"], r["required"]) == (3, 3)
+            assert r["solved"] == h2.interval(solved)
+            assert r["accepted any"] == h2.interval(acc_any)
+            assert r["start"] == h2.interval(start)
+            assert r["commit"] == str(r["t"]) * 40
+    # each chain's own discoveries
+    want_rows = [[0, 0, 0], [10, 11, 12], [30, 31, 32]]
+    assert [[m["rows"] for m in r["runs"]] for r in acc["round"]] == want_rows
+    assert [r["rows"] for r in rep["round"]] == [0, 33, 63]
+    # the shared rounds alike in both
+    assert acc["round"][:2] == rep["round"][:2]
+    assert f["skipped"] == []
+    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 2 | 1 |" in h3.md(f)
+
+
+def test_rung_reach_per_chain(tmp_path: Path):
+    root = tmp_path / "h3"
+    # seed 1's start in round 2 accepts a and b, so its two solved are not both bounded
+    tree(root, base={("round-2", 1): {"a": 1, "b": 1}})
+    f = h3.h3(root)
+    acc, rep = f["h3"]
+    assert [(r["dir"], r["rung"]) for r in acc["round"]] == [
+        ("round-1", "n2"),
+        ("round-2", "n2-long"),
+        ("accumulate-3", "n3"),
+    ]
+    # per chain, by hand: solved, both bounded by its own start and solved, bounded
+    want = {
+        "round-1": ([2, 1, 2], [1, 0, 1], [2, 2, 2]),
+        "round-2": ([2, 2, 3], [1, 0, 2], [2, 1, 2]),
+        "accumulate-3": ([3, 3, 3], [2, 2, 2], [2, 2, 2]),
+        "replace-3": ([1, 2, 2], [0, 1, 1], [2, 2, 2]),
+    }
+    for x in (acc, rep):
+        for r in x["round"]:
+            solved, bs, bounded = want[r["dir"]]
+            n = sum(b >= 1 for b in bs)
+            assert r["reach"] == {
+                "rows": [
+                    {
+                        "seed": s,
+                        "B": 100,
+                        "N": BASE_N,
+                        "evaluated": 3,
+                        "bounded": bounded[s],
+                        "solved": solved[s],
+                        "both": bs[s],
+                    }
+                    for s in range(3)
+                ],
+                "found": n,
+                "fraction": n / 3,
+            }
+    # round 2's seed 1 solves as many as seed 0, yet does not reach against its own start
+    assert [m["solved"] for m in acc["round"][1]["runs"]][:2] == [2 / 3, 2 / 3]
+    text = h3.md(f)
+    row = r"^\| 2 \| n2-long \| length \| 3 of 3 \| 33 \|( [^|]+ \|){3} 2 of 3 \(0\.67\) \|"
+    assert re.search(row, text, re.M)
+    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 1 | 0 |" in text
+    # a baseline of fewer samples than b refused
+    root = tmp_path / "short"
+    tree(root)
+    for p in root.glob("*/base-*/run.json"):
+        edit(p, lambda r: [v.update(n=99) for v in r["evals"][0]["theorem"].values()])
+    with pytest.raises(ValueError, match="baseline N 99 below the budget 100"):
+        h3.h3(root)
+
+
+def test_compound_fraction(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    acc, rep = h3.h3(root)["h3"]
+    # reached per chain: round 1 0 and 2, round 2 all, accumulate-3 all, replace-3 1 and 2
+    assert (acc["rungs per round"], acc["rungs required"]) == ([1, 0, 1], RUNGS_PER_ROUND)
+    assert acc["compounded"] == {"found": 2, "fraction": 2 / 3}
+    assert rep["rungs per round"] == [0, 0, 1]
+    assert rep["compounded"] == {"found": 1, "fraction": 1 / 3}
+    text = h3.md(h3.h3(root))
+    assert "rungs per round by seed 1, 0, 1, the contract asks 1\n" in text
+    assert "chains compounding 2 of 3 (0.67), each reaching its rung at every round" in text
+    assert "chains compounding 1 of 3 (0.33)," in text
+    # two chains from round 2: not measured
+    root = tmp_path / "two"
+    tree(root, TWO)
+    for x in h3.h3(root)["h3"]:
+        assert x["rungs per round"] is None
+        assert x["compounded"] == {"found": None, "fraction": None}
+    assert "chains compounding not measured," in h3.md(h3.h3(root))
+    # fewer rounds than the contract's: not measured
+    root = tmp_path / "short"
+    tree(root)
+    for d in ("accumulate-3", "replace-3"):
+        shutil.rmtree(root / d)
+    for x in h3.h3(root)["h3"]:
+        assert x["rounds"] == 2
+        assert (x["rungs per round"], x["compounded"]["found"]) == (None, None)
+
+
+def test_chain_without_discoveries(tmp_path: Path):
+    # replace-3's seed 1 has none: no fine-tune, rl from round 1's init, still a chain
+    root = tmp_path / "h3"
+    tree(root, empty={("replace-3", 1)})
+    acc, rep = h3.h3(root)["h3"]
+    r3 = rep["round"][2]
+    assert [m["rows"] for m in r3["runs"]] == [20, 0, 22]
+    assert r3["rows"] == 42
+    # two fine-tunes of 6 iterations by 4 rows by 2 accumulation steps
+    assert r3["cost"]["rows"] == 96
+    assert (r3["reach"]["found"], r3["plateau"]["found"]) == (2, 1)
+    assert rep["compounded"] == {"found": 1, "fraction": 1 / 3}
+    # accumulate as with every chain fine-tuned
+    tree(tmp_path / "full")
+    assert acc["round"] == h3.h3(tmp_path / "full")["h3"][0]["round"]
+    assert "| 3 | 1 | 0 | 100 | 0.667 |" in h3.md(h3.h3(root))
+    # replace-3's seed 2, the one chain reaching every rung, has none: it does not compound
+    root = tmp_path / "late"
+    tree(root, empty={("replace-3", 2)})
+    rep = h3.h3(root)["h3"][1]
+    assert [m["rows"] for m in rep["round"][2]["runs"]] == [20, 21, 0]
+    assert [z["both"] for z in rep["round"][2]["reach"]["rows"]] == [0, 1, 1]
+    assert rep["rungs per round"] == [0, 0, 0]
+    assert rep["compounded"] == {"found": 0, "fraction": 0.0}
+    # replace-3's seeds 0 and 2 from the init: one baseline, read as round 1's
+    root = tmp_path / "both"
+    tree(root, empty={("replace-3", 0), ("replace-3", 2)})
+    assert sorted(p.name for p in (root / "replace-3").glob("base-*")) == [
+        "base-n3-0",
+        "base-n3-1",
+    ]
+    r3 = h3.h3(root)["h3"][1]["round"][2]
+    assert [m["rows"] for m in r3["runs"]] == [0, 21, 0]
+    assert [z["N"] for z in r3["reach"]["rows"]] == [BASE_N] * 3
+    full = h3.h3(tmp_path / "full")["h3"][1]["round"][2]
+    # the shared baseline's samples counted once
+    assert r3["cost"]["base"] == full["cost"]["base"] * 2 // 3
+
+
+def ctl(d: Path, init: Path, ks: dict[str, tuple[int, ...]]) -> None:
+    # the h1 rung runs from init, k solved per seed, each rung's baseline accepting a
+    for b, ns in ks.items():
+        for k, n in enumerate(ns):
+            rl(d / f"rl-{b}-{k}", k, n, b, init, "c" * 40)
+        probe(d / f"base-{b}", 0, b, init, "c" * 40, {"a": 1, "b": 0, "c": 0}, BASE_N)
+
+
+def test_control(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    init = tmp_path / "h3-sft-m.pt"
+    a, b = tmp_path / "rl-n2-long", tmp_path / "rl-n3"
+    ctl(a, init, {"n2-long": (1, 1, 2)})
+    ctl(b, init, {"n3": (2, 2, 2)})
+    f = h3.h3(root, [a, b])
+    for x in f["h3"]:
+        assert [r["control"] for r in x["round"]] == [
+            None,
+            {"seeds": 3, "found": 1, "fraction": 1 / 3},
+            {"seeds": 3, "found": 3, "fraction": 1.0},
+        ]
+    text = h3.md(f)
+    assert "| round | rung | reached | reached from sft-m alone |" in text
+    assert "| 1 | n2 | 2 of 3 (0.67) | not run |" in text
+    assert "| 2 | n2-long | 3 of 3 (1.00) | 1 of 3 (0.33) |" in text
+    assert "| 3 | n3 | 3 of 3 (1.00) | 3 of 3 (1.00) |" in text
+    assert "| 3 | n3 | 2 of 3 (0.67) | 3 of 3 (1.00) |" in text
+    # without a control the rest unchanged
+    g = h3.h3(root)
+    for x, y in zip(f["h3"], g["h3"], strict=True):
+        assert [r["control"] for r in y["round"]] == [None] * 3
+        assert [{**r, "control": None} for r in x["round"]] == y["round"]
+    assert "| 2 | n2-long | 3 of 3 (1.00) | not run |" in h3.md(g)
+    ret = h3.main([str(root), f"--out={tmp_path / 'o'}", "--control", str(a), str(b)])
+    assert ret == f
+    # two seeds: not measured
+    shutil.rmtree(a / "rl-n2-long-2")
+    assert "| 2 | n2-long | 3 of 3 (1.00) | not measured |" in h3.md(h3.h3(root, [a, b]))
+    other = tmp_path / "other.pt"
+    other.write_bytes(b"other")
+    c, e, t = tmp_path / "from-other", tmp_path / "config", tmp_path / "take"
+    ctl(c, other, {"n3": (2, 2, 2)})
+    ctl(e, init, {"n3": (2, 2, 2)})
+    for p in e.glob("rl-*/run.json"):
+        edit(p, lambda r: r["config"].update(group=8))
+    ctl(t, init, {"n3": (2, 2, 2)})
+    edit(t / "base-n3" / "run.json", lambda r: r["config"].update(eval_take=4))
+    for dirs, msg in (
+        ([b, b], f"{b}: a second control of n3"),
+        ([c], f"control rl on n3 at seed 0: init sha256 {digest(other)}, round 1's {digest(init)}"),
+        ([e], "control rl on n3 at seed 0: other config, take or data than the round's"),
+        ([t], "control base on n3 at seed 0: other config, take or data than the round's"),
+    ):
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.h3(root, dirs)
+
+
+def test_plateau(tmp_path: Path):
+    # the review's finding: round 2's solved low at or below round 1's mean, the old rule's
+    # plateau, though every chain reaches round 2's rung
+    root = tmp_path / "h3"
+    tree(root)
+    r1, r2, _ = h3.h3(root)["h3"][0]["round"]
+    assert r2["solved"]["low"] <= r1["solved"]["mean"]
+    assert (r2["reach"]["found"], r2["plateau"]) == (3, {"found": 0, "fraction": 0.0})
+    # every chain solving a alone, which its start accepts, plateaus; solving b too, none does
+    root = tmp_path / "tie"
+    tree(root, {"round-1": (1, 1, 1), "round-2": (2, 2, 2)})
+    r1, r2, _ = h3.h3(root)["h3"][0]["round"]
+    assert (r1["plateau"]["found"], r2["plateau"]["found"]) == (3, 0)
+
+
+def test_plateau_fraction(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    acc, rep = h3.h3(root)["h3"]
+    # the chains that do not reach the round's rung
+    assert [r["plateau"]["found"] for r in acc["round"]] == [1, 0, 0]
+    assert [r["plateau"]["found"] for r in rep["round"]] == [1, 0, 1]
+    assert [r["plateau"]["fraction"] for r in rep["round"]] == [1 / 3, 0.0, 1 / 3]
+    # replace-3's seed 0 solves a alone, which its start accepts: solved, yet a plateau
+    assert rep["round"][2]["runs"][0]["solved"] == 1 / 3
+    text = h3.md(h3.h3(root))
+    assert re.search(
+        r"^\| 3 \| n3 \| nesting \|( [^|]+ \|){5} 2 of 3 \(0\.67\) \| 1 of 3 \(0\.33\) \|",
+        text,
+        re.M,
+    )
+    # two chains: not measured there, measured in round 1
+    root = tmp_path / "two"
+    tree(root, TWO)
+    for x in h3.h3(root)["h3"]:
+        r1, r2, _ = x["round"]
+        assert (r2["seeds"], r2["solved"], r2["start"], r2["accepted any"]) == (2, None, None, None)
+        assert (r2["reach"]["found"], r2["reach"]["fraction"]) == (None, None)
+        assert [m["seed"] for m in r2["runs"]] == [0, 1]
+        assert [r["plateau"]["found"] for r in x["round"]] == [1, None, None]
+        assert r1["solved"] is not None
+    row = "| 2 | n2-long | length | 2 of 3 | 21 | not measured | not measured | not measured | "
+    assert row + "not measured | not measured | not measured | not measured |" in h3.md(h3.h3(root))
+
+
+def test_saturation_point(tmp_path: Path):
+    # replace-3's seed 0 plateaus on n3; its round 2 policy samples n3 with 8 of 1000 accepted on
+    # each of three theorems: p below 1 / b, its bound not
+    root = tmp_path / "h3"
+    tree(root, hits={("round-2", 0): 8})
+    acc, rep = h3.h3(root)["h3"]
+    z = rep["round"][1]["next"]["runs"][0]
+    assert (z["n"], z["c"], z["threshold"]) == (3000, 24, 0.01)
+    assert z["p"] < 0.01 <= z["upper"] == upper(3000, 24)
+    assert (z["point"], z["below"]) == (True, False)
+    # the saturation follows the point
+    assert rep["round"][2]["saturation"] == {
+        "plateaued": 1,
+        "saturated": 1,
+        "fraction": 1.0,
+        "bounded": 0,
+        "bounded fraction": 0.0,
+    }
+    # no plateau in accumulate-3 nor in round 2; round 1 has no probe of its rung
+    for r in (acc["round"][2], acc["round"][1]):
+        assert r["saturation"] == {
+            "plateaued": 0,
+            "saturated": 0,
+            "fraction": None,
+            "bounded": 0,
+            "bounded fraction": None,
+        }
+    assert acc["round"][0]["saturation"] is None
+    text = h3.md(h3.h3(root))
+    assert re.search(
+        r"^\| 3 \| n3 \| nesting \|( [^|]+ \|){7} 1 of 1 \(1\.00\) \| 0 of 1 \(0\.00\) \|",
+        text,
+        re.M,
+    )
+    assert re.search(r"^\| 1 \| n2 \|( [^|]+ \|){8} not measured \| not measured \|", text, re.M)
+    assert re.search(r"^\| 3 \| n3 \|( [^|]+ \|){8} 0 of 0 \| 0 of 0 \|", text, re.M)
+    # a point at or above 1 / b: not saturated, though plateaued
+    root = tmp_path / "above"
+    tree(root, hits={("round-2", 0): 10})
+    s = h3.h3(root)["h3"][1]["round"][2]["saturation"]
+    assert (s["plateaued"], s["saturated"], s["bounded"]) == (1, 0, 0)
+    # too few samples to bound p at 1 / b: not measured
+    root = tmp_path / "few"
+    tree(root)
+    for p in root.glob("round-2/next-*/run.json"):
+        edit(p, lambda r: [v.update(n=99) for v in r["evals"][0]["theorem"].values()])
+    assert [x["round"][2]["saturation"] for x in h3.h3(root)["h3"]] == [None, None]
+
+
+def test_labels(tmp_path: Path):
+    assert [h3.kind(b) for b in ("n2", "n3", "n2-long", "n3-long")] == [
+        "nesting",
+        "nesting",
+        "length",
+        "length",
+    ]
+    for b in ("rule", "n2-short", "long"):
+        with pytest.raises(ValueError, match=f"{b}: neither a nesting nor a length rung"):
+            h3.kind(b)
+    root = tmp_path / "h3"
+    tree(root)
+    acc, rep = h3.h3(root)["h3"]
+    assert [(r["rung"], r["kind"]) for r in acc["round"]] == [
+        ("n2", "nesting"),
+        ("n2-long", "length"),
+        ("n3", "nesting"),
+    ]
+    assert [(r["next"]["rung"], r["next"]["kind"]) for r in rep["round"][:2]] == [
+        ("n2-long", "length"),
+        ("n3", "nesting"),
+    ]
+    text = h3.md(h3.h3(root))
+    assert "| 1 | n2-long | length | 0 | 3000 | 0 | 0 |" in text
+    assert "| 2 | n3 | nesting | 2 | 3000 | 0 | 0 |" in text
+    assert "rule" not in text
+
+
+def test_next_rung(tmp_path: Path):
+    root = tmp_path / "h3"
+    hits = {("round-1", 1): 20, ("round-2", 0): 20}
+    tree(root, hits=hits)
+    acc, rep = h3.h3(root)["h3"]
+    for x in (acc, rep):
+        # the last round probes none
+        assert x["round"][2]["next"] is None
+        for r in x["round"][:2]:
+            y = r["next"]
+            assert y["rung"] == rounds.RUNGS[r["t"]][0]
+            assert y["measured"] is True
+            assert [z["seed"] for z in y["runs"]] == [0, 1, 2]
+            for z in y["runs"]:
+                c = 3 * hits.get((r["dir"], z["seed"]), 0)
+                assert (z["n"], z["c"], z["p"]) == (3 * P_NEXT, c, c / (3 * P_NEXT))
+                assert z["upper"] == upper(3 * P_NEXT, c)
+                # b 100: saturation over b at 0.01
+                assert z["threshold"] == 0.01
+                # none accepted of 3000 below it, 60 neither below nor at a point below
+                assert (z["below"], z["point"]) == ((True, True) if c == 0 else (False, False))
+    # replace-3's seed 0 plateaus, its point above
+    assert rep["round"][2]["saturation"]["saturated"] == 0
+    text = h3.md(h3.h3(root))
+    assert "| 1 | n2-long | length | 1 | 3000 | 60 | 0.02 |" in text
+    # a probe from another policy than its chain's rl run's last
+    p = rounds.where(root, "accumulate", 1) / "next-n2-long-1" / "run.json"
+    edit(p, lambda r: r["init"].update(sha256="1" * 64))
+    msg = f"round-1/next-n2-long-1: init sha256 {'1' * 64}, not the last policy of seed 1's rl run"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root)
+    # k samples per theorem, 3 k pooled against 3 b = 300: from 300 measured, below it not
+    for k, want in ((100, (True, True)), (99, (None, None))):
+        root = tmp_path / str(k)
+        tree(root)
+        for p in root.glob("*/next-*/run.json"):
+            edit(p, lambda r, k=k: [v.update(n=k) for v in r["evals"][0]["theorem"].values()])
+        r2 = h3.h3(root)["h3"][0]["round"][1]
+        assert [(z["n"], z["below"], z["point"]) for z in r2["next"]["runs"]] == [
+            (3 * k, *want)
+        ] * 3
+        assert r2["next"]["measured"] is (k == 100)
+    assert "| 2 | n3 | nesting | 0 | 297 | 0 | 0 | 0.01 | 0.01 | not measured | not measured |" in (
+        h3.md(h3.h3(root))
+    )
+    # two chains in round 2: not measured, though each chain is
+    root = tmp_path / "two"
+    tree(root, TWO)
+    for x in h3.h3(root)["h3"]:
+        y = x["round"][1]["next"]
+        assert [(z["below"], z["point"]) for z in y["runs"]] == [(True, True)] * 2
+        assert y["measured"] is False
+        assert x["round"][2]["saturation"] is None
+
+
+def test_cost(tmp_path: Path):
+    root = tmp_path / "h3"
+    tree(root)
+    acc, rep = h3.h3(root)["h3"]
+    # 3 chains of b 100; 2 evals of 4 theorems at 200 a chain; round 1's one baseline of 3
+    # theorems at 400, a baseline a chain after; 3 chains by one next rung by 3 theorems at 1000,
+    # none in the last round; fine-tune iterations by 4 rows by 2 accumulation steps a chain
+    one = [
+        {"rl": 300, "evals": 4800, "base": 1200, "probes": 9000, "calls": 15300},
+        {"rl": 300, "evals": 4800, "base": 3600, "probes": 9000, "calls": 17700},
+        {"rl": 300, "evals": 4800, "base": 3600, "probes": 0, "calls": 8700},
+    ]
+    for x, rows in ((acc, [0, 120, 168]), (rep, [0, 120, 144])):
+        assert [r["cost"]["rows"] for r in x["round"]] == rows
+        assert [{k: r["cost"][k] for k in one[0]} for r in x["round"]] == one
+        cum = [r["cost"]["cumulative"] for r in x["round"]]
+        assert [c["calls"] for c in cum] == [15300, 33000, 41700]
+        assert [c["rows"] for c in cum] == [0, 120, 120 + rows[2]]
+    text = h3.md(h3.h3(root))
+    assert "| 100 | 4800 | 3600 | 0 | 168 | 8700 | 41700 | 288 |" in text
+    assert "| 100 | 4800 | 3600 | 0 | 144 | 8700 | 41700 | 264 |" in text
+
+
+def test_chain_refuses(tmp_path: Path):
+    def at(*p: str) -> Path:
+        return Path(*p)
+
+    def rw(p: Path, f: Any) -> Any:
+        return lambda root: edit(root / p, f)
+
+    def ch(k: int, **kw: Any) -> Any:
+        return lambda r: r["chains"][k].update(**kw)
+
+    def read_one(root: Path) -> None:
+        edit(
+            root / "replace-3" / "round.json",
+            lambda r: r["chains"][0].update(
+                read=rounds.state(root / "accumulate-3")["chains"][0]["read"]
+            ),
+        )
+
+    def append(root: Path) -> None:
+        p = root / "round-1" / "rl-0" / "run.json"
+        p.write_bytes(p.read_bytes() + b"\n")
+
+    def uncard(root: Path) -> None:
+        md = sft.CARD
+        md.write_text(
+            "".join(x for x in md.read_text("utf-8").splitlines(True) if "replace-3" not in x),
+            "utf-8",
+        )
+
+    def other(r: dict[str, Any]) -> None:
+        r["data"]["aug"]["sha256"] = sha("x")
+
+    def rename(root: Path) -> None:
+        (root / "accumulate-3").rename(root / "accumulate-4")
+
+    def fourth(root: Path) -> None:
+        shutil.copytree(root / "accumulate-3", root / "accumulate-4")
+        edit(root / "accumulate-4" / "round.json", lambda r: r.update(t=4))
+
+    def stray(root: Path) -> None:
+        write(root / "round-1" / "stray", {})
+
+    def n2_other(root: Path) -> None:
+        # another carded n2 file in one rl run of round 3
+        with sft.CARD.open("a", encoding="utf-8") as f:
+            f.write(f"| n2.jsonl | 13 | `{sha('n2 other')}` |\n")
+        new = {"path": "data/n2.jsonl", "rows": 13, "sha256": sha("n2 other")}
+        edit(root / "replace-3" / "rl-0" / "run.json", lambda r: r["data"].update(n2=new))
+
+    def unsup(root: Path) -> None:
+        shutil.rmtree(root / "round-2" / "sft-2")
+        edit(root / "round-2" / "round.json", ch(2, sft=None))
+
+    def nodata(root: Path) -> None:
+        # no discoveries, yet started from its fine-tune
+        shutil.rmtree(root / "replace-3" / "sft-1")
+        edit(root / "replace-3" / "round.json", ch(1, sft=None, data=rounds.NONE))
+
+    def share(root: Path) -> None:
+        # rl-1's last policy rl-0's
+        d = root / "round-1"
+        pol = json.loads((d / "rl-0" / "run.json").read_text(encoding="utf-8"))["evals"][-1]
+        edit(d / "rl-1" / "run.json", lambda r: r["evals"][-1].update(policy=pol["policy"]))
+
+    cases: list[tuple[Any, type[Exception], str]] = [
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(finished=False)),
+            ValueError,
+            "round-2: round unfinished or not from a clean tree",
+        ),
+        (
+            rw(
+                at("accumulate-3", "round.json"),
+                lambda r: r.update(changed=["docs/data.md", "nd_sandbox/rl/grpo.py"]),
+            ),
+            ValueError,
+            "accumulate-3: changed since the round before: nd_sandbox/rl/grpo.py",
+        ),
+        (read_one, ValueError, "replace-3: seed 0 read names other runs than its rl runs of [2]"),
+        (append, ValueError, "round-2: round-1/rl-0/run.json changed since it was read"),
+        (
+            rw(at("round-1", "rl-1", "run.json"), lambda r: r["init"].update(sha256="1" * 64)),
+            ValueError,
+            f"round-1/rl-1: init sha256 {'1' * 64}, seed 1's start ",
+        ),
+        (
+            rw(at("round-2", "sft-0", "run.json"), lambda r: r["config"].update(aug_share=0.5)),
+            ValueError,
+            "round-2/sft-0: share and passes (0.5, 4), the contract's (0.3, 4)",
+        ),
+        (
+            rw(
+                at("accumulate-3", "sft-1", "run.json"), lambda r: r["init"].update(sha256=sha("o"))
+            ),
+            ValueError,
+            f"accumulate-3/sft-1: from init sha256 {sha('o')}, round 1's ",
+        ),
+        (
+            rw(at("round-2", "sft-0", "run.json"), other),
+            ValueError,
+            f"round-2/sft-0: on 10 rows, sha256 {sha('x')}, its chain's 10 rows, "
+            f"sha256 {sha('h3-2-0.jsonl')}",
+        ),
+        (uncard, RuntimeError, "h3-replace-3-0.jsonl: 20 rows, sha256 "),
+        (
+            rw(at("accumulate-3", "rl-2", "run.json"), lambda r: r["config"].update(group=8)),
+            ValueError,
+            "accumulate-3/rl-2: other config than its variant's",
+        ),
+        (rename, ValueError, "accumulate-4 without accumulate-3"),
+        (fourth, ValueError, "accumulate-4: round 4, the ladder has 3 rungs"),
+        (
+            rw(at("round-2", "sft-2", "run.json"), lambda r: r.update(commit="9" * 40)),
+            ValueError,
+            f"round-2/sft-2: at commit {'9' * 40}, the round's",
+        ),
+        (
+            rw(at("round-1", "round.json"), lambda r: r.update(commit="9" * 40)),
+            ValueError,
+            f"round-1/base-n2-0: commit {'1' * 40}, its round's {'9' * 40}",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(clean=False)),
+            ValueError,
+            "round-2: round unfinished or not from a clean tree",
+        ),
+        (
+            rw(at("accumulate-3", "round.json"), lambda r: r.update(variant="replace")),
+            ValueError,
+            "accumulate-3: round 3 of replace, not 3 of accumulate",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r.update(t=1)),
+            ValueError,
+            "round-2: round 1 of shared, not 2 of shared",
+        ),
+        (
+            rw(at("round-1", "round.json"), lambda r: r["init"].update(sha256="1" * 64)),
+            ValueError,
+            "round-1: round 1 fine-tuned or not from its init",
+        ),
+        (
+            rw(at("round-1", "round.json"), ch(0, data=entry("h3-2-0.jsonl", 10))),
+            ValueError,
+            "round-1: round 1 fine-tuned or not from its init",
+        ),
+        (
+            rw(at("round-1", "round.json"), ch(0, next=[])),
+            ValueError,
+            "round-1: next runs ['next-n2-long-0', 'next-n2-long-1', 'next-n2-long-2'], the round "
+            "names ['next-n2-long-1', 'next-n2-long-2']",
+        ),
+        (stray, ValueError, "round-1: run files without first events ['stray'], not []"),
+        (
+            rw(
+                at("round-2", "sft-0", "run.json"),
+                lambda r: r["config"].update(aug_file="h3-accumulate-3-0.jsonl"),
+            ),
+            ValueError,
+            "round-2/sft-0: on h3-accumulate-3-0.jsonl, not h3-2-0.jsonl",
+        ),
+        (share, ValueError, ", not the last policy of seed 1's rl run"),
+        (
+            rw(at("round-2", "round.json"), ch(0, base=None)),
+            ValueError,
+            "round-2: seed 0 without its rl run or baseline",
+        ),
+        (
+            rw(
+                at("round-2", "round.json"),
+                lambda r: r["chains"][0].update(base=r["chains"][0]["next"][0]),
+            ),
+            ValueError,
+            "round-2: next runs ['base-n2-long-0', ",
+        ),
+        (
+            rw(
+                at("round-2", "base-n2-long-0", "run.json"),
+                lambda r: r["init"].update(sha256="1" * 64),
+            ),
+            ValueError,
+            f"round-2/base-n2-long-0: bucket n2-long, init sha256 {'1' * 64}, not the rung from "
+            "seed 0's start",
+        ),
+        (
+            rw(at("accumulate-3", "base-n3-0", "run.json"), lambda r: r["config"].update(group=8)),
+            ValueError,
+            "accumulate-3/base-n3-0: other config than its variant's",
+        ),
+        # one take per bucket: the n3 probes of round 2 sample the theorems round 3 trains on
+        (
+            rw(
+                at("accumulate-3", "base-n3-1", "run.json"),
+                lambda r: r["config"].update(eval_take=4),
+            ),
+            ValueError,
+            "accumulate-3/base-n3-1: eval take 4 on n3, its variant's 0",
+        ),
+        (
+            rw(at("round-2", "next-n3-2", "run.json"), lambda r: r["config"].update(p_samples=999)),
+            ValueError,
+            "round-2/next-n3-2: 999 samples, the round's p_next 1000",
+        ),
+        # the review's probe edits: fine-tune config, rl data, round config
+        (
+            rw(
+                at("accumulate-3", "sft-0", "run.json"),
+                lambda r: r["config"].update(batch_size=32, n_layer=12),
+            ),
+            ValueError,
+            "accumulate-3/sft-0: other fine-tune than its variant's",
+        ),
+        (
+            rw(at("accumulate-3", "sft-1", "run.json"), lambda r: r["config"].update(seed=7)),
+            ValueError,
+            "accumulate-3/sft-1: seed 7, its chain's 1",
+        ),
+        (n2_other, ValueError, "replace-3/rl-0: other data than its variant's"),
+        (
+            rw(
+                at("replace-3", "sft-0", "run.json"), lambda r: r["config"].update(lr_decay_iters=9)
+            ),
+            ValueError,
+            "replace-3/sft-0: max and decay iters (6, 9), its 6 steps",
+        ),
+        (
+            rw(at("round-2", "round.json"), lambda r: r["config"].update(p_next=1)),
+            ValueError,
+            "round-2: other round config than its variant's",
+        ),
+        (
+            rw(
+                at("replace-3", "sft-0", "run.json"),
+                lambda r: r["data"]["val"].update(sha256=sha("v")),
+            ),
+            ValueError,
+            "replace-3/sft-0: other fine-tune than its variant's",
+        ),
+        (
+            rw(
+                at("round-1", "base-n2-0", "run.json"),
+                lambda r: r["data"].update(n2=entry("n3.jsonl")),
+            ),
+            ValueError,
+            "round-1/base-n2-0: other data than its variant's",
+        ),
+        # each round on its rung, each chain its own seed and probed on the next rung
+        (
+            rw(at("round-2", "rl-1", "run.json"), lambda r: r["config"].update(bucket="n3")),
+            ValueError,
+            "round-2/rl-1: bucket n3, round 2's rung n2-long",
+        ),
+        (
+            rw(
+                at("round-1", "next-n2-long-0", "run.json"),
+                lambda r: r["config"].update(bucket="n3"),
+            ),
+            ValueError,
+            "round-1: seed 0 probes ['n3'], not the next rung ['n2-long']",
+        ),
+        (
+            rw(at("round-1", "rl-2", "run.json"), lambda r: r.update(seed=5)),
+            ValueError,
+            "round-1/rl-2: seed 5, its chain's 2",
+        ),
+        (
+            rw(at("round-2", "round.json"), ch(1, seed=2)),
+            ValueError,
+            "round-2: chains of seeds [0, 2, 2], not their places",
+        ),
+        (
+            rw(at("round-2", "round.json"), ch(2, sft=None)),
+            ValueError,
+            "round-2: run files without first events ['sft-0', 'sft-1', 'sft-2'], not ['sft-0', "
+            "'sft-1']",
+        ),
+        (unsup, ValueError, "round-2: seed 2 has no supervised run"),
+        (
+            nodata,
+            ValueError,
+            "replace-3: seed 1 has no discoveries, its start not the init",
+        ),
+    ]
+    card = sft.CARD.read_bytes()
+    for i, (f, err, msg) in enumerate(cases):
+        sft.CARD.write_bytes(card)
+        root = tmp_path / str(i) / "h3"
+        root.parent.mkdir()
+        tree(root)
+        h3.h3(root)
+        f(root)
+        with pytest.raises(err, match=re.escape(msg)):
+            h3.h3(root)
+
+
+def test_main(tmp_path: Path):
+    root = tmp_path / "runs"
+    tree(root)
+    # not a round directory of either variant
+    (root / "notes").mkdir()
+    (root / "round-3").mkdir()
+    ret = h3.main([str(root), f"--out={tmp_path / 'a'}"])
+    h3.main([str(root), f"--out={tmp_path / 'b'}"])
+    names = ["h3-next.svg", "h3-reach.svg", "h3.json", "h3.md"]
+    assert sorted(p.name for p in (tmp_path / "a").iterdir()) == names
+    for f in names:
+        assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes()
+    got = json.loads((tmp_path / "a" / "h3.json").read_text(encoding="utf-8"))
+    assert got == json.loads(json.dumps(ret)) == json.loads(json.dumps(h3.h3(root)))
+    assert got["skipped"] == ["notes", "round-3"]
+    text = (tmp_path / "a" / "h3.md").read_text(encoding="utf-8")
+    assert text == h3.md(got)
+    assert text.startswith(
+        "## accumulate\n\nrounds run 3, the contract asks 3\n\n"
+        "rungs per round by seed 1, 0, 1, the contract asks 1\n\n"
+        "chains compounding 2 of 3 (0.67), each reaching its rung at every round from 1 to 3, "
+        "with discoveries at every round from 2\n\n"
+        "| round | rung | kind | seeds |"
+    )
+    assert "\n## replace\n" in text
+    assert text.endswith("skipped: notes, round-3\n")
+    reach = (tmp_path / "a" / "h3-reach.svg").read_text(encoding="utf-8")
+    nxt = (tmp_path / "a" / "h3-next.svg").read_text(encoding="utf-8")
+    for v in ("accumulate", "replace"):
+        for k in ("mean", "seeds", "bounded and solved", "chains reaching"):
+            assert f">{v} {k}</text>" in reach
+    for label in ("accumulate upper bound", "replace upper bound", "saturation / B"):
+        assert f">{label}</text>" in nxt
+    # the ladder's rungs as ticks
+    for s in (reach, nxt):
+        for tick in ("1 n2 (nesting)", "2 n2-long (length)", "3 n3 (nesting)"):
+            assert f">{tick}</text>" in s

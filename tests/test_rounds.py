@@ -1,0 +1,1060 @@
+"""the h3 round driver on fixture rounds: directories and files per variant and seed, each seed's
+discoveries of earlier rounds collected as s is under the leak rule, the collect step, the runs of
+a round with the trainers stood in, the rung per round, its refusals, and a real round 1 on cpu"""
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+
+from nd_sandbox.data import augment
+from nd_sandbox.data.splits import Index, Row, seq
+from nd_sandbox.eval.contract import (
+    RL_TEST_MIN,
+    RULE_OF_THREE,
+    SAMPLES_PER_CALL,
+    SATURATION,
+    SEEDS,
+)
+from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.generator import Proof
+from nd_sandbox.logic.verifier import Result, check, header
+from nd_sandbox.model import sft
+from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.rl import grpo, rounds
+from nd_sandbox.rl.rollout import BUCKETS
+
+ROOT = Path(__file__).parent.parent
+CORPUS = Path(__file__).parent / "corpus" / "pos"
+CONFIGS = ROOT / "configs"
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+# n2 theorems of the corpus with the oracle's L*; reit-nested is rl-test
+N2 = {
+    "contraposition": 6,
+    "excluded-middle": 6,
+    "excluded-middle-deep": 6,
+    "nege-in-impi": 4,
+    "negi-in-impi": 4,
+    "ore-in-impi": 8,
+    "ore-nested-case": 10,
+    "reit-nested": 5,
+}
+REIT = (
+    "GOAL I p I q p PREMS START 1 p ASSUME . 2 q ASSUME . 3 p REIT 1 . 4 I q p IMPI 2 . "
+    "5 I p I q p IMPI 1 . QED"
+)
+UNSOUND = "GOAL q PREMS p ; START 1 p PREM . 2 q REIT 1 . QED"
+# contraposition with an unused reiteration: the same skeleton
+PAD = (
+    "GOAL I N q N p PREMS I p q ; START 1 I p q PREM . 2 I p q REIT 1 . 3 N q ASSUME . "
+    "4 p ASSUME . 5 q IMPE 1 4 . 6 N p NEGI 4 5 3 . 7 I N q N p IMPI 3 . QED"
+)
+# negi-in-impi with the four lines of nege-in-impi first
+LEAK = (
+    "GOAL I p N N p PREMS START 1 N N p ASSUME . 2 N p ASSUME . 3 p NEGE 2 2 1 . "
+    "4 I N N p p IMPI 1 . 5 p ASSUME . 6 N p ASSUME . 7 N N p NEGI 6 5 6 . "
+    "8 I p N N p IMPI 5 . QED"
+)
+# negi-in-impi with its assumption reiterated: another skeleton
+REITED = (
+    "GOAL I p N N p PREMS START 1 p ASSUME . 2 N p ASSUME . 3 p REIT 1 . "
+    "4 N N p NEGI 2 3 2 . 5 I p N N p IMPI 1 . QED"
+)
+Z = "0" * 64
+
+
+def proof(name: str) -> str:
+    lines = (CORPUS / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+    return " ".join(" ".join(x for x in lines if not x.startswith("#")).split())
+
+
+def row(text: str, **kw: Any) -> dict[str, Any]:
+    h = header(text.split())
+    assert h is not None
+    g, ps = h[0].goal, h[0].prems
+    return {"key": key(g, ps), "goal": show(g), "prems": [show(p) for p in ps], **kw}
+
+
+def lines(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_bytes("".join(json.dumps(r) + "\n" for r in rows).encode())
+
+
+def read(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(x) for x in path.read_bytes().splitlines()]
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def k(name: str) -> str:
+    return row(proof(name))["key"]
+
+
+def home(root: Path) -> Path:
+    # the bucket files: the corpus n2 theorems, ore-in-impi an n2-long rl-train theorem too, peirce
+    # the n3 rl-test theorem, nege in rule
+    data = root / "data"
+    data.mkdir(parents=True)
+    n2 = [
+        row(
+            proof(n),
+            bucket="n2",
+            lines=ln,
+            nesting=2,
+            split="rl-test" if n == "reit-nested" else "rl-train",
+        )
+        for n, ln in N2.items()
+    ]
+    lines(data / "n2.jsonl", n2)
+    ore = row(proof("ore-in-impi"), bucket="n2-long", lines=8, nesting=2, split="rl-train")
+    lines(data / "n2-long.jsonl", [ore])
+    lines(
+        data / "n3.jsonl", [row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")]
+    )
+    lines(
+        data / "rule.jsonl",
+        [row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")],
+    )
+    for name in ("long", "n3-long", "n3-control", "rule-control"):
+        lines(data / f"{name}.jsonl", [])
+    lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
+    return data
+
+
+def one(out: Path, data: Path, ps: list[tuple[str, int]], start: str, c: dict[str, Any]) -> None:
+    # a finished rl run: its proofs by text and step, first successes from them
+    out.mkdir(parents=True, exist_ok=True)
+    lines(
+        out / "proofs.jsonl",
+        [{"key": row(t)["key"], "step": i, "B": 16 * (i + 1), "text": t} for t, i in ps],
+    )
+    first: dict[str, int] = {}
+    for t, i in ps:
+        x = row(t)["key"]
+        first[x] = min(first.get(x, i), i)
+    events = {
+        x: {"step": i, "B": 16 * (i + 1), "tries": 4 * i, "bucket": c["bucket"]}
+        for x, i in first.items()
+    }
+    run = {
+        "config": c,
+        "commit": "0" * 40,
+        "clean": True,
+        "init": {"path": c.get("init", "runs/sft-m/ckpt.pt"), "sha256": start},
+        "data": {b: {"sha256": sha(data / f"{b}.jsonl")} for b in BUCKETS},
+        "seed": c["seed"],
+        "evals": [{"step": 0, "theorem": {}}, {"step": c["max_steps"]}],
+        "first": events,
+    }
+    (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
+
+
+def write(
+    d: Path,
+    data: Path,
+    plan: dict[int, list[tuple[str, int]]],
+    start: str = Z,
+    finished: bool = True,
+    commit: str = "0" * 40,
+) -> list[Path]:
+    # a round: a chain per contract seed over n2, every one from one start, round 1's init, and
+    # its round file
+    ps: list[Path] = []
+    for s in range(SEEDS):
+        c = {"out_dir": str(d / f"rl-{s}"), "seed": s, "bucket": "n2", "max_steps": 3, "group": 4}
+        one(d / f"rl-{s}", data, plan.get(s, []), start, c)
+        ps.append(d / f"rl-{s}")
+    r = {
+        "commit": commit,
+        "init": {"path": "init.pt", "sha256": start},
+        "chains": [
+            {"seed": s, "start": {"path": "ckpt.pt", "sha256": start}, "rl": str(p)}
+            for s, p in enumerate(ps)
+        ],
+        "finished": finished,
+    }
+    (d / "round.json").write_text(json.dumps(r), encoding="utf-8")
+    return ps
+
+
+def every(*ps: tuple[str, int]) -> dict[int, list[tuple[str, int]]]:
+    # one plan for each seed
+    return {s: list(ps) for s in range(SEEDS)}
+
+
+def edit(path: Path, f: Any) -> None:
+    r = json.loads(path.read_text(encoding="utf-8"))
+    f(r)
+    path.write_text(json.dumps(r), encoding="utf-8")
+
+
+def add(path: Path, x: str, text: str, step: int) -> None:
+    with (path / "proofs.jsonl").open("ab") as f:
+        f.write((json.dumps({"key": x, "step": step, "B": 0, "text": text}) + "\n").encode())
+
+
+def config(root: Path, data: Path, v: str, t: int, *over: str) -> dict[str, Any]:
+    args = [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}", *over]
+    return sft.configure(args, rounds.CONFIG)
+
+
+def argv(root: Path, data: Path, v: str, t: int, *over: str) -> list[str]:
+    return [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}", *over]
+
+
+def accepted(r: Row) -> bool:
+    h = header(r["text"].split())
+    return check(r["text"]).ok and h is not None and (h[0].goal, h[0].prems) == seq(r)
+
+
+def banned(data: Path) -> set[str]:
+    return {r["key"] for b in BUCKETS for r in read(data / f"{b}.jsonl") if r["split"] == "rl-test"}
+
+
+def covered(data: Path, rows: list[Row]) -> bool:
+    # a row covering a held-out theorem of the main experiment outside the file's theorems
+    own = {r["key"] for r in rows}
+    held = [r for b in augment.MAIN for r in read(data / f"{b}.jsonl") if r["key"] not in own]
+    idx = Index([seq(r) for r in held])
+    for r in rows:
+        g, ps = seq(r)
+        if idx.covered(Proof(r["text"], g, ps, r["text"].count("."), 0, r["key"])):
+            return True
+    return False
+
+
+def test_dirs():
+    r = Path("r")
+    assert [rounds.where(r, "accumulate", t) for t in range(1, 5)] == [
+        r / "round-1",
+        r / "round-2",
+        r / "accumulate-3",
+        r / "accumulate-4",
+    ]
+    assert [rounds.where(r, "replace", t) for t in range(1, 5)] == [
+        r / "round-1",
+        r / "round-2",
+        r / "replace-3",
+        r / "replace-4",
+    ]
+    assert [rounds.earlier("accumulate", t) for t in range(1, 5)] == [[], [1], [1, 2], [1, 2, 3]]
+    assert [rounds.earlier("replace", t) for t in range(1, 5)] == [[], [1], [2], [3]]
+    assert [rounds.name("accumulate", t) for t in range(1, 5)] == [
+        "h3-1.jsonl",
+        "h3-2.jsonl",
+        "h3-accumulate-3.jsonl",
+        "h3-accumulate-4.jsonl",
+    ]
+    assert [rounds.name("replace", t) for t in range(1, 5)] == [
+        "h3-1.jsonl",
+        "h3-2.jsonl",
+        "h3-replace-3.jsonl",
+        "h3-replace-4.jsonl",
+    ]
+    assert [rounds.seeded("replace", t, 2) for t in (2, 3)] == [
+        "h3-2-2.jsonl",
+        "h3-replace-3-2.jsonl",
+    ]
+    with pytest.raises(ValueError, match="variant 'other'"):
+        rounds.where(r, "other", 1)
+    with pytest.raises(ValueError, match="variant 'other'"):
+        rounds.earlier("other", 2)
+    with pytest.raises(ValueError, match="round 0"):
+        rounds.earlier("accumulate", 0)
+    with pytest.raises(ValueError, match="round 0"):
+        rounds.name("replace", 0)
+    with pytest.raises(ValueError, match="round 0"):
+        rounds.seeded("replace", 0, 1)
+    with pytest.raises(ValueError, match="round 0"):
+        rounds.where(r, "replace", 0)
+
+
+def test_discoveries_variants(tmp_path: Path):
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    ct, em, ore = proof("contraposition"), proof("excluded-middle-deep"), proof("ore-in-impi")
+    write(root / "round-1", data, {0: [(ct, 1), (em, 2)]})
+    # the same text again, and another text of a round-1 skeleton
+    assert augment.skeleton(PAD) == augment.skeleton(ct)
+    write(root / "round-2", data, {0: [(em, 1), (PAD, 2), (ore, 2)]})
+    acc = rounds.discoveries(config(root, data, "accumulate", 3), 0)[0]
+    rep = rounds.discoveries(config(root, data, "replace", 3), 0)[0]
+    # the excluded middle and contraposition once, from round 1
+    assert sorted((r["key"], r["round"]) for r in acc) == sorted(
+        [(k("contraposition"), 1), (k("excluded-middle-deep"), 1), (k("ore-in-impi"), 2)]
+    )
+    assert PAD not in {r["text"] for r in acc}
+    assert sorted((r["key"], r["round"], r["text"]) for r in rep) == sorted(
+        [
+            (k("contraposition"), 2, PAD),
+            (k("excluded-middle-deep"), 2, em),
+            (k("ore-in-impi"), 2, ore),
+        ]
+    )
+    assert augment.lines(acc) != augment.lines(rep)
+    for rs in (acc, rep):
+        for r in rs:
+            assert set(r) == {"key", "goal", "prems", "text", "skeleton", "round", "seed", "step"}
+            assert r["seed"] == 0
+            assert accepted(r)
+            assert r["key"] not in banned(data)
+        assert not covered(data, rs)
+    # round 2 reads round 1 alone in both
+    two = [rounds.discoveries(config(root, data, v, 2), 0) for v in rounds.VARIANTS]
+    assert two[0] == two[1]
+    assert rounds.seeded("accumulate", 2, 0) == rounds.seeded("replace", 2, 0)
+    assert [r["key"] for r in two[0][0]] == sorted([k("contraposition"), k("excluded-middle-deep")])
+
+
+def test_chains_independent(tmp_path: Path):
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    names = ("contraposition", "excluded-middle-deep", "ore-in-impi")
+    ps = [proof(n) for n in names]
+    # seed s proves theorem s in round 1 and theorem s + 1 in round 2
+    write(root / "round-1", data, {s: [(ps[s], 1)] for s in range(SEEDS)})
+    write(root / "round-2", data, {s: [(ps[(s + 1) % SEEDS], 2)] for s in range(SEEDS)})
+    for v in rounds.VARIANTS:
+        rounds.main(argv(root, data, v, 2, "--collect=True"))
+        rounds.main(argv(root, data, v, 3, "--collect=True"))
+        for s in range(SEEDS):
+            mine, next_ = k(names[s]), k(names[(s + 1) % SEEDS])
+            # its own round-1 discovery, no other seed's
+            two = read(data / rounds.seeded(v, 2, s))
+            assert [(r["key"], r["round"], r["seed"]) for r in two] == [(mine, 1, s)]
+            three = read(data / rounds.seeded(v, 3, s))
+            want = {(next_, 2)} | ({(mine, 1)} if v == "accumulate" else set())
+            assert {(r["key"], r["round"]) for r in three} == want
+            assert {r["seed"] for r in three} == {s}
+    assert read(data / "h3-accumulate-3-0.jsonl") != read(data / "h3-replace-3-0.jsonl")
+
+
+def test_collect_one_seed(tmp_path: Path):
+    data = home(tmp_path)
+    ct, em, ore = proof("contraposition"), proof("excluded-middle-deep"), proof("ore-in-impi")
+    runs = write(tmp_path / "r", data, {0: [(ct, 1)], 1: [(em, 1), (ore, 2)], 2: [(ore, 1)]})
+    s, pooled, zero = augment.collect([runs[1]], data, [1])
+    assert [r["key"] for r in s] == sorted([k("excluded-middle-deep"), k("ore-in-impi")])
+    assert sorted((x["text"], x["seed"]) for x in pooled) == sorted([(em, 1), (ore, 1)])
+    assert zero == 0
+    # the contract's seeds by default
+    assert len(augment.collect(runs, data)[1]) == 4
+    with pytest.raises(ValueError, match=re.escape("seeds [0], not [1]")):
+        augment.collect([runs[0]], data, [1])
+    with pytest.raises(ValueError, match=re.escape("seeds [0, 1, 2], not [1]")):
+        augment.collect(runs, data, [1])
+    with pytest.raises(ValueError, match=re.escape("seeds [1], the contract's 0 to 2")):
+        augment.collect([runs[1]], data)
+
+
+def test_dedupe_keeps_new_skeleton(tmp_path: Path):
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    plain = proof("negi-in-impi")
+    assert check(REITED).ok
+    assert row(REITED)["key"] == k("negi-in-impi")
+    assert augment.skeleton(REITED) != augment.skeleton(plain)
+    write(root / "round-1", data, {0: [(plain, 1)]})
+    # a new skeleton of round 1's theorem, and round 1's again
+    write(root / "round-2", data, {0: [(REITED, 1), (plain, 2)]})
+    acc = rounds.discoveries(config(root, data, "accumulate", 3), 0)[0]
+    assert [(r["text"], r["round"]) for r in acc] == [(plain, 1), (REITED, 2)]
+    rep = rounds.discoveries(config(root, data, "replace", 3), 0)[0]
+    assert sorted(r["text"] for r in rep) == sorted([plain, REITED])
+
+
+def test_discoveries_leak(tmp_path: Path):
+    data = home(tmp_path)
+    ct, plain = proof("contraposition"), proof("negi-in-impi")
+    # peirce, the n3 rl-test theorem, proved first
+    pe = proof("peirce")
+    body = pe[pe.index("START") + 6 : -4]
+    tail = "10 p ASSUME . 11 N p ASSUME . 12 N N p NEGI 11 10 11 . 13 I p N N p IMPI 10 . QED"
+    padded = f"GOAL I p N N p PREMS START {body} {tail}"
+    assert check(padded).ok
+    assert augment.skeleton(padded) == augment.skeleton(plain)
+    root = tmp_path / "pe"
+    write(root / "round-1", data, {0: [(ct, 1)]})
+    write(root / "round-2", data, {0: [(padded, 1), (plain, 2)]})
+    for v in rounds.VARIANTS:
+        rows, card = rounds.discoveries(config(root, data, v, 3), 0)
+        assert padded not in {r["text"] for r in rows}
+        assert plain in {r["text"] for r in rows}
+        assert f"| {augment.DROPS[2]} |" in card
+        assert re.search(r"^\| 2 \| 1 \| 2 \| 1 \| 1 \| 1 \| 0 \| 1 \|$", card, re.M)
+    # nege-in-impi discovered in round 1 alone: its cover held out from replace only
+    assert check(LEAK).ok
+    assert augment.skeleton(LEAK) == augment.skeleton(plain)
+    assert sorted([LEAK, plain]) == [LEAK, plain]
+    root = tmp_path / "ne"
+    write(root / "round-1", data, {0: [(proof("nege-in-impi"), 1)]})
+    write(root / "round-2", data, {0: [(LEAK, 1), (plain, 2)]})
+    neg = k("negi-in-impi")
+    acc, card = rounds.discoveries(config(root, data, "accumulate", 3), 0)
+    assert [r["text"] for r in acc if r["key"] == neg] == [LEAK]
+    assert re.search(r"^\| 2 \| 1 \| 2 \| 0 \| 2 \| 1 \| 0 \| 1 \|$", card, re.M)
+    rep, card = rounds.discoveries(config(root, data, "replace", 3), 0)
+    # the leak rule before deduplication, so the plain proof of its skeleton stays
+    assert [r["text"] for r in rep if r["key"] == neg] == [plain]
+    assert re.search(r"^\| 2 \| 1 \| 2 \| 1 \| 1 \| 1 \| 0 \| 1 \|$", card, re.M)
+
+
+def test_discoveries_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    plan = {0: [(ct, 1), (em, 2)], 1: [(em, 1)], 2: [(ct, 2)]}
+
+    def unfinished(r: dict[str, Any]) -> None:
+        r["finished"] = False
+
+    def start(r: dict[str, Any]) -> None:
+        r["chains"][0]["start"]["sha256"] = "1" * 64
+
+    def swapped(r: dict[str, Any]) -> None:
+        r["chains"][1]["rl"] = r["chains"][0]["rl"]
+
+    def dirty(r: dict[str, Any]) -> None:
+        r["clean"] = False
+
+    cases: list[tuple[Any, str, Any]] = [
+        (ValueError, "round 1 unfinished", lambda d: edit(d / "round.json", unfinished)),
+        (ValueError, f"init sha256 {Z}, seed 0 of round 1 started from {'1' * 64}", None),
+        (ValueError, "not run on a clean tree", lambda d: edit(d / "rl-1" / "run.json", dirty)),
+        # another seed's run in a chain
+        (ValueError, "seeds [0], not [1]", lambda d: edit(d / "round.json", swapped)),
+        (
+            RuntimeError,
+            "not an rl-train theorem",
+            lambda d: add(d / "rl-0", k("reit-nested"), REIT, 1),
+        ),
+        (RuntimeError, "accepted and invalid: " + UNSOUND, None),
+    ]
+    for i, (err, msg, f) in enumerate(cases):
+        data = home(tmp_path / str(i))
+        root = tmp_path / str(i) / "h3"
+        d = root / "round-1"
+        write(d, data, plan)
+        if f is not None:
+            f(d)
+        if "started from" in msg:
+            edit(d / "round.json", start)
+        with pytest.MonkeyPatch.context() as mp:
+            if "invalid" in msg:
+                add(d / "rl-0", k("negi-in-impi"), UNSOUND, 1)
+                mp.setattr(augment, "check", lambda t: Result(True, 0, ""))
+            with pytest.raises(err, match=re.escape(msg)):
+                rounds.main(argv(root, data, "accumulate", 2, "--collect=True"))
+        assert not list(data.glob("h3-*"))
+        assert not (root / "round-2").exists()
+
+
+def test_collect_writes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    ct, em, ore = proof("contraposition"), proof("excluded-middle-deep"), proof("ore-in-impi")
+    write(root / "round-1", data, {0: [(ct, 1), (em, 2)], 1: [(em, 1)]})
+    write(root / "round-2", data, {0: [(em, 1)], 2: [(ore, 2)]})
+    a = argv(root, data, "accumulate", 3, "--collect=True")
+    card = rounds.main(a)
+    assert isinstance(card, str)
+    assert capsys.readouterr().out == card
+    fs = [data / f"h3-accumulate-3-{s}.jsonl" for s in range(SEEDS)]
+    for s, f in enumerate(fs):
+        rows = rounds.discoveries(config(root, data, "accumulate", 3), s)[0]
+        assert f.read_bytes() == augment.lines(rows)
+        assert {r["seed"] for r in rows} == {s}
+    assert card.startswith("### h3 h3-accumulate-3-0\n")
+    md = tmp_path / "card.md"
+    md.write_text(card, encoding="utf-8")
+    assert sft.card(md) == {(f.name, len(read(f))): sha(f) for f in fs}
+    assert not rounds.where(root, "accumulate", 3).exists()
+    assert sorted(p.name for p in data.glob("h3-*")) == [f.name for f in fs]
+    raw = [f.read_bytes() for f in fs]
+    assert rounds.main(a) == card
+    assert [f.read_bytes() for f in fs] == raw
+    # one seed's file other: none written
+    fs[0].unlink()
+    fs[2].write_bytes(raw[2] + raw[2])
+    with pytest.raises(ValueError, match="exists with other bytes"):
+        rounds.main(a)
+    assert not fs[0].exists()
+    assert fs[2].read_bytes() == raw[2] + raw[2]
+    with pytest.raises(ValueError, match="round 1 has no discoveries"):
+        rounds.main(argv(root, data, "accumulate", 1, "--collect=True"))
+
+
+class Stand:
+    """the trainers stood in: each config recorded, a run directory written, rl runs with
+    proofs"""
+
+    def __init__(self, data: Path, plan: dict[int, list[tuple[str, int]]]) -> None:
+        self.data, self.plan = data, plan
+        self.sft: list[dict[str, Any]] = []
+        self.rl: list[dict[str, Any]] = []
+        self.diff = "docs/data.md"
+        # the files changed since a commit, by commit
+        self.diffs: dict[str, str] = {}
+        self.status = ""
+        self.calls: list[tuple[str, ...]] = []
+
+    def train_sft(self, c: dict[str, Any]) -> dict[str, Any]:
+        self.sft.append(c)
+        out = Path(c["out_dir"])
+        out.mkdir(parents=True)
+        (out / "ckpt.pt").write_bytes(f"sft {out}".encode())
+        return {}
+
+    def train_rl(self, c: dict[str, Any]) -> dict[str, Any]:
+        self.rl.append(c)
+        out = Path(c["out_dir"])
+        ps = self.plan.get(c["seed"], []) if c["max_steps"] else []
+        one(out, self.data, ps, sha(Path(c["init"])), c)
+        (out / f"ckpt-{c['max_steps']}.pt").write_bytes(f"policy {out}".encode())
+        return {}
+
+    def git(self, *a: str) -> str:
+        self.calls.append(a)
+        if a[0] == "diff":
+            return self.diffs.get(a[2], self.diff)
+        return {"rev-parse": "1" * 40, "status": self.status}[a[0]]
+
+
+def stood(mp: pytest.MonkeyPatch, data: Path) -> Stand:
+    # ore-in-impi in n2 and n2-long, so a stood-in run of either rung discovers it
+    x = Stand(data, every((proof("ore-in-impi"), 2)))
+    mp.setattr(sft, "train", x.train_sft)
+    mp.setattr(grpo, "train", x.train_rl)
+    mp.setattr(rounds, "git", x.git)
+    return x
+
+
+def rlc(*a: str) -> dict[str, Any]:
+    return sft.configure(list(a), grpo.CONFIG)
+
+
+def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    plan = {0: [(ct, 1), (em, 2)], 1: [(em, 1)], 2: [(ct, 2)]}
+    one_runs = write(root / "round-1", data, plan, start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    d = root / "round-2"
+    assert json.loads((d / "round.json").read_text(encoding="utf-8")) == run
+    assert isinstance(run, dict)
+    over = {"data_dir": str(data), "device": "cpu"}
+    want = sft.configure(["configs/sft_m.py"])
+    # each seed's fine-tune from round 1's init on its own discoveries, at its seed
+    assert x.sft == [
+        {
+            **want,
+            "init": str(init),
+            "aug_file": f"h3-2-{s}.jsonl",
+            "seed": s,
+            "out_dir": str(d / f"sft-{s}"),
+            **over,
+        }
+        for s in range(SEEDS)
+    ]
+    # per chain its start's baseline on n2-long, rl, then the n3 probe of its last policy
+    bc = rlc("configs/rl_n2_long.py", "configs/baseline.py")
+    rl = rlc("configs/rl_n2_long.py")
+    pc = rlc("configs/rl_n3.py", "configs/baseline.py", f"--p_samples={rounds.p_next}")
+    start = [str(d / f"sft-{s}" / "ckpt.pt") for s in range(SEEDS)]
+    pol = [str(d / f"rl-{s}" / f"ckpt-{rl['max_steps']}.pt") for s in range(SEEDS)]
+    assert x.rl == [
+        c
+        for s in range(SEEDS)
+        for c in (
+            {**bc, "init": start[s], "seed": s, "out_dir": str(d / f"base-n2-long-{s}"), **over},
+            {**rl, "init": start[s], "seed": s, "out_dir": str(d / f"rl-{s}"), **over},
+            {**pc, "init": pol[s], "seed": s, "out_dir": str(d / f"next-n3-{s}"), **over},
+        )
+    ]
+    assert run["t"] == 2
+    assert run["variant"] == "shared"
+    assert run["commit"] == "1" * 40
+    assert run["clean"] is True
+    assert run["changed"] == ["docs/data.md"]
+    assert ("diff", "--name-only", "0" * 40, "HEAD") in x.calls
+    assert run["init"] == {"path": str(init), "sha256": sha(init)}
+    for s, ch in enumerate(run["chains"]):
+        f, p = data / f"h3-2-{s}.jsonl", one_runs[s]
+        assert ch == {
+            "seed": s,
+            "read": [
+                {
+                    "round": 1,
+                    "path": str(p),
+                    "run": sha(p / "run.json"),
+                    "proofs": sha(p / "proofs.jsonl"),
+                }
+            ],
+            "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f)},
+            "sft": str(d / f"sft-{s}"),
+            "start": {"path": start[s], "sha256": sha(Path(start[s]))},
+            "base": str(d / f"base-n2-long-{s}"),
+            "rl": str(d / f"rl-{s}"),
+            "next": [str(d / f"next-n3-{s}")],
+        }
+    assert len({ch["start"]["sha256"] for ch in run["chains"]}) == SEEDS
+    assert run["finished"] is True
+    # round 1: no fine-tuning, rl from init, one baseline of the one start
+    x.sft.clear()
+    x.rl.clear()
+    first = rounds.main(argv(tmp_path / "fresh", data, "replace", 1, *base))
+    assert isinstance(first, dict)
+    assert x.sft == []
+    names = ["base-n2-0", "rl-0", "next-n2-long-0", "rl-1", "next-n2-long-1"]
+    assert [Path(c["out_dir"]).name for c in x.rl] == [*names, "rl-2", "next-n2-long-2"]
+    assert [c["init"] for c in x.rl if "next" not in c["out_dir"]] == [str(init)] * (SEEDS + 1)
+    b1 = tmp_path / "fresh" / "round-1" / "base-n2-0"
+    assert x.rl[0]["max_steps"] == 0
+    for ch in first["chains"]:
+        assert (ch["data"], ch["read"], ch["sft"], ch["base"]) == (None, [], None, str(b1))
+        assert ch["start"] == {"path": str(init), "sha256": sha(init)}
+    assert first["changed"] == []
+    # round 2 is shared
+    with pytest.raises(ValueError, match=re.escape("round.json exists")):
+        rounds.main(argv(root, data, "replace", 2, *base))
+    # replace at 3 reads each seed's round 2 alone
+    card = rounds.main(argv(root, data, "replace", 3, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+    x.rl.clear()
+    three = rounds.main(argv(root, data, "replace", 3, *base))
+    assert isinstance(three, dict)
+    assert three["variant"] == "replace"
+    for s, ch in enumerate(three["chains"]):
+        p = d / f"rl-{s}"
+        h = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
+        assert ch["read"] == [{"round": 2, "path": str(p), **h}]
+        rows = read(data / f"h3-replace-3-{s}.jsonl")
+        assert {(r["round"], r["seed"]) for r in rows} == {(2, s)}
+    assert (root / "replace-3" / "round.json").exists()
+    assert x.rl[0]["init"] == str(root / "replace-3" / "sft-0" / "ckpt.pt")
+
+
+def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em, ore = proof("contraposition"), proof("excluded-middle-deep"), proof("ore-in-impi")
+    # seed 1 discovers nothing in round 1, nor in round 2
+    write(root / "round-1", data, {0: [(ct, 1)], 2: [(em, 1)]}, start=sha(init))
+    x = stood(monkeypatch, data)
+    x.plan = {0: [(ore, 2)], 2: [(ore, 2)]}
+    base = (f"--init={init}", "--device=cpu")
+    a = argv(root, data, "replace", 2, *base)
+    card = rounds.main([*a, "--collect=True"])
+    assert isinstance(card, str)
+    # its card, no file
+    assert "### h3 h3-2-1\n" in card
+    assert "| h3-2-1.jsonl | 0 | not written |\n" in card
+    assert sorted(p.name for p in data.glob("h3-*")) == ["h3-2-0.jsonl", "h3-2-2.jsonl"]
+    md.write_text(card, encoding="utf-8")
+    # a file for it refused, by the collect step and by the round
+    f = data / "h3-2-1.jsonl"
+    f.write_bytes(b"")
+    for over in (["--collect=True"], []):
+        with pytest.raises(ValueError, match=re.escape(f"{f}: exists, the collection has no rows")):
+            rounds.main([*a, *over])
+    assert not (root / "round-2").exists()
+    assert (x.sft, x.rl) == ([], [])
+    f.unlink()
+    for t in (2, 3):
+        if t == 3:
+            card = rounds.main(argv(root, data, "replace", 3, *base, "--collect=True"))
+            assert isinstance(card, str)
+            assert "| h3-replace-3-1.jsonl | 0 | not written |\n" in card
+            assert not (data / "h3-replace-3-1.jsonl").exists()
+            md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+        x.sft.clear()
+        x.rl.clear()
+        run = rounds.main(argv(root, data, "replace", t, *base))
+        assert isinstance(run, dict)
+        assert run["finished"] is True
+        d = rounds.where(root, "replace", t)
+        # the other chains fine-tuned, this one not
+        assert [c["seed"] for c in x.sft] == [0, 2]
+        ch = run["chains"][1]
+        assert (ch["data"], ch["sft"]) == (rounds.NONE, None)
+        assert [z["round"] for z in ch["read"]] == [t - 1]
+        assert ch["start"] == {"path": str(init), "sha256": sha(init)}
+        # its baseline and rl from the init on the rung, its probe of the next, as in round 1
+        b = rounds.RUNGS[t - 1][0]
+        mine = [c for c in x.rl if c["seed"] == 1 and "next-" not in c["out_dir"]]
+        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [
+            (f"base-{b}-1", str(init)),
+            ("rl-1", str(init)),
+        ]
+        assert ch["next"] == ([str(d / "next-n3-1")] if t == 2 else [])
+        assert run["chains"][0]["start"]["path"] == str(d / "sft-0" / "ckpt.pt")
+
+
+def test_zero_rows_share_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    # seeds 1 and 2 discover nothing in round 1
+    write(root / "round-1", data, {0: [(proof("contraposition"), 1)]}, start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(run, dict)
+    d = root / "round-2"
+    # seed 0's own start, and the init sampled once at seed 1 for both chains from it
+    bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
+    assert [(Path(c["out_dir"]).name, c["init"], c["seed"]) for c in bases] == [
+        ("base-n2-long-0", str(d / "sft-0" / "ckpt.pt"), 0),
+        ("base-n2-long-1", str(init), 1),
+    ]
+    assert [ch["base"] for ch in run["chains"]] == [
+        str(d / "base-n2-long-0"),
+        str(d / "base-n2-long-1"),
+        str(d / "base-n2-long-1"),
+    ]
+    assert [ch["start"]["sha256"] for ch in run["chains"][1:]] == [sha(init)] * 2
+    # each chain its own rl run and probe
+    rls = [Path(c["out_dir"]).name for c in x.rl if not Path(c["out_dir"]).name.startswith("base-")]
+    assert rls == [n for s in range(SEEDS) for n in (f"rl-{s}", f"next-n3-{s}")]
+
+
+def test_dirty_refused_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    write(root / "round-1", data, every((proof("contraposition"), 1)), start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    x.status = " M nd_sandbox/rl/grpo.py"
+    for r, t in ((tmp_path / "fresh", 1), (root, 2)):
+        with pytest.raises(ValueError, match=re.escape(f"round-{t}: not from a clean tree")):
+            rounds.main(argv(r, data, "accumulate", t, *base))
+        assert not rounds.where(r, "accumulate", t).exists()
+    # the status asked before anything else, no run started
+    assert x.calls == [("status", "--porcelain")] * 2
+    assert (x.sft, x.rl) == ([], [])
+    x.status = ""
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(run, dict)
+    assert run["clean"] is True
+
+
+def test_rung_per_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    assert [b for b, _ in rounds.RUNGS] == ["n2", "n2-long", "n3"]
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    for t in (1, 2, 3):
+        if t > 1:
+            card = rounds.main(argv(root, data, "accumulate", t, *base, "--collect=True"))
+            assert isinstance(card, str)
+            md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+        x.rl.clear()
+        run = rounds.main(argv(root, data, "accumulate", t, *base))
+        assert isinstance(run, dict)
+        d = rounds.where(root, "accumulate", t)
+        b, cf = rounds.RUNGS[t - 1]
+        # rung t's config but for start, seed, output and data
+        rl = [c for c in x.rl if c["max_steps"] > 0]
+        free = ("init", "seed", "out_dir", "data_dir", "device")
+        assert [{a: y for a, y in c.items() if a not in free} for c in rl] == [
+            {a: y for a, y in rlc(cf).items() if a not in free}
+        ] * SEEDS
+        assert [c["bucket"] for c in rl] == [b] * SEEDS
+        bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
+        assert {c["bucket"] for c in bases} == {b}
+        # the next rung is rung t + 1; the last round probes none
+        probes = [c for c in x.rl if Path(c["out_dir"]).name.startswith("next-")]
+        nb = [n for n, _ in rounds.RUNGS[t : t + 1]]
+        assert [c["bucket"] for c in probes] == nb * SEEDS
+        assert [ch["next"] for ch in run["chains"]] == [
+            [str(d / f"next-{n}-{s}") for n in nb] for s in range(SEEDS)
+        ]
+    for over in (["--collect=True"], []):
+        with pytest.raises(ValueError, match=re.escape("round 4, the ladder has 3 rungs")):
+            rounds.main(argv(root, data, "accumulate", 4, *base, *over))
+    assert not rounds.where(root, "accumulate", 4).exists()
+    assert not list(data.glob("h3-accumulate-4-*"))
+
+
+def test_init_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    init, other = tmp_path / "init.pt", tmp_path / "other.pt"
+    init.write_bytes(b"init")
+    other.write_bytes(b"other")
+    write(root / "round-1", data, every((proof("contraposition"), 1)), start=sha(init))
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+    x = stood(monkeypatch, data)
+    a = argv(root, data, "accumulate", 2, "--device=cpu")
+    card = rounds.main([*a, f"--init={other}", "--collect=True"])
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    msg = f"init sha256 {sha(other)}, round 1's {sha(init)}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main([*a, f"--init={other}"])
+    assert not (root / "round-2").exists()
+    assert (x.sft, x.rl) == ([], [])
+    run = rounds.main([*a, f"--init={init}"])
+    assert isinstance(run, dict)
+    assert [c["init"] for c in x.sft] == [str(init)] * SEEDS
+
+
+def test_diff_against_last_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    one_, two = "a" * 40, "b" * 40
+    write(root / "round-1", data, every((ct, 1)), start=sha(init), commit=one_)
+    write(root / "round-2", data, every((em, 1)), start=sha(init), commit=two)
+    md = tmp_path / "data.md"
+    monkeypatch.setattr(sft, "CARD", md)
+    x = stood(monkeypatch, data)
+    cards = ""
+    for v in rounds.VARIANTS:
+        card = rounds.main(argv(root, data, v, 3, f"--init={init}", "--collect=True"))
+        assert isinstance(card, str)
+        cards += card
+    md.write_text(cards, encoding="utf-8")
+    # the driver changed since round 1, round 2 run after it
+    x.diffs = {one_: "docs/data.md\nnd_sandbox/rl/grpo.py", two: "docs/data.md"}
+    run = rounds.main(argv(root, data, "accumulate", 3, f"--init={init}", "--device=cpu"))
+    assert isinstance(run, dict)
+    assert run["changed"] == ["docs/data.md"]
+    assert [c for c in x.calls if c[0] == "diff"] == [("diff", "--name-only", two, "HEAD")]
+    # the driver changed since round 2
+    x.diffs = {one_: "docs/data.md", two: "docs/data.md\nnd_sandbox/rl/grpo.py"}
+    x.rl.clear()
+    msg = f"changed since round 2 at {two}: nd_sandbox/rl/grpo.py"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main(argv(root, data, "replace", 3, f"--init={init}", "--device=cpu"))
+    assert not (root / "replace-3").exists()
+    assert x.rl == []
+
+
+def test_round_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    cases = ("missing", "other", "uncarded", "diff", "unfinished")
+    for i, case in enumerate(cases):
+        data = home(tmp_path / str(i))
+        root = tmp_path / str(i) / "h3"
+        plan = {0: [(ct, 1), (em, 2)], 1: [(em, 1)], 2: [(ct, 2)]}
+        write(root / "round-1", data, plan, start=sha(init))
+        md = tmp_path / str(i) / "data.md"
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(sft, "CARD", md)
+            x = stood(mp, data)
+            a = argv(root, data, "accumulate", 2, f"--init={init}", "--device=cpu")
+            md.write_text("", encoding="utf-8")
+            if case != "missing":
+                card = rounds.main([*a, "--collect=True"])
+                assert isinstance(card, str)
+                if case != "uncarded":
+                    md.write_text(card, encoding="utf-8")
+            f = data / "h3-2-0.jsonl"
+            if case == "other":
+                f.write_bytes(f.read_bytes() + f.read_bytes())
+            if case == "diff":
+                x.diff = "docs/data.md\nnd_sandbox/rl/grpo.py"
+            if case == "unfinished":
+                edit(root / "round-1" / "round.json", lambda r: r.update(finished=False))
+            msg = {
+                "missing": "h3-2-0.jsonl: not the collection, run with --collect=True",
+                "other": "h3-2-0.jsonl: not the collection, run with --collect=True",
+                "uncarded": "not in the card",
+                "diff": "changed since round 1 at " + "0" * 40 + ": nd_sandbox/rl/grpo.py",
+                "unfinished": "round 1 unfinished",
+            }[case]
+            err = RuntimeError if case == "uncarded" else ValueError
+            with pytest.raises(err, match=re.escape(msg)):
+                rounds.main(a)
+            assert not (root / "round-2").exists()
+            assert (x.sft, x.rl) == ([], [])
+
+
+def bucket(data: Path, mp: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    # each bucket file twelve corpus theorems, every other one rl-test; the rest train; carded
+    rs: dict[str, dict[str, Any]] = {}
+    for p in sorted(CORPUS.glob("*.txt")):
+        t = proof(p.stem)
+        rs.setdefault(row(t)["key"], {**row(t), "text": t})
+    rows = list(rs.values())
+    split = ["rl-test" if i % 2 else "rl-train" for i in range(12)]
+    held = [{**row(r["text"]), "split": s} for r, s in zip(rows, split, strict=False)]
+    for name in BUCKETS:
+        lines(data / f"{name}.jsonl", [{**r, "bucket": name} for r in held])
+    tr = [r for r, h in zip(rows, held, strict=False) if h["split"] == "rl-train"] + rows[12:]
+    idx = Index([seq(h) for h in held if h["split"] == "rl-test"])
+    tr = [r for r in tr if not idx.hit(*seq(r))]
+    lines(data / "train.jsonl", tr)
+    lines(data / "val.jsonl", tr)
+    md = data / "data.md"
+    fs = sorted(data.glob("*.jsonl"))
+    md.write_text("".join(f"| {p.name} | {len(read(p))} | `{sha(p)}` |\n" for p in fs), "utf-8")
+    mp.setattr(sft, "CARD", md)
+    torch.manual_seed(0)
+    m = GPT(GPTConfig(n_layer=2, n_head=2, n_embd=32, block_size=64)).eval()
+    ck = data.parent / "init.pt"
+    torch.save({"model": m.state_dict(), "model_args": asdict(m.config)}, ck)
+    rc = data.parent / "rl.py"
+    rc.write_text(
+        'bucket = "n2"\nn_prompts = 4\ngroup = 4\nmax_new = 64\nmax_steps = 3\n'
+        "eval_interval = 1\neval_take = 4\np_samples = 8\neval_chunk = 3\nrho = 0.5\n"
+        "mix_size = 8\n",
+        encoding="utf-8",
+    )
+    return ck, rc
+
+
+def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    ck, rc = bucket(data, monkeypatch)
+    nx = tmp_path / "n3.py"
+    # the fixture's mix file, read though never drawn from
+    nx.write_text('bucket = "n3"\neval_take = 4\nmix_size = 8\n', encoding="utf-8")
+    # the fixture ladder: rung 1 n2, rung 2 n3
+    monkeypatch.setattr(rounds, "RUNGS", (("n2", str(rc)), ("n3", str(nx))))
+    # the baseline's settings at the fixture rung's budget of 3 steps of 4 prompts in groups of 4
+    bl = tmp_path / "baseline.py"
+    bl.write_text('max_steps = 0\neval_split = "rl-test"\np_samples = 48\n', encoding="utf-8")
+    prompts: list[Row] = []
+    real = grpo.Mixture.draw
+
+    def draw(self: grpo.Mixture, n: int) -> list[Row]:
+        out = real(self, n)
+        prompts.extend(out)
+        return out
+
+    monkeypatch.setattr(grpo.Mixture, "draw", draw)
+    # the driver's tree clean, so the round runs on a working copy with edits
+    gt = rounds.git
+    monkeypatch.setattr(rounds, "git", lambda *a: "" if a[0] == "status" else gt(*a))
+    root = tmp_path / "h3"
+    run = rounds.main(
+        [
+            f"--out_dir={root}",
+            "--t=1",
+            f"--data_dir={data}",
+            f"--init={ck}",
+            f"--baseline={bl}",
+            "--p_next=4",
+            "--device=cpu",
+        ]
+    )
+    assert isinstance(run, dict)
+    d = root / "round-1"
+    assert run["finished"] is True
+    assert [ch["rl"] for ch in run["chains"]] == [str(d / f"rl-{s}") for s in range(SEEDS)]
+    assert [ch["next"] for ch in run["chains"]] == [[str(d / f"next-n3-{s}")] for s in range(SEEDS)]
+    for ch in run["chains"]:
+        assert ch["start"] == {"path": str(ck), "sha256": sha(ck)}
+        assert ch["base"] == str(d / "base-n2-0")
+    # the start itself on n2's rl-test theorems, at least the budget's samples each
+    b = augment.run(d / "base-n2-0")
+    assert (b["init"]["sha256"], b["config"]["bucket"], b["B"]) == (sha(ck), "n2", 0)
+    assert [e["step"] for e in b["evals"]] == [0]
+    ts = b["evals"][0]["theorem"]
+    assert {(v["split"], v["n"]) for v in ts.values()} == {("rl-test", 48)}
+    for s in range(SEEDS):
+        r = augment.run(d / f"rl-{s}")
+        assert r["B"] <= 48
+        last = r["evals"][-1]["theorem"]
+        assert set(ts) == {k for k, v in last.items() if v["split"] == "rl-test"}
+    assert prompts
+    ban = banned(data)
+    assert not {key(*seq(r)) for r in prompts} & ban
+    for s in range(SEEDS):
+        r = augment.run(d / f"rl-{s}")
+        assert r["seed"] == s
+        assert r["init"]["sha256"] == sha(ck)
+        p = augment.run(d / f"next-n3-{s}")
+        assert p["init"]["sha256"] == r["evals"][-1]["policy"]
+        assert p["config"]["bucket"] == "n3"
+        assert p["B"] == 0
+        assert [e["step"] for e in p["evals"]] == [0]
+        ts = p["evals"][0]["theorem"]
+        assert ts
+        assert all(v["n"] == 4 and v["split"] == "rl-test" for v in ts.values())
+        assert set(ts) <= ban
+
+
+def test_configs(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(ROOT)
+    for v in rounds.VARIANTS:
+        c = sft.configure([f"configs/h3_{v}.py"], rounds.CONFIG)
+        assert c["variant"] == v
+        assert c["out_dir"] == "runs/h3"
+    assert not (CONFIGS / "h3_n2_long.py").exists()
+    rls = [rlc(p) for _, p in rounds.RUNGS]
+    assert [r["bucket"] for r in rls] == [b for b, _ in rounds.RUNGS]
+    # every rl-test theorem of the rungs past n2, for the contract's rl-test minimum
+    assert [r["eval_take"] for r in rls[1:]] == [0, 0]
+    for (_, p), rl in zip(rounds.RUNGS, rls, strict=True):
+        # the start's baseline: the rung's theorems, as many samples as the budget's calls
+        bc = rlc(p, rounds.baseline)
+        assert (bc["bucket"], bc["max_steps"], bc["eval_split"]) == (rl["bucket"], 0, "rl-test")
+        assert bc["eval_take"] == rl["eval_take"]
+        assert bc["p_samples"] >= SAMPLES_PER_CALL * grpo.budget(rl)
+    for rl, (b, p) in zip(rls, rounds.RUNGS[1:], strict=False):
+        pc = rlc(p, rounds.baseline, f"--p_samples={rounds.p_next}")
+        assert (pc["bucket"], pc["max_steps"], pc["eval_split"]) == (b, 0, "rl-test")
+        # enough samples on the next rung's rl-test theorems to bound p below saturation over b
+        assert rounds.p_next * RL_TEST_MIN >= RULE_OF_THREE * grpo.budget(rl) / SATURATION

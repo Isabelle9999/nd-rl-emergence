@@ -122,9 +122,11 @@ def run(path: Path) -> dict[str, Any]:
     return json.loads((path / "run.json").read_text(encoding="utf-8"))
 
 
-def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row], int]:
+def collect(
+    runs: Sequence[Path], data_dir: Path, want: Sequence[int] = range(SEEDS)
+) -> tuple[list[Row], list[Row], int]:
     # the s rows by key, every accepted proof of them with its run's seed and its step, and the
-    # theorems left out as solved at step 0 in any run
+    # theorems left out as solved at step 0 in any run; the runs exactly of the seeds wanted
     rs = [run(p) for p in runs]
     if not rs:
         raise ValueError("no run to collect")
@@ -153,8 +155,9 @@ def collect(runs: Sequence[Path], data_dir: Path) -> tuple[list[Row], list[Row],
         if c["seed"] in seeds:
             raise ValueError(f"{p}: seed {c['seed']} repeated")
         seeds.add(c["seed"])
-    if sorted(seeds) != list(range(SEEDS)):
-        raise ValueError(f"seeds {sorted(seeds)}, the contract's 0 to {SEEDS - 1}")
+    if sorted(seeds) != list(want):
+        of = f"the contract's 0 to {SEEDS - 1}" if want == range(SEEDS) else f"not {list(want)}"
+        raise ValueError(f"seeds {sorted(seeds)}, {of}")
     if len(commits) > 1:
         raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
     # one supervised model, so step 0 is the same for every run

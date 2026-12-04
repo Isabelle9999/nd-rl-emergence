@@ -293,11 +293,10 @@ def test_cache_in_place():
         with pytest.raises(ValueError, match="block size is 16"):
             m(x[:, :1], cache=c)
         assert c.pos == 16
-        # autocast's dtype kept
+        # the keys' dtype kept, no cpu bfloat16
         c = Cache(16)
-        with torch.autocast("cpu", dtype=torch.bfloat16):
-            m(x[:, :4], cache=c)
-        assert c.kv[0][0].dtype == torch.bfloat16
+        m.double()(x[:, :4], cache=c)
+        assert c.kv[0][0].dtype == c.kv[0][1].dtype == torch.float64
 
 
 def test_optimizer():

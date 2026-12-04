@@ -24,7 +24,18 @@ KINDS = (("scope", "held"), ("llc", "chains"))
 # args a run may differ in from the others of its kind
 FREE = ("ckpt", "out_dir")
 POINT = ("step", "B", "depth2", "control", "untrained", "open", "open control", "llc", "se")
-COLUMNS = ("seed", "step", "B", "depth 2", "control", "untrained", "open", "control", "llc", "se")
+COLUMNS = (
+    "seed",
+    "step",
+    "B",
+    "depth 2",
+    "control",
+    "untrained",
+    "open",
+    "largest control",
+    "llc",
+    "se",
+)
 HEADS = ("seed", "step", "run", "depth", "layer", "head", "mass", "uniform")
 
 
@@ -127,7 +138,10 @@ def point(e: Run, s: Run | None, c: Run | None) -> Run:
         d = top["depth"]["class"].get("2")
         if d is not None:
             p["depth2"], p["control"], p["untrained"] = d["held"], d["control"], d["untrained"]
-        p["open"], p["open control"] = top["open"]["held"], top["open"]["control"]
+        # balanced, as depth 2; true and false score alike, so one class
+        o = top["open"]["class"].get("True")
+        if o is not None and o["held"] is not None:
+            p["open"], p["open control"] = o["held"], max(o["control"], o["untrained"])
     if c is not None:
         p["llc"], p["se"] = c["result"]["llc"]["llc"], c["result"]["llc"]["se"]
     return p
@@ -155,8 +169,11 @@ def track(name: str, r: Run, at: dict[str, dict[tuple[str, int], tuple[str, Run]
             "before": next((p for p in reversed(pts) if p["step"] <= n), None),
             "after": next((p for p in pts if p["step"] > n), None),
         }
-    # above every shuffled and untrained control, at that eval and every later one
-    up = [p["depth2"] is not None and p["depth2"] > max(p["control"], p["untrained"]) for p in pts]
+    # above chance and every shuffled and untrained control, at that eval and every later one
+    up = [
+        p["depth2"] is not None and p["depth2"] > max(0.5, p["control"], p["untrained"])
+        for p in pts
+    ]
     onset = next((pts[i]["step"] for i in range(len(pts)) if all(up[i:])), None)
     # none unless every eval has a scope run with depth 2 held out and in training
     ss = [at["scope"].get((name, e["step"])) for e in r["evals"]]

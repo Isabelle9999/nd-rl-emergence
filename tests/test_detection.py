@@ -105,7 +105,7 @@ def scope(
 ) -> Run:
     # two layers, the first all zero; depth 2 held out unless d2 is none, always in training
     per = {"0": (1.0, 0.5), "1": (0.8, 0.4)} | ({} if d2 is None else {"2": d2})
-    top = {"depth": task(0.8, 0.4, per), "open": task(*op, {"False": (1.0, 0.6)})}
+    top = {"depth": task(0.8, 0.4, per), "open": task(*op, {"False": op, "True": op})}
     low = {"depth": task(0.0, 0.0, dict.fromkeys(per, (0.0, 0.0))), "open": task(0.0, 0.0, {})}
     args = {"take": 0, "split": "", "device": "cpu", "seed": 0, "controls": 19, "held": 5}
     args |= {"steps": 500, "lr": 0.01}
@@ -189,6 +189,21 @@ def test_align(tmp_path: Path):
     ]
     assert t["missing"] == [0, 4]
     assert f["unaligned"] == ["s-stray"]
+    # open balanced, its control the larger of the largest shuffled and untrained; not the raw
+    # accuracy or the first control's; none without both classes held out
+    e = {"step": 4, "B": 64}
+    s = scope(pol(0, 4), op=(0.95, 0.1))
+    s["result"]["probe"]["layer"][-1]["open"]["class"]["True"] |= {
+        "held": 0.8,
+        "control": 0.3,
+        "untrained": 0.7,
+    }
+    p = detection.point(e, s, None)
+    assert (p["open"], p["open control"]) == (0.8, 0.7)
+    s["result"]["probe"]["layer"][-1]["open"]["class"]["True"]["held"] = None
+    assert detection.point(e, s, None)["open"] is None
+    del s["result"]["probe"]["layer"][-1]["open"]["class"]["True"]
+    assert detection.point(e, s, None)["open control"] is None
     # the scope and llc runs at another commit than the rl runs': read
     assert f["skipped"] == []
     # one step-0 policy shared by three seeds: placed at each
@@ -281,6 +296,23 @@ def test_first(tmp_path: Path):
     (tmp_path / "j" / "scope-0-0").rmdir()
     (t,) = detection.detection(tmp_path / "j")["rungs"][0]["runs"]
     assert (t["missing"], t["onset"], t["lead"]) == ([0], 4, None)
+
+
+def test_onset_needs_chance(tmp_path: Path):
+    # balanced accuracy's chance is a half: above every control below it is no onset
+    for name, d2s, onset in (
+        ("below", (0.45, 0.45, 0.45), None),
+        ("above", (0.55, 0.55, 0.55), 0),
+        ("mixed", (0.45, 0.55, 0.55), 4),
+        ("half", (0.6, 0.5, 0.6), 8),
+    ):
+        full(tmp_path / name, {0: 0})
+        for t, v in zip(STEPS, d2s, strict=True):
+            r = scope(pol(0, t), (v, 0.4))
+            (tmp_path / name / f"scope-0-{t}" / "run.json").write_text(json.dumps(r), "utf-8")
+        (t,) = detection.detection(tmp_path / name)["rungs"][0]["runs"]
+        # the first nested proof at 5
+        assert (t["onset"], t["lead"]) == (onset, onset is not None and onset <= 5)
 
 
 def test_leading(tmp_path: Path):
@@ -450,7 +482,8 @@ def test_main(tmp_path: Path):
     text = (tmp_path / "a" / "detection.md").read_text(encoding="utf-8")
     assert text == detection.md(got)
     assert text.startswith(f"## n2\n\nfrom `{INIT}`\n\n")
-    assert "| seed | step | B | depth 2 | control | untrained | open | control | llc | se |" in text
+    cols = "| seed | step | B | depth 2 | control | untrained | open | largest control | llc | se |"
+    assert cols in text
     assert "| 0 | 4 | 64 | 0.600 | 0.300 | 0.300 | 0.900 | 0.500 | 14.000 | 0.700 |" in text
     assert "| seed | local | IMPI | NEGI NEGE | ORE IFFI | nested |" in text
     assert "| 0 | 1 | none | none | none | 5 |" in text

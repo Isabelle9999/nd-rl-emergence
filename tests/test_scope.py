@@ -265,13 +265,14 @@ def test_trained_beats_control():
     dp, op = last["depth"], last["open"]
     assert dp["held"] >= max(dp["control"], dp["majority"]) + 0.2
     assert op["held"] > max(op["control"], op["majority"])
-    # depth 2 above every control, where the untrained model is not
+    # depth 2 above every control, where no untrained model of three inits is; init 1 alone is
+    # above every untrained control, so the two kinds together
     d2 = dp["class"]["2"]
     assert d2["n"] > 0
     assert d2["held"] > max(d2["control"], d2["untrained"])
-    d2 = probe(tiny(), rs, a)["layer"][-1]["depth"]["class"]["2"]
-    assert d2["held"] <= d2["control"]
-    assert d2["held"] <= d2["untrained"]
+    for s in range(3):
+        d2 = probe(tiny(s), rs, a)["layer"][-1]["depth"]["class"]["2"]
+        assert d2["held"] <= max(d2["control"], d2["untrained"])
 
 
 def test_accepted(monkeypatch: pytest.MonkeyPatch):
@@ -308,6 +309,22 @@ def test_untrained():
             assert [c["untrained"] for c in x[t]["class"].values()] == [
                 c["untrained"] for c in y[t]["class"].values()
             ]
+
+
+def test_untrained_seeded():
+    # the fresh inits from --seed plus 1000: another seed, other networks
+    rs = [row(t) for t in corpus()]
+    got: list[list[Any]] = []
+
+    def each(ls: list[Any], k: str) -> list[Any]:
+        return [c[k] for y in ls for t in ("depth", "open") for c in y[t]["class"].values()]
+
+    for s in (0, 1):
+        a = Namespace(seed=s, controls=1, held=5, steps=5, lr=0.01)
+        us = each(probe(tiny(), rs, a)["layer"], "untrained")
+        assert us == each(probe(tiny(1000 + s), rs, a)["layer"], "held")
+        got.append(us)
+    assert got[0] != got[1]
 
 
 def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -17,6 +17,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from nd_sandbox.bounds import BLOCK_SIZE
 from nd_sandbox.eval import llc
 from nd_sandbox.eval.likelihood import logprob
 from nd_sandbox.eval.llc import chain, estimate, main
@@ -233,6 +234,19 @@ def test_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValueError, match=f"{re.escape(bare['key'])}: no text"):
         go("bare", rows=carded(tmp_path, "bare", [row(texts[1]), bare]))
     assert not (tmp_path / "bare" / "run.json").exists()
+
+
+def test_pack_guards():
+    r = row(proof("pos/impi.txt"))
+    assert llc.pack([r])[1] == len(r["text"].split("START")[1].split())
+    # past the block, or no START: refused
+    t = r["text"].split()
+    long = {**r, "text": " ".join(t * (BLOCK_SIZE // len(t) + 1))}
+    with pytest.raises(ValueError, match=f"{re.escape(r['key'])}: \\d+ tokens, block size is"):
+        llc.pack([r, long])
+    bare = {**r, "text": " ".join(x for x in t if x != "START")}
+    with pytest.raises(ValueError, match=f"{re.escape(r['key'])}: no START"):
+        llc.pack([r, bare])
 
 
 def test_unbiased(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -565,10 +565,15 @@ untrained control's, the level the onset compares against, all balanced
 accuracies, against RL step; the last
 layer is the state the next token is read from, while every layer stays in
 each scope run file and the head table searches them all. The coefficient
-figure plots λ̂; the table beside them lists the two controls apart. The
-onset is the first eval from which the depth-2 accuracy is above
-every shuffled and every untrained control at each eval to the last, so any
-onset needs the last eval to pass and the evals do not add chances to pass.
+figure plots λ̂; the table beside them lists the two controls apart, and
+for open the balanced accuracy of the class open, the same as that of not
+open, beside its largest control, the larger of the largest shuffled
+control's and the largest untrained control's, as the figure's controls
+for depth 2. The onset is the first eval from which the depth-2 accuracy is
+above a half, balanced accuracy's chance level, and above every shuffled
+and every untrained control at each eval to the last, so any onset needs
+the last eval to pass and the evals do not add chances to pass; a probe
+below chance is no onset whatever its controls score.
 A scope run with too few controls for a level of one minus `CONFIDENCE`,
 fewer than 19 or none recorded, is refused, and so is one without the
 untrained controls. The lead holds when the onset is at or before the first

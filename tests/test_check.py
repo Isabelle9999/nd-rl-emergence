@@ -1,5 +1,6 @@
 """check.py's mutation gate: a listed survivor caught once is run again alone"""
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,9 @@ M = "nd_sandbox.logic.search.x_f__mutmut_1"
 G = "nd_sandbox.logic.search.x_g__mutmut_1"
 
 
-def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str) -> list[tuple[str, ...]]:
+def fake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str, diff: str | None = None
+) -> list[tuple[str, ...]]:
     calls: list[tuple[str, ...]] = []
     state: dict[str, str] = {}
 
@@ -18,7 +21,11 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str) -> list[tu
         args = cmd[2:] if cmd[:2] == (check.PY, "-m") else cmd
         calls.append(args)
         if args[:2] == ("git", "merge-base"):
-            return 1, ""
+            return (1, "") if diff is None else (0, "b\n")
+        if args[:2] == ("git", "rev-parse"):
+            return 0, "h\n"
+        if args[:2] == ("git", "diff"):
+            return 0, diff or ""
         if args[:2] == ("mutmut", "run"):
             state.update(dict.fromkeys(args[2:], again) or {M: "killed", G: "killed"})
         if args[:2] == ("mutmut", "results"):
@@ -55,3 +62,23 @@ def test_flip_caught_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert f"in {check.SURVIVORS} but caught: {M}" in out
     assert "flaky" not in out
     assert ("mutmut", "run", M) in calls
+
+
+def test_skip_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", ".github/workflows/ci.yml\nREADME.md\n")
+    assert check.mutation()[0] == "SKIP"
+    assert not [c for c in calls if c[:1] == ("mutmut",)]
+
+
+@pytest.mark.parametrize("f", [r + "x" if r.endswith("/") else r for r in check.MUT_READS])
+def test_run_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f: str) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", f + "\n")
+    check.mutation()
+    assert ("mutmut", "run") in calls
+
+
+def test_reads_cover_mutmut() -> None:
+    toml = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    cfg = tomllib.loads(toml)["tool"]["mutmut"]
+    for p in [*cfg["source_paths"], *cfg["also_copy"], *cfg["pytest_add_cli_args_test_selection"]]:
+        assert any(r.rstrip("/") == p or p.startswith(r) for r in check.MUT_READS), p

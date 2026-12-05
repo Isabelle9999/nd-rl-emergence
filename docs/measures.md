@@ -423,6 +423,172 @@ both bounded and solved, and the fraction of chains reaching;
 t + 1, with log10(`SATURATION` / B); both mark each round with its rung
 and kind.
 
+## Detection
+
+`python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
+[--take= --split= --seed= --controls= --held= --steps= --lr=]` asks whether a model's
+states hold the scope of a proof (`nd_sandbox/eval/scope.py`). The
+checkpoint is a supervised one or a policy an RL run keeps at an eval
+(`ckpt-<step>.pt`); the rows file must be in `data.md`, and `--take` and
+`--split` select its rows as pass@k does. Every row's proof passes `check`,
+the header test and the truth table before any forward; a row without a
+proof is skipped and counted, and a proof whose lines run past the block
+is refused.
+
+A line's boundary is the `.` that ends it. Its two labels come from
+`check`'s scope stack once the line is read (`format.md`, Scope): the depth
+is the number of subproofs open, raised by an `ASSUME` line and lowered by
+a `CLOSE` or scope rule line, which belongs to the enclosing level; an
+assumption is open when the depth is above 0. Depth 2 occurs only in
+proofs of nesting 2 or more, so the training streams, of nesting at most
+`N_TRAIN`, never show it.
+
+The states read at each boundary are the sum of the token and position
+embeddings and the output of every block, before the final norm, with a
+probe per layer. A theorem is held out when its key's SHA-256, as an
+integer, is a multiple of `--held`; renamings share a key, so no theorem
+is on both sides, and a side with no theorem is refused.
+
+A probe is a linear softmax classifier over the classes: the depths of the
+training lines, or open and not. It is fit on the frozen states of the
+training lines, standardized by their mean and standard deviation, from
+zero weights for `--steps` full-batch AdamW steps at `--lr` without weight
+decay, so it repeats with no seed. It is scored by its accuracy on the
+held-out lines; a held-out depth that training lacks counts as wrong. Each
+held-out class is scored one against the rest by balanced accuracy: the
+mean of its recall and of the rate at which the other held-out lines are
+not given it, so a probe that never predicts a rare class scores a half on
+it, not 0; with no other held-out line it is none. A class training lacks
+is never predicted and scores a half. The shuffled controls are the same fit on the
+training labels permuted `--controls` times (default 19), with seeds
+`--seed` onwards, the same permutations for every layer and both labels,
+scored against the true held-out labels. A probe above them reads its
+label from the states and not from the shares of the classes, but not
+yet from anything training put there: the token and position embeddings
+and averaging attention carry depth in any network. So the untrained
+controls are the same fit on the true labels over the states of
+`--controls` fresh networks of the checkpoint's shape, each initialized
+under the seed `--seed` plus 1000 plus its index. Per class the largest
+value of each kind of control is kept, so a probe above both beats every
+control; overall, the accuracy of the first shuffled control alone. Fewer
+than one control is refused. The majority rate is the held-out share of
+the training lines' most common class.
+
+The run file holds the arguments, the commit, whether the tree was clean,
+the checkpoint and rows file with their SHA-256, the device and the
+versions, as a pass@k run file does, and `result.probe`: per layer, from
+the embeddings to the last block, for the depth and for open, the held-out
+accuracy, the first control's, the majority rate and, per held-out class,
+its lines, its balanced accuracy, the largest shuffled control's and the
+largest untrained control's; then the lines and theorems on each side, the
+lines per depth on each side, and the rows skipped.
+
+The same run file holds `result.attention`, over the same checked rows. A
+scope rule cites each subproof it uses by its assumption line: `IMPI`,
+`NEGI` and `NEGE` by their first reference, `ORE` by its second and third,
+`IFFI` by both. For each such reference the query is the position just
+before it in the rule's line, the one whose next token is the reference,
+and the span is the cited assumption line, from its index through its `.`.
+A head's mass is its attention weight from the query summed over the span,
+the weights recomputed from each block's input as the block computes them;
+the uniform share is the span's length over the query's position plus 1,
+the mass of a head that attends evenly to every position it sees. Both are
+means over pairs, per layer and head, for each depth (the subproofs open
+before the rule line) and over every pair (`all`), each with its count of
+pairs, and the total count beside them.
+
+`python -m nd_sandbox.eval.llc <ckpt> <rows.jsonl> --out_dir=<dir> --eps=
+--gamma= --steps= --burn= --chains= --batch_size= [--seed= --take=
+--split=]` estimates a checkpoint's local learning coefficient λ
+(`nd_sandbox/eval/llc.py`). With w\* the checkpoint's weights, L_n the loss
+over n targets and β = 1 / log n, λ̂ = nβ (E[L_n(w)] − L_n(w\*)), the
+expectation under the localized tempered posterior, proportional to
+exp(−nβ L_n(w) − (γ/2) ‖w − w\*‖²). Each chain samples it by stochastic
+gradient Langevin dynamics from w\*: w ← w − (ε/2) (nβ ∇L_m(w) + γ (w −
+w\*)) + √ε ξ, with ξ standard normal, for `--steps` steps, and L_m the
+summed loss of the targets of a minibatch of `--batch_size` rows drawn
+with replacement, times the rows over `--batch_size` and over n, so that
+its mean over draws is L_n(w) whatever the rows' lengths, where the token
+mean of a minibatch is not; a chain's
+estimate is nβ times the mean of its minibatch losses after the first
+`--burn`, minus L_n(w\*) computed exactly over every row. λ̂ is the mean
+over `--chains` chains and its standard error their standard deviation
+over √chains, 0 for one chain. Each chain draws and adds noise from its own
+two streams, seeded by the SHA-256 of `--seed` and its index, and the
+weights return to w\* after it; a loss that is not finite stops the run
+with the chain, the step and ε. The loss is the supervised one: the mean
+cross-entropy of the tokens after `START` in the rows' `text`, the format
+of the training streams, so n counts those target tokens, not rows, and
+λ̂ scales with it: estimates compare across checkpoints only on one rows
+file, which gives every checkpoint the same loss and the same n. A row
+without `text` is refused before the
+run file is written. ε, γ, the steps, the burn-in, the chains and the
+minibatch have no default, since no value fits every model: ε times the
+curvature of nβ L_n must stay well below 1, γ well below that curvature,
+and the minibatch adds noise of about nβ times the loss's standard
+deviation over √batch at every step. The stated error: within 10% of the
+known value on the models of the tests with every row in the minibatch,
+half the parameter count for a regular linear model and 1/2 for a product
+of two parameters, with the standard error over chains reported. A drawn
+minibatch also raises λ̂, because gradient noise widens the chains; on the
+tests' regular models, of 4 and 16 parameters, with a minibatch of 500 of
+their 10,000 rows and 16 chains, the stated error is 25% of the known
+value. At an RL checkpoint w\* is not a
+minimum of the supervised loss, so the chains can drift below L_n(w\*) and
+λ̂ is read as a comparison across checkpoints on one loss, not as the
+coefficient of a minimum. The run file holds the arguments, the commit,
+the checkpoint and rows file with their SHA-256, the device and the
+versions, as a pass@k run file does, and `result.llc`: λ̂, its standard
+error, each chain's estimate, n, β and L_n(w\*).
+
+`python -m nd_sandbox.eval.detection <runs dir> --out=<dir>` reads the RL
+run files as the figures do, with their refusals and rungs, and the scope
+and coefficient run files beside them, told apart by `--held` and
+`--chains` among their arguments (`nd_sandbox/eval/detection.py`). A scope
+or coefficient run is placed by its checkpoint's SHA-256: at every RL run
+and eval whose kept policy has it, and at step 0 of every RL run whose init
+has it; one placed nowhere is listed as unaligned, and an RL eval with no
+kept policy is refused. Refused too: a run from a dirty tree, one without a
+result, a rows file the card does not hold, scope and coefficient runs from
+two commits between them (theirs need not be the RL runs'), two runs of one
+kind on one checkpoint or placed at one RL run and step, and runs of one
+kind whose arguments differ beyond the checkpoint and output directory or
+whose rows differ by SHA-256. Per rung and seed the marked events are each
+discovery class's first accepted proof, the smallest step among the run's
+first successes of that class, the class as the order figure assigns it
+and named as the table names it; each is marked in both figures, the
+first nested one, at two open subproofs, by a line across the figure, the
+others by a dot on the lowest tick. The probe figure plots the last
+layer's held-out accuracy on depth-2 lines and the controls, at each eval
+the larger of the largest shuffled-label control's and the largest
+untrained control's, the level the onset compares against, all balanced
+accuracies, against RL step; the last
+layer is the state the next token is read from, while every layer stays in
+each scope run file and the head table searches them all. The coefficient
+figure plots λ̂; the table beside them lists the two controls apart, and
+for open the balanced accuracy of the class open, the same as that of not
+open, beside its largest control, the larger of the largest shuffled
+control's and the largest untrained control's, as the figure's controls
+for depth 2. The onset is the first eval from which the depth-2 accuracy is
+above a half, balanced accuracy's chance level, and above every shuffled
+and every untrained control at each eval to the last, so any onset needs
+the last eval to pass and the evals do not add chances to pass; a probe
+below chance is no onset whatever its controls score.
+A scope run with too few controls for a level of one minus `CONFIDENCE`,
+fewer than 19 or none recorded, is refused, and so is one without the
+untrained controls. The lead holds when the onset is at or before the first
+nested proof. It is measured only when there is a first nested proof and
+every eval of the RL run has a scope run placed whose training lines
+include depth 2 and whose held-out lines do too, so that the depth-2 probe
+was measured at each; then a run with no onset counts as not leading. Else
+it is not measured, since a depth training lacks is never predicted and
+scores a half, as its controls do; the last eval at or before the first nested proof and the
+first after it are listed. The seeds that lead are a count and a fraction
+only at the contract's seeds with every lead measured, else not measured. Per placed scope run and depth
+the head table gives the layer and head with the largest mass over uniform.
+The command writes `detection.md`, `detection.json` and, per rung from 1,
+`detection-probe-<j>.svg` and `detection-llc-<j>.svg`.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

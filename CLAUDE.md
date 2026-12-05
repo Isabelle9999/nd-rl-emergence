@@ -137,8 +137,13 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   missing fails its gate instead of stopping the command.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
-every pull request, on every push to `main` except `mutation`, which the
-pull request ran on the merged result, and weekly. A dependency
+every pull request, on every push to `main`, and weekly, with one
+exception: `mutation` does not run on a push to `main`, runs on a pull
+request only when it changes `nd_sandbox/logic`, `nd_sandbox/bounds.py`,
+`tests/survivors.txt`, `tests/corpus`, `check.py`, `pyproject.toml`,
+`requirements-dev.txt` or `.python-version`, and runs on every mutant
+weekly and on a manual run, with a 360-minute limit; the local check runs
+every mutant. A dependency
 change edits `pyproject.toml` and regenerates the lock in the same commit,
 with the command in the header of `requirements-dev.txt` and the uv version
 that `required-version` in `pyproject.toml` pins.

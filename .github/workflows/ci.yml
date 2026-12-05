@@ -26,7 +26,7 @@ jobs:
           - os: windows-latest
             gate: tests
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.gate == 'mutation' && 150 || 30 }}
+    timeout-minutes: ${{ matrix.gate == 'mutation' && 360 || 30 }}
     permissions:
       contents: read
     steps:
@@ -41,8 +41,19 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
-      # no mutation on push
-      - if: matrix.gate != 'mutation' || github.event_name != 'push'
+      # pull request mutation only when the logic changed
+      - if: matrix.gate == 'mutation' && github.event_name == 'pull_request'
+        id: logic
+        shell: bash
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- nd_sandbox/logic nd_sandbox/bounds.py tests/survivors.txt tests/corpus check.py pyproject.toml requirements-dev.txt .python-version; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "mutation skipped on this pull request: no logic, survivors, corpus, check or settings path changed"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      # no mutation on push, nor on a pull request that leaves the logic alone
+      - if: matrix.gate != 'mutation' || (github.event_name != 'push' && steps.logic.outputs.run != 'false')
         run: python check.py "$GATE"
         shell: bash
         env:

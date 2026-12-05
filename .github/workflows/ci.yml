@@ -11,7 +11,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,12 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        gate: [lint, types, tests, mutation, build, audit, workflows, policy]
+        gate: [lint, types, tests, build, audit, workflows, policy]
         include:
           - os: windows-latest
             gate: tests
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.gate == 'mutation' && 360 || 30 }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -41,20 +41,29 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
-      # pull request mutation only when the logic changed
-      - if: matrix.gate == 'mutation' && github.event_name == 'pull_request'
-        id: logic
-        shell: bash
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- nd_sandbox/logic nd_sandbox/bounds.py tests/survivors.txt tests/corpus check.py pyproject.toml requirements-dev.txt .python-version; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "mutation skipped on this pull request: no logic, survivors, corpus, check or settings path changed"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-      # no mutation on push, nor on a pull request that leaves the logic alone
-      - if: matrix.gate != 'mutation' || (github.event_name != 'push' && steps.logic.outputs.run != 'false')
-        run: python check.py "$GATE"
+      - run: python check.py "$GATE"
         shell: bash
         env:
           GATE: ${{ matrix.gate }}
+
+  # by hand only
+  mutation:
+    name: mutation (ubuntu-latest)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install --require-hashes -r requirements-dev.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: python check.py mutation

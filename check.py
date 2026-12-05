@@ -19,6 +19,7 @@ SURVIVORS = Path("tests/survivors.txt")
 MUT_READS = (
     "nd_sandbox/",
     "docs/",
+    "configs/",
     "data/halbach/",
     "tests/",
     "pyproject.toml",
@@ -90,7 +91,7 @@ def mutation() -> Result:
         if rc1 == rc2 == 0 and not read:
             return "SKIP", "no file it reads changed since this branch left origin/main"
     if platform.system() == "Windows":
-        return "SKIP", "mutmut runs on Linux only; the Ubuntu CI job enforces it"
+        return "SKIP", "mutmut runs on Linux only; the local check on Linux enforces it"
     rc, out = sh(PY, "-m", "mutmut", "run")
     if rc:
         return "FAIL", out

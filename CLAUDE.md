@@ -118,13 +118,13 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   now caught, after it is run again alone and caught again (one that
   survives alone counts as survived and is reported as flaky), a line
   without a reason or listed twice, a mutant the run left unfinished, or a
-  score below the minimum. Skipped while `logic/`
-  has no source files; on a branch where no file a mutation run reads
-  (`nd_sandbox/`, `docs/`, `data/halbach/`, `tests/`, `pyproject.toml`,
-  `requirements-dev.txt`, `.python-version`, `check.py`) differs from
-  where the branch left `origin/main`, committed, uncommitted or new, since
-  the result there stands; and on Windows, where mutmut does not run (CI
-  enforces it on Ubuntu).
+  score below the minimum. Skipped while `logic/` has no source files; on a
+  branch where no file a mutation run reads (`nd_sandbox/`, `docs/`,
+  `configs/`, `data/halbach/`, `tests/`, `pyproject.toml`,
+  `requirements-dev.txt`, `.python-version`, `check.py`) differs from where
+  the branch left `origin/main`, committed, uncommitted or new, since the
+  result there stands; and on Windows, where mutmut does not run (the local
+  check on Linux enforces it).
 - `build`: `compileall` and an import with warnings as errors, then the
   sdist and wheel built with warnings as errors, `twine check --strict`, and
   a check that the wheel holds only the package.
@@ -137,13 +137,12 @@ summary, and the exit code is non-zero when any gate fails. The gates:
   missing fails its gate instead of stopping the command.
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
-every pull request, on every push to `main`, and weekly, with one
-exception: `mutation` does not run on a push to `main`, runs on a pull
-request only when it changes `nd_sandbox/logic`, `nd_sandbox/bounds.py`,
-`tests/survivors.txt`, `tests/corpus`, `check.py`, `pyproject.toml`,
-`requirements-dev.txt` or `.python-version`, and runs on every mutant
-weekly and on a manual run, with a 360-minute limit; the local check runs
-every mutant. A dependency
+every pull request, on every push to `main`, and weekly, except `mutation`.
+The standard runners of a private repository have two cores, too few to
+run every mutant within a job's limit, so on GitHub `mutation` runs only
+when the workflow is started by hand, with a 360-minute limit; the local
+check on Linux runs every mutant whenever a file a mutation run reads has
+changed, and the local CI runs it before every push. A dependency
 change edits `pyproject.toml` and regenerates the lock in the same commit,
 with the command in the header of `requirements-dev.txt` and the uv version
 that `required-version` in `pyproject.toml` pins.

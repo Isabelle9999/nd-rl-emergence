@@ -12,7 +12,13 @@ G = "nd_sandbox.logic.search.x_g__mutmut_1"
 
 
 def fake(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str, diff: str | None = None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    again: str,
+    diff: str | None = None,
+    new: str = "",
+    head: str = "h\n",
+    fail: str = "",
 ) -> list[tuple[str, ...]]:
     calls: list[tuple[str, ...]] = []
     state: dict[str, str] = {}
@@ -20,12 +26,17 @@ def fake(
     def sh(*cmd: str, **_: object) -> tuple[int, str]:
         args = cmd[2:] if cmd[:2] == (check.PY, "-m") else cmd
         calls.append(args)
+        if args[:2] == ("git", fail):
+            return 128, "fatal: bad object\n"
         if args[:2] == ("git", "merge-base"):
             return (1, "") if diff is None else (0, "b\n")
         if args[:2] == ("git", "rev-parse"):
-            return 0, "h\n"
+            return 0, head
         if args[:2] == ("git", "diff"):
+            assert args == ("git", "diff", "--name-only", "b"), args
             return 0, diff or ""
+        if args[:2] == ("git", "ls-files"):
+            return 0, new
         if args[:2] == ("mutmut", "run"):
             state.update(dict.fromkeys(args[2:], again) or {M: "killed", G: "killed"})
         if args[:2] == ("mutmut", "results"):
@@ -73,6 +84,25 @@ def test_skip_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("f", [r + "x" if r.endswith("/") else r for r in check.MUT_READS])
 def test_run_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f: str) -> None:
     calls = fake(tmp_path, monkeypatch, "killed", f + "\n")
+    check.mutation()
+    assert ("mutmut", "run") in calls
+
+
+def test_run_on_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", "", head="b\n")
+    check.mutation()
+    assert ("mutmut", "run") in calls
+
+
+def test_run_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", "README.md\n", new="tests/x.py\n")
+    check.mutation()
+    assert ("mutmut", "run") in calls
+
+
+@pytest.mark.parametrize("fail", ["diff", "ls-files"])
+def test_run_git_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", "README.md\n", fail=fail)
     check.mutation()
     assert ("mutmut", "run") in calls
 

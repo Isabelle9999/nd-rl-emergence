@@ -85,7 +85,7 @@ def mutation() -> Result:
     rc, base = sh("git", "merge-base", "origin/main", "HEAD")
     _, head = sh("git", "rev-parse", "HEAD")
     if rc == 0 and base != head:
-        rc1, out = sh("git", "diff", "--name-only", base.strip())
+        rc1, out = sh("git", "diff", "--name-only", "--no-renames", base.strip())
         rc2, new = sh("git", "ls-files", "--others", "--exclude-standard")
         read = [f for f in (out + new).splitlines() if f.startswith(MUT_READS)]
         if rc1 == rc2 == 0 and not read:

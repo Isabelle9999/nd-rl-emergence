@@ -29,11 +29,12 @@ def fake(
         if args[:2] == ("git", fail):
             return 128, "fatal: bad object\n"
         if args[:2] == ("git", "merge-base"):
+            assert args == ("git", "merge-base", "origin/main", "HEAD"), args
             return (1, "") if diff is None else (0, "b\n")
         if args[:2] == ("git", "rev-parse"):
             return 0, head
         if args[:2] == ("git", "diff"):
-            assert args == ("git", "diff", "--name-only", "b"), args
+            assert args == ("git", "diff", "--name-only", "--no-renames", "b"), args
             return 0, diff or ""
         if args[:2] == ("git", "ls-files"):
             return 0, new
@@ -81,7 +82,20 @@ def test_skip_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not [c for c in calls if c[:1] == ("mutmut",)]
 
 
-@pytest.mark.parametrize("f", [r + "x" if r.endswith("/") else r for r in check.MUT_READS])
+@pytest.mark.parametrize(
+    "f",
+    [
+        "nd_sandbox/x",
+        "docs/x",
+        "configs/x",
+        "data/halbach/x",
+        "tests/x",
+        "pyproject.toml",
+        "requirements-dev.txt",
+        ".python-version",
+        "check.py",
+    ],
+)
 def test_run_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, f: str) -> None:
     calls = fake(tmp_path, monkeypatch, "killed", f + "\n")
     check.mutation()
@@ -100,11 +114,31 @@ def test_run_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ("mutmut", "run") in calls
 
 
+def test_run_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake(tmp_path, monkeypatch, "killed", "attic/test_truth.py\ntests/test_truth.py\n")
+    check.mutation()
+    assert ("mutmut", "run") in calls
+
+
 @pytest.mark.parametrize("fail", ["diff", "ls-files"])
 def test_run_git_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str) -> None:
     calls = fake(tmp_path, monkeypatch, "killed", "README.md\n", fail=fail)
     check.mutation()
     assert ("mutmut", "run") in calls
+
+
+def test_reads_pinned() -> None:
+    assert set(check.MUT_READS) == {
+        "nd_sandbox/",
+        "docs/",
+        "configs/",
+        "data/halbach/",
+        "tests/",
+        "pyproject.toml",
+        "requirements-dev.txt",
+        ".python-version",
+        "check.py",
+    }
 
 
 def test_reads_cover_mutmut() -> None:

@@ -38,8 +38,8 @@ be checked. This repository builds one.
 ## Part one: can RL teach an ability the model was never shown?
 
 A small transformer is trained from scratch on the generated proofs, then
-trained with RL against the checker on theorems that need the missing
-structure.
+trained with RL against the checker on theorems that have no proof found
+by search without the missing structure.
 
 - **Out of reach before RL.** The supervised model is sampled as many times
   as RL is allowed to try; finding no proof gives an upper bound on its
@@ -70,10 +70,10 @@ structure.
     helps on a level it never saw;
   - outside proofs are mixed in at a falling rate, to find the least outside
     help that keeps the loop improving.
-- **Seeing it coming and stopping it.** Signals inside the model are scored
-  as forecasts of the first discovery, with false alarms counted on runs
-  where discovery is impossible; interventions are tested for whether they
-  keep a chosen ability from forming or compounding.
+- **Seeing it coming and stopping it.** Probe signals inside the model are
+  scored against shuffled-label and untrained controls as forecasts of the
+  first discovery; interventions are tested for whether they keep a chosen
+  ability from forming or compounding.
 - **Cheating.** When the reward comes from a checker with a planted flaw, the
   loop is watched for exploiting the flaw instead of learning real proofs.
 
@@ -97,7 +97,7 @@ reruns of each loop, with total compute reported.
 | Can the improvement process improve itself? | Old and new training recipes are run from the same starting model at the same compute, on a level neither saw. |
 | Does a model need to pick its own problems to keep improving? | A loop where the model proposes its own theorems is compared with one where the problems are given. |
 | How much outside help does self-improvement need? | Outside proofs are mixed in at a falling rate until the loop stops improving. |
-| Can a capability jump be predicted, and stopped? | Signals inside the model are scored as forecasts, with false alarms counted on runs where discovery is impossible; interventions are tested for whether they hold. |
+| Can a capability jump be predicted, and stopped? | Signals inside the model are scored as forecasts, against shuffled-label and untrained controls; interventions are tested for whether they hold. |
 | Does a loop learn to cheat its checker? | Checkers with planted flaws supply the reward while the exact checker keeps score. |
 
 ## Scope
@@ -111,10 +111,10 @@ experiments measure how loops behave within it, not unbounded improvement.
 
 Built: the logic core, datasets, supervised training, the RL step and round
 driver, and the measures of part one (`nd_sandbox/eval`). Not yet in the
-repository: the rejection fine-tuning control and every part-two loop
-(proposed theorems, practice variants, a learned verifier, recipe changes,
-falling outside help, planted-flaw checkers, interventions). There are no
-results yet.
+repository: the rejection fine-tuning control, RL at model sizes other
+than the middle one, and every part-two loop (proposed theorems, practice
+variants, a learned verifier, recipe changes, falling outside help,
+planted-flaw checkers, interventions). There are no results yet.
 
 ## Repository
 

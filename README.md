@@ -49,7 +49,9 @@ python check.py
 mutation testing on the logic core, a warnings-as-errors package build, a
 dependency audit, workflow security checks, and the repository policy) and
 is the merge criterion; CI runs each gate as its own job on Ubuntu, and the
-tests on Windows too.
+tests on Windows too, except mutation, which runs on GitHub only when the
+workflow is started by hand; the local CI runs every mutant before every
+push.
 
 ## License
 

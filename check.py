@@ -19,6 +19,7 @@ SURVIVORS = Path("tests/survivors.txt")
 MUT_READS = (
     "nd_sandbox/",
     "docs/",
+    "configs/",
     "data/halbach/",
     "tests/",
     "pyproject.toml",
@@ -84,13 +85,13 @@ def mutation() -> Result:
     rc, base = sh("git", "merge-base", "origin/main", "HEAD")
     _, head = sh("git", "rev-parse", "HEAD")
     if rc == 0 and base != head:
-        rc1, out = sh("git", "diff", "--name-only", base.strip())
+        rc1, out = sh("git", "diff", "--name-only", "--no-renames", base.strip())
         rc2, new = sh("git", "ls-files", "--others", "--exclude-standard")
         read = [f for f in (out + new).splitlines() if f.startswith(MUT_READS)]
         if rc1 == rc2 == 0 and not read:
             return "SKIP", "no file it reads changed since this branch left origin/main"
     if platform.system() == "Windows":
-        return "SKIP", "mutmut runs on Linux only; the Ubuntu CI job enforces it"
+        return "SKIP", "mutmut runs on Linux only; the local check on Linux enforces it"
     rc, out = sh(PY, "-m", "mutmut", "run")
     if rc:
         return "FAIL", out

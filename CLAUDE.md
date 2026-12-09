@@ -138,9 +138,9 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
 every pull request, on every push to `main`, and weekly, except `mutation`.
-The standard runners of a private repository have two cores, too few to
-run every mutant within a job's limit, so on GitHub `mutation` runs only
-when the workflow is started by hand, with a 360-minute limit; the local
+A full mutation run outlasts a hosted job's time limit, so on GitHub
+`mutation` runs only when the workflow is started by hand, with a
+360-minute limit; the local
 check on Linux runs every mutant whenever a file a mutation run reads has
 changed, and the local CI runs it before every push. Before a pull request
 is merged, the owner brings `origin/main` into its branch when the pull

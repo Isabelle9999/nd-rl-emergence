@@ -30,9 +30,10 @@ be checked. This repository builds one.
 - **Training data we write down in full.** Proofs come from a generator
   whose rules are stated completely, and one structure never appears in
   them: an assumption opened inside another open assumption.
-- **Exact difficulty.** A proof search labels every theorem with its
-  shortest proof, how deeply its assumptions must nest, and which rules it
-  needs, so the ladder of harder problems is known step by step.
+- **Difficulty from search.** A proof search labels every theorem with the
+  shortest proofs it finds, the least nesting of proofs built from its
+  subformulas and their negations (both upper bounds), and whether it needs
+  negation elimination.
 
 ## Part one: can RL teach an ability the model was never shown?
 
@@ -45,8 +46,9 @@ structure.
   chance of solving the theorem. Training is repeated at three model sizes
   and four amounts of data, to check the bound does not move as data grows.
 - **Discovery.** RL is credited with a theorem only if that sampling found
-  nothing. The held-out proofs need deeper nesting at lengths the model was
-  trained on, so success cannot come from length alone.
+  nothing. The held-out theorems have no proof found by search without
+  deeper nesting at lengths the model was trained on, so success cannot
+  come from length alone.
 - **Is a discovered proof good teaching material?** The supervised model is
   fine-tuned on RL's proofs, on the shortest proofs search finds, and on
   generated proofs, and each is tested on the next level up.
@@ -83,7 +85,7 @@ reruns of each loop, with total compute reported.
 
 | Question | How it is answered here |
 |---|---|
-| Does RL teach abilities beyond the base model, or only sharpen ones it has? | Held-out theorems need a structure absent from all training data; RL is credited only where sampling the supervised model as many times as RL tries finds nothing. |
+| Does RL teach abilities beyond the base model, or only sharpen ones it has? | Held-out theorems have no proof found by search without a structure absent from all training data; RL is credited only where sampling the supervised model as many times as RL tries finds nothing. |
 | Is pass@k a fair measure of what a model can reach? | A proof is checked line by line, so a lucky final answer earns nothing; reach is reported as an upper bound from sampling and a lower bound from exact likelihood. |
 | Is it the RL objective, or just training on the model's own correct outputs? | Rejection fine-tuning runs on the same prompts, checker and number of attempts. |
 | Does RL only combine skills the model already has? | The held-out structure is built from pieces the model has seen; results are reported as a new structure, with exactly what was absent stated. |
@@ -104,6 +106,15 @@ Results hold for this sandbox: a small transformer, propositional logic and
 one RL recipe. Whether they carry to large models is argued in the write-up,
 not shown by it. The theorem space is finite, so the self-improvement
 experiments measure how loops behave within it, not unbounded improvement.
+
+## Status
+
+Built: the logic core, datasets, supervised training, the RL step and round
+driver, and the measures of part one (`nd_sandbox/eval`). Not yet in the
+repository: the rejection fine-tuning control and every part-two loop
+(proposed theorems, practice variants, a learned verifier, recipe changes,
+falling outside help, planted-flaw checkers, interventions). There are no
+results yet.
 
 ## Repository
 

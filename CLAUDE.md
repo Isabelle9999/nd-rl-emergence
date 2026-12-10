@@ -138,11 +138,11 @@ summary, and the exit code is non-zero when any gate fails. The gates:
 
 CI runs every gate as its own job on Ubuntu, and `tests` on Windows too, on
 every pull request, on every push to `main`, and weekly, except `mutation`.
-A full mutation run outlasts a hosted job's time limit, so on GitHub
-`mutation` runs only when the workflow is started by hand, with a
-360-minute limit; the local
-check on Linux runs every mutant whenever a file a mutation run reads has
-changed, and the local CI runs it before every push. Before a pull request
+A full mutation run took longer than 150 minutes on GitHub's runners, too
+long for every pull request, so on GitHub `mutation` runs only when the
+workflow is started by hand, with a 360-minute limit; the local check on
+Linux runs every mutant whenever a file a mutation run reads has changed,
+and the local CI runs it before every push. Before a pull request
 is merged, the owner brings `origin/main` into its branch when the pull
 request page says it is out of date, and the local CI runs on the result,
 so the merged tree is the one the local CI checked. A dependency change

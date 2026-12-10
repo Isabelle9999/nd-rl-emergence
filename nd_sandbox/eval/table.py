@@ -1,5 +1,6 @@
 """the boundary table and the training curves from run files: per model size, training rows,
-scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded
+scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded,
+none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -10,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from nd_sandbox.eval.contract import SEEDS
 from nd_sandbox.eval.reach import bounded
 
 
@@ -63,6 +65,8 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         # distinct seeds
         if dirs.setdefault(cond, {}).setdefault(seed, ck.parent) != ck.parent:
             raise ValueError(f"{ck.parent}: seed {seed} already trained in {dirs[cond][seed]}")
+        if s["seed"] != seed:
+            raise ValueError(f"{p}: sampling seed {s['seed']}, its training seed {seed}")
         f = (Path(s["data"]["path"]).name, s["args"]["split"])
         spec = (s["data"]["sha256"], s["args"]["n"], s["args"]["take"])
         if specs.setdefault(f, spec) != spec:
@@ -96,7 +100,9 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
                 "theorems": cell[ks[0]]["theorems"],
                 "seeds": ks,
                 **{x: [cell[k][x] for k in ks] for x in ("reached", "upper", "pass@1", "val_loss")},
-                "bounded": sum(cell[k]["bounded"] for k in ks),
+                "bounded": (
+                    sum(cell[k]["bounded"] for k in ks) if ks == list(range(SEEDS)) else None
+                ),
             }
         )
     return out
@@ -114,8 +120,8 @@ def card(rows: list[dict[str, Any]]) -> str:
         f" {r['theorems']} | {' / '.join(map(str, r['seeds']))} |"
         f" {' / '.join(map(str, r['reached']))} |"
         f" {' / '.join(f'{u:.3g}' for u in r['upper'])} |"
-        f" {r['bounded']}/{len(r['seeds'])} |"
-        f" {' / '.join(f'{x:.3f}' for x in r['pass@1'])} |"
+        + (" not measured |" if r["bounded"] is None else f" {r['bounded']}/{len(r['seeds'])} |")
+        + f" {' / '.join(f'{x:.3f}' for x in r['pass@1'])} |"
         f" {' / '.join(f'{x:.4f}' for x in r['val_loss'])} |"
         for r in rows
     ]

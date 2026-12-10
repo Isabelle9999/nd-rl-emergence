@@ -5,7 +5,8 @@ bounds below the rule of three at the run's budget and the run solves at its las
 rl-test theorem and without those a rewarded rollout covered, a count of seeds only from the
 contract's seeds; the solved fraction and pass@k per split against budget, rl-train without the
 theorems never prompted; the median rollouts on a theorem until its first success per class of the
-discovery order, over every prompted theorem
+discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against the
+rl rung's baseline, at the same budget and seeds
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
 
@@ -87,9 +88,12 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
     return runs, skipped
 
 
-def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
-    # by bucket and init path, one checkpoint each; one rl run per seed, each with the one
-    # baseline of its bucket and checkpoint, by sha-256, on the same bucket file
+def rungs(
+    runs: Sequence[tuple[str, Run]], mode: str = "rl"
+) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
+    # by bucket and init path, one checkpoint each; one run of the mode per seed, a run file
+    # without one rl, each with the one baseline of its bucket and checkpoint, by sha-256, on the
+    # same bucket file; baselines whatever their mode
     rl: dict[tuple[str, str, int], tuple[str, Run]] = {}
     base: dict[tuple[str, str], Run] = {}
     for name, r in runs:
@@ -99,6 +103,8 @@ def rungs(runs: Sequence[tuple[str, Run]]) -> list[tuple[str, str, list[tuple[Ru
             if k in base:
                 raise ValueError(f"{name}: a second baseline of bucket {k[0]}, init sha256 {k[1]}")
             base[k] = r
+            continue
+        if c.get("mode", "rl") != mode:
             continue
         s = (c["bucket"], c["init"], r["seed"])
         if s in rl:
@@ -249,14 +255,49 @@ def order(rl: Run) -> Run:
     return {"seed": rl["seed"], "median": med, "discordant": disc}
 
 
+def pair(
+    rl: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]],
+    rft: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]],
+) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
+    # each rft rung under its rl rung's label: the config but seed, output directory and mode,
+    # the checkpoint and data, the seeds and each seed's final budget all the rl rung's
+    def bare(r: Run) -> Run:
+        return {x: v for x, v in r["config"].items() if x not in ("seed", "out_dir", "mode")}
+
+    by = {(g[0][0]["config"]["bucket"], i): (lab, g) for lab, i, g in rl}
+    out: list[tuple[str, str, list[tuple[Run, Run | None]]]] = []
+    for lab, i, g in rft:
+        m = by.get((g[0][0]["config"]["bucket"], i))
+        if m is None:
+            raise ValueError(f"{lab}: an rft rung with no rl rung")
+        lab, h = m
+        r0 = h[0][0]
+        if any(bare(r) != bare(r0) for r, _ in g):
+            raise ValueError(f"{lab}: rft config other than its rl rung's")
+        if any((r["init"], r["data"]) != (r0["init"], r0["data"]) for r, _ in g):
+            raise ValueError(f"{lab}: rft init or data other than its rl rung's")
+        seeds = {r["seed"]: r for r, _ in h}
+        a = sorted(r["seed"] for r, _ in g)
+        if a != sorted(seeds):
+            raise ValueError(f"{lab}: rft seeds {a}, its rl rung's {sorted(seeds)}")
+        for r, _ in g:
+            y = seeds[r["seed"]]["B"]
+            if r["B"] != y:
+                raise ValueError(f"{lab}: seed {r['seed']} rft B {r['B']}, rl B {y}")
+        out.append((lab, i, g))
+    return out
+
+
 def figures(root: Path) -> Run:
     runs, skipped = load(root)
     groups = rungs(runs)
+    rft = pair(groups, rungs(runs, "rft"))
     return {
         "skipped": skipped,
         "h1": table(groups),
         "ladder": [{"rung": lab, **ladder(r, b)} for lab, _, g in groups for r, b in g],
         "order": [{"rung": lab, **order(r)} for lab, _, g in groups for r, _ in g],
+        "rft": table(rft),
     }
 
 
@@ -369,8 +410,9 @@ def draw(f: Run) -> tuple[str, str]:
 
 def md(f: Run) -> str:
     out: list[str] = []
-    for x in f["h1"]:
-        out += [f"## {x['rung']}", "", f"from `{x['init']}`", ""]
+    # the rft rows after the h1 rows
+    for x, tag in [*((x, "") for x in f["h1"]), *((x, " rft") for x in f["rft"])]:
+        out += [f"## {x['rung']}{tag}", "", f"from `{x['init']}`", ""]
         for t, head in (
             (x, "every rl-test theorem"),
             (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),

@@ -5,9 +5,12 @@ successes, and rewarded rollouts that cover an rl-test theorem; the run driver, 
 covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
 intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
 it with its proof, every accepted training proof of a frontier row in a proofs file beside it, the
-policy's weights kept at every eval; the run samples, scores and updates in float32
+policy's weights kept at every eval; the run samples, scores and updates in float32; in mode rft
+the same prompts, rollouts and guard, the accepted rollouts of each step a completion-only loss,
+every rollout counted toward the budget
 
-python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]"""
+python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
+python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
 
 import hashlib
 import json
@@ -36,6 +39,7 @@ from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
 # the guard's message, before the proof
 UNSOUND = "accepted and invalid: "
+MODES = ("rl", "rft")
 
 
 class UnsoundError(RuntimeError):
@@ -64,6 +68,8 @@ beta1 = 0.9
 beta2 = 0.99
 grad_clip = 1.0
 # the step
+# rl, or rft: the accepted rollouts as supervised targets
+mode = "rl"
 minibatches = 4
 clip_low = 0.2
 clip_high = 0.28
@@ -183,6 +189,38 @@ def update(
         opt.zero_grad(set_to_none=True)
         total += x.item()
     return total / m
+
+
+def tune(
+    model: GPT,
+    opt: torch.optim.Optimizer,
+    b: Batch,
+    rew: Tensor,
+    c: dict[str, Any],
+    gen: torch.Generator,
+) -> float | None:
+    # update's seeded order; per minibatch the supervised token mean on its accepted rollouts,
+    # none accepted no step; the mean over minibatches that stepped
+    n, m = len(b.texts), c["minibatches"]
+    if m < 1 or n % m:
+        raise ValueError(f"{n} rollouts in {m} minibatches")
+    order = torch.randperm(n, generator=gen).to(b.ids.device)
+    out: list[float] = []
+    for ix in order.chunk(m):
+        ok = ix[rew[ix] > 0]
+        if not len(ok):
+            continue
+        # -1 through start and at padding, as sft.batch
+        y = torch.where(b.mask[ok], b.ids[ok, 1:], -1).contiguous()
+        x = model(b.ids[ok, :-1], y)[1]
+        assert x is not None
+        x.backward()
+        if c["grad_clip"] != 0.0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), c["grad_clip"])
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        out.append(x.item())
+    return sum(out) / len(out) if out else None
 
 
 def nesting(text: str) -> int:
@@ -323,7 +361,13 @@ def pool(path: Path, n: int) -> tuple[list[Row], int, str]:
 
 
 def train(c: dict[str, Any]) -> dict[str, Any]:
-    # as advantages refuses, before any run file
+    # the mode, then std as advantages refuses, before any run file
+    if c["mode"] not in MODES:
+        raise ValueError(f"mode {c['mode']!r}, not one of {', '.join(MODES)}")
+    if c["mode"] == "rft" and c["kl"] > 0:
+        raise ValueError(f"kl {c['kl']} in mode rft")
+    if c["mode"] == "rft" and c["std"]:
+        raise ValueError("std in mode rft")
     if c["std"] and c["group"] < 2:
         raise ValueError(f"std over a group of {c['group']}")
     out = Path(c["out_dir"])
@@ -491,8 +535,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad():
             ent = logps(model, b, c["temperature"])[1]
-        # in float32, the policy that sampled
-        x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
+        # in float32, the policy that sampled; the one branch between the modes
+        if c["mode"] == "rl":
+            x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
+        else:
+            x = tune(model, opt, b, rew, c, gm)
         s = stats(b, rew, ent, prompts)
         run["steps"].append({"step": it, "B": run["B"], "loss": x, **s, "covered": cov})
     save(out / "run.json", run)

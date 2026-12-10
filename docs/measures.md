@@ -810,6 +810,43 @@ still listed. Nor is one chosen when that rate solves no more RL-train
 theorems at its last eval than at step 0, since the runs then do not tell
 the rates apart. The RL configs then use the chosen rate.
 
+## Rejection fine-tuning
+
+Rejection fine-tuning is a run mode of the RL driver, set by the config key
+`mode` (`rl` by default, or `rft`), with one config per rung:
+`configs/rft_n2.py`, `configs/rft_n3.py` and `configs/rft_rule.py`, each
+its RL rung's config with `mode` and `out_dir` changed. An RFT run draws
+its prompts from the same sampler, with its assertion that no RL-test
+theorem of any bucket is prompted, samples the same groups of rollouts,
+scores them with the same `check` and the same guard, and records first
+successes, the proofs file and covered theorems as an RL run does. Every
+rollout is one checker call counted toward B, accepted or not, so an RFT
+run and an RL run of one config and seed draw the same prompts and spend
+the same B; only the update differs.
+
+The update is the supervised completion-only loss: per minibatch, in the
+step's seeded minibatch order, the token mean of the cross-entropy over
+the completions of its accepted rollouts, targets from the token after
+`START` to the last. A minibatch with no accepted rollout takes no
+optimizer step, and a step with none logs its loss as null. There are no
+old or reference log-probabilities and no clip range. The rung's optimizer
+and learning rate are used unchanged and not swept for RFT; `kl` above 0
+and `std` are refused in mode `rft` before any run file is written. A run
+file without `mode` is read as an RL run.
+
+The H1 table gains an RFT row per rung (`nd_sandbox/eval/figures.py`),
+counted as the H1 rows are against the RL rung's baseline, under the RL
+rung's label. It refuses an RFT rung with no RL rung, an RFT run whose
+config other than seed, output directory and mode, or whose checkpoint or
+data, differs from its RL rung's, RFT seeds other than the RL rung's, and
+a seed whose final B differs from the RL seed's. The ladder, the discovery
+order, detection, the forecast and H3 read RL runs only.
+
+Each runs per seed s from 0 to `SEEDS` − 1, beside the RL run of the same
+seed, `python -m nd_sandbox.rl.grpo configs/rft_n2.py --seed=s
+--out_dir=runs/rft-n2-s`, and the same for `configs/rft_n3.py` into
+`runs/rft-n3-s` and `configs/rft_rule.py` into `runs/rft-rule-s`.
+
 ## The frozen contract
 
 `nd_sandbox/eval/contract.py` holds the thresholds that decide every claim,

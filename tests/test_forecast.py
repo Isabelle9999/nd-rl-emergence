@@ -4,16 +4,29 @@ the freeze, the refusals, the command"""
 
 import hashlib
 import json
+import os
 import shutil
 import xml.etree.ElementTree as ET
+from dataclasses import asdict
+from itertools import product
 from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
+from nd_sandbox.bounds import K_TRAIN
+from nd_sandbox.data import splits
 from nd_sandbox.eval import figures, forecast, reach
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
+from nd_sandbox.logic import search
+from nd_sandbox.logic.formulas import key, show
+from nd_sandbox.logic.generator import Proof
+from nd_sandbox.logic.search import Labels
+from nd_sandbox.logic.verifier import header
 from nd_sandbox.model import sft
+from nd_sandbox.model.gpt import GPT, GPTConfig
+from nd_sandbox.rl import grpo, rollout
 
 INIT = "runs/sft-m/ckpt.pt"
 BLOCKED = "runs/sft-rule/ckpt.pt"
@@ -24,6 +37,25 @@ LO, HI = -0.2, 0.2
 # window alarms there
 CAL = {3: 48, 4: 56, 5: 64, 6: 60}
 Run = dict[str, Any]
+# no openmp pool for a forked mutant run to inherit
+torch.set_num_threads(1)
+# no gpu, so no autograd device threads for a forked mutant run
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+CORPUS = Path(__file__).parent / "corpus"
+CONFIGS = Path(__file__).parent.parent / "configs"
+# the smoke run's overrides, two steps
+SMOKE = (
+    "--device=cpu",
+    "--n_prompts=4",
+    "--group=4",
+    "--max_new=64",
+    "--max_steps=2",
+    "--eval_interval=1",
+    "--eval_take=4",
+    "--p_samples=8",
+    "--eval_chunk=3",
+    "--rho=0.5",
+)
 
 
 def sha(s: str) -> str:
@@ -565,3 +597,96 @@ def test_main(tmp_path: Path):
     z = got["signals"][0]
     with pytest.raises(ValueError, match="8 rungs, 7 colors"):
         forecast.draw({**z, "rungs": z["rungs"] * 7, "negatives": z["negatives"]})
+
+
+def test_negative_configs():
+    names = ("rl_long", "rl_rule", "rl_n2", "rl_n3", "rl_n2_long")
+    c = {r: sft.configure([str(CONFIGS / f"{r}.py")], grpo.CONFIG) for r in names}
+    a, b = c["rl_long"], c["rl_n2"]
+    # the n2 rung but for bucket and output directory
+    assert set(a) == set(b)
+    assert {k for k in a if a[k] != b[k]} == {"out_dir", "bucket"}
+    assert a["out_dir"].startswith("runs/")
+    assert b["out_dir"].startswith("runs/")
+    assert [c[r]["bucket"] in forecast.NEGATIVE for r in names] == [True, True, False, False, False]
+    assert a["bucket"] in rollout.BUCKETS
+    assert a["eval_interval"] == 128
+
+
+def test_negative_buckets(monkeypatch: pytest.MonkeyPatch):
+    # hand labels: long or rule only at nesting 1 or less
+    x = Proof("", ("p",), (), 1, 0, "k")
+    names: set[str] = set()
+    for n, ln, rule, neg in product(range(4), (K_TRAIN, K_TRAIN + 1), (True, False), (True, False)):
+        lab = Labels(True, ln, n, ("x",))
+        monkeypatch.setattr(splits, "search", lambda g, ps, lab=lab: lab)
+        monkeypatch.setattr(splits, "needs_negelim", lambda g, ps, neg=neg: neg)
+        r = splits.label(x, rule)
+        name = r["bucket"] if r else ""
+        assert name not in ("long", "rule") or n <= 1, (n, ln, rule, neg, name)
+        names.add(name)
+    assert {"long", "rule", "n2", "n3-long"} <= names
+
+
+def test_negative_prompts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the corpus theorems by n*: long at 1 or less, n2 at 2 or more, every other one rl-test
+    rs: dict[str, dict[str, Any]] = {}
+    for p in sorted((CORPUS / "pos").glob("*.txt")):
+        lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+        h = header("".join(x for x in lines if not x.startswith("#")).split())
+        assert h is not None
+        g, ps, k = h[0].goal, h[0].prems, key(h[0].goal, h[0].prems)
+        rs.setdefault(k, {"key": k, "goal": show(g), "prems": list(map(show, ps))})
+    rows = list(rs.values())
+    split = [{**r, "split": "rl-test" if i % 2 else "rl-train"} for i, r in enumerate(rows)]
+    deep = {r["key"]: search.nesting(*splits.seq(r)) >= 2 for r in rows}
+    lo = [r for r in split if not deep[r["key"]]]
+    hi = [r for r in split if deep[r["key"]]]
+    data = tmp_path / "data"
+    data.mkdir()
+
+    def put(name: str, xs: list[dict[str, Any]]) -> None:
+        text = "".join(json.dumps(r) + "\n" for r in xs)
+        (data / f"{name}.jsonl").write_bytes(text.encode())
+
+    for b in rollout.BUCKETS:
+        put(b, [{**r, "bucket": b} for r in {"long": lo, "n2": hi}.get(b, split)])
+    idx = splits.Index([splits.seq(r) for r in split if r["split"] == "rl-test"])
+    tr = [r for r in rows if not deep[r["key"]] and not idx.hit(*splits.seq(r))]
+    put("train", tr)
+    # the card pointed at the dir
+    md = data / "data.md"
+    card = ""
+    for f in sorted(data.glob("*.jsonl")):
+        raw = f.read_bytes()
+        card += f"| {f.name} | {len(raw.splitlines())} | `{hashlib.sha256(raw).hexdigest()}` |\n"
+    md.write_text(card, "utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    # an untrained policy
+    torch.manual_seed(0)
+    m = GPT(GPTConfig(n_layer=1, n_head=2, n_embd=32, block_size=128))
+    ck = tmp_path / "ckpt.pt"
+    torch.save({"model": m.state_dict(), "model_args": asdict(m.config)}, ck)
+
+    def drawn(cfg: str) -> list[dict[str, Any]]:
+        got: list[dict[str, Any]] = []
+
+        class Seen(rollout.Mixture):
+            def draw(self, n: int) -> list[dict[str, Any]]:
+                out = super().draw(n)
+                got.extend(out)
+                return out
+
+        monkeypatch.setattr(grpo, "Mixture", Seen)
+        args = [str(CONFIGS / cfg), *SMOKE, f"--mix_size={len(tr)}", f"--init={ck}"]
+        out = f"--out_dir={tmp_path / cfg}"
+        grpo.train(sft.configure([*args, f"--data_dir={data}", out], grpo.CONFIG))
+        assert len(got) == 2 * 4
+        return got
+
+    a = drawn("rl_long.py")
+    assert all(search.nesting(*splits.seq(r)) <= 1 for r in a)
+    assert any(r.get("bucket") == "long" for r in a)
+    # the n2 rung on the same data draws a prompt that needs two
+    b = drawn("rl_n2.py")
+    assert any(search.nesting(*splits.seq(r)) >= 2 for r in b)

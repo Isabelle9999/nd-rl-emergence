@@ -677,6 +677,23 @@ upper(n, n − a), upper(n, a)] with the reach bound taken at (1 +
 has exactly the contract's seeds and every alarm is measured, else not
 measured.
 
+The capability-blocked runs are `configs/rl_rule.py` as it exists and
+`configs/rl_long.py`, the recipe of `configs/rl_n2.py` in everything but
+its bucket and output directory, so the long rung differs from the
+positive runs only in what its prompts ask. Neither rung's prompts need a
+second nested subproof: the build names a theorem `rule` or `long` only at
+N\* of at most 1 (`nd_sandbox/data/splits.py`, `label`), and their base
+pools, `rule-train.jsonl` and `train.jsonl`, are training streams, each
+theorem generated with a proof of nesting at most `N_TRAIN`. N\* is an
+upper bound, so each frontier theorem too has a proof of nesting at most 1.
+A policy can still nest twice where it need not; such a run's own first
+nested step is listed beside its alarm, and its alarm still counts as a
+false alarm. Each runs per seed s from 0 to `SEEDS` − 1, `python -m
+nd_sandbox.rl.grpo configs/rl_long.py --seed=s --out_dir=runs/rl-long-s`
+and the same for `configs/rl_rule.py` into `runs/rl-rule-s`, then the scope
+and coefficient runs on each kept policy `ckpt-<step>.pt`, with the
+arguments and rows file the rule records.
+
 score writes `forecast.md`: the rule, then per signal the run table, the
 hits, the capability-blocked table, the false alarms and the coverage,
 then the unaligned and skipped run files. It writes `forecast.json`, every

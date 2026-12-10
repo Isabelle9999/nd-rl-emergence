@@ -589,6 +589,102 @@ the head table gives the layer and head with the largest mass over uniform.
 The command writes `detection.md`, `detection.json` and, per rung from 1,
 `detection-probe-<j>.svg` and `detection-llc-<j>.svg`.
 
+## Forecast
+
+`python -m nd_sandbox.eval.forecast fit <calibration runs dir> --rule=<dir>
+--fit=<seeds> --conformal=<seeds>` and `python -m nd_sandbox.eval.forecast
+score <runs dir> --rule=<dir> --out=<dir>` turn the detection rows into a
+forecast of the first nested proof that can fail
+(`nd_sandbox/eval/forecast.py`). Both read the RL, scope and coefficient
+run files as the detection command does, with its refusals, rungs and
+placement.
+
+Three signals are read at each eval of an RL run. The probe margin is the
+last layer's depth-2 balanced accuracy minus the largest of a half, the
+largest shuffled control and the largest untrained control, so a margin
+above 0 at a window of 1 is the onset's test at one eval. The attention is
+the head table's depth-2 entry: the largest mass over uniform of any head,
+from a scope rule's reference to the open assumption it discharges. The coefficient's change is λ̂ at the eval
+minus λ̂ at the run's step-0 eval, so rungs from other starting models
+share a scale. A signal is none at an eval with no scope or coefficient
+run placed, no depth-2 held-out line or no depth-2 pair.
+
+Over a window of w evals the trailing mean at an eval is the mean of its
+value and the w − 1 before it, from the w-th eval on. The alarm is the
+first eval, in step order, whose trailing mean is strictly above the
+threshold; it reads no later eval, where the onset reads every one to the
+last. Against the run's first nested proof at step n the outcome is a hit
+when the alarm is at or before n, with lead n minus the alarm step; a miss
+when the alarm comes after n or there is none; no event when the run has
+no nested proof; and not measured when the signal is none at any eval.
+
+The fit runs, per signal, every window in `WINDOWS` (1 to 4) with, as
+thresholds, every distinct trailing mean the fit runs reach at that
+window. Among the candidates with at least one hit, the first by most hits
+minus alarms on fit runs with no nested proof, then the least mean
+absolute deviation of the hits' leads from their median, then the larger
+median lead, then the smaller window, then the smaller threshold, is the
+rule. Its offset is the median lead of its hits, and a run's forecast
+first nested step is its alarm step plus the offset. A signal with no
+candidate that hits has no rule and is not scored.
+
+On each conformal run the score is |n − (alarm + offset)|, infinite with
+no alarm or no nested proof. With m scores and k = ⌈(m + 1) ·
+`CONFIDENCE`⌉, q is the k-th smallest score, and unbounded when k > m or
+that score is infinite: at 0.95, k exceeds m below 19 conformal runs, so
+fewer bound nothing. An evaluation run's interval is its forecast ± q; it
+covers when the first nested proof lies inside it, and the coverage counts
+the covering intervals over the evaluation runs with a nested proof and a
+bounded interval.
+
+The fit and conformal seeds are calibration seeds: each `SEEDS` or above
+and none in both lists, so the contract's seeds 0 to `SEEDS` − 1 are kept
+for evaluation. fit refuses a run whose seed is in neither list, a rung
+without a run of a listed seed, a run of a capability-blocked bucket
+(`NEGATIVE`: `rule` and `long`), and a calibration run with a signal that
+is none at any eval.
+
+fit writes `rule.json` in the `--rule` directory: the rule and the SHA-256
+of its JSON with sorted keys and no spaces. The rule holds per signal the
+window, threshold, offset, q and conformal scores; the seeds, the buckets,
+the windows and `CONFIDENCE`; per calibration run its name, rung, seed and
+the SHA-256 of its run file; per rung its config without seed and output
+directory and its init's SHA-256; the scope and coefficient arguments
+without checkpoint and output directory and their rows' SHA-256; and the
+commit and whether the tree was clean. A refit replaces the rule until an
+evaluation seed is read. score refuses a `rule.json` whose digest is not
+its rule's and a rule fitted on a dirty tree; then, before it reads any run
+file, it writes `read.json`, the digest and the commit. From then on fit
+refuses to run in that directory, and score refuses a rule whose digest
+differs from the one recorded, so the rule cannot be tuned once an
+evaluation seed has been seen. score refuses too an RL run of a
+calibration seed, a positive rung with no calibration rung of its bucket
+and init or with another config or init than that rung's, and scope or
+coefficient runs whose arguments or rows differ from the rule's.
+
+Per signal with a rule, per positive rung and run, score gives the alarm
+step and budget, the first nested proof, the lead, the outcome, the
+forecast, the interval and whether it covers; per rung the hits over the
+seeds with a first nested proof are a count and a fraction only at the
+contract's seeds with every outcome measured, else not measured. The
+capability-blocked rungs are the rule-split rung, whose model never saw
+the rule its theorems need, and the long rung, whose prompts hold no
+depth-2 theorem. On them any alarm is a false alarm, whatever the run's own
+first successes, its first nested proof listed beside it. The false-alarm
+rate a of n carries the two-sided exact interval at `CONFIDENCE`, [1 −
+upper(n, n − a), upper(n, a)] with the reach bound taken at (1 +
+`CONFIDENCE`) / 2, and is a count only when every capability-blocked rung
+has exactly the contract's seeds and every alarm is measured, else not
+measured.
+
+score writes `forecast.md`: the rule, then per signal the run table, the
+hits, the capability-blocked table, the false alarms and the coverage,
+then the unaligned and skipped run files. It writes `forecast.json`, every
+number, and per signal with a rule `forecast-<signal>.svg`: each run's
+trailing means against RL step, its alarm a ring and its first nested
+proof a line across the figure, a color per rung, and the threshold across
+the plotted steps. fit writes only `rule.json`.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

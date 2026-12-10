@@ -1,6 +1,7 @@
 """the table from run files: real training and pass@k runs joined per seed, the fraction of seeds
-bounded, and every run set it refuses: dirty, two commits, a repeated seed, a changed checkpoint,
-unfinished training, other data, other config, other sampling, a file that is not a pass@k run"""
+bounded, and every run set it refuses: dirty, two commits, a repeated seed, a seed sampled at
+another, a changed checkpoint, unfinished training, other data, other config, other sampling, a
+file that is not a pass@k run"""
 
 import hashlib
 import json
@@ -115,6 +116,7 @@ def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
                 "--device=cpu",
                 "--n=4",
                 "--split=rl-test",
+                f"--seed={seed}",
                 f"--out_dir={d}",
             ]
         )
@@ -175,6 +177,7 @@ def test_seeds(runs: list[Path], monkeypatch: pytest.MonkeyPatch):
         assert not any(re.search(r" \d+/1 \|", x) for x in lines[2:])
     monkeypatch.setattr(table, "SEEDS", 1)
     assert [r["bounded"] for r in table.table(runs, 4)] == [None, None]
+    assert [r["bounded"] for r in table.table(runs[1:], 4)] == [None, None]
     assert all(r["bounded"] in (0, 1) for r in table.table(runs[:1], 4))
 
 
@@ -193,6 +196,10 @@ def test_refused(runs: list[Path], tmp_path: Path):
     dup, tr = copy(tmp_path, p1, "dup")
     put(tr, lambda r: r.update(seed=0))
     refused([p0, dup], re.escape(f"{tr.parent}: seed 0 already trained in "))
+    # sampled at another seed than its training seed
+    q, _ = copy(tmp_path, p1, "sampling")
+    put(q, lambda r: r.update(seed=0))
+    refused([p0, q], "sampling seed 0, its training seed 1")
     # dirty, scored or trained
     q, _ = copy(tmp_path, p1, "dirty")
     put(q, lambda r: r.update(clean=False))

@@ -1,6 +1,6 @@
 """the boundary table and the training curves from run files: per model size, training rows,
 scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded,
-none unless the seeds are exactly the contract's 0 to SEEDS - 1
+none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -65,6 +65,8 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         # distinct seeds
         if dirs.setdefault(cond, {}).setdefault(seed, ck.parent) != ck.parent:
             raise ValueError(f"{ck.parent}: seed {seed} already trained in {dirs[cond][seed]}")
+        if s["seed"] != seed:
+            raise ValueError(f"{p}: sampling seed {s['seed']}, its training seed {seed}")
         f = (Path(s["data"]["path"]).name, s["args"]["split"])
         spec = (s["data"]["sha256"], s["args"]["n"], s["args"]["take"])
         if specs.setdefault(f, spec) != spec:

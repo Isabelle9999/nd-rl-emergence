@@ -46,9 +46,10 @@ by search without the missing structure.
   chance of solving the theorem. Training is repeated at three model sizes
   and four amounts of data, to check the bound does not move as data grows.
 - **Discovery.** RL is credited with a theorem only if that sampling found
-  nothing. The held-out theorems have no proof found by search without
-  deeper nesting at lengths the model was trained on, so success cannot
-  come from length alone.
+  nothing. The structural rungs hold theorems with no proof found by search
+  without deeper nesting and with proofs search finds at lengths the model
+  was trained on, so success there cannot come from length alone; one rung
+  (n2-long) tests length on purpose.
 - **Is a discovered proof good teaching material?** The supervised model is
   fine-tuned on RL's proofs, on the shortest proofs search finds, and on
   generated proofs, and each is tested on the next level up.
@@ -77,9 +78,12 @@ by search without the missing structure.
 - **Cheating.** When the reward comes from a checker with a planted flaw, the
   loop is watched for exploiting the flaw instead of learning real proofs.
 
-Every number is compared with a frozen copy of the starting model run
-through the same evaluation, over at least three seeds and at least two full
-reruns of each loop, with total compute reported.
+Part one runs every condition at seeds 0, 1 and 2 and reports the fraction
+of seeds; a condition with fewer, more or other seeds is reported as not
+measured. Part two is planned to compare every number with a frozen copy of
+the starting model run through the same evaluation, over at least three
+seeds and at least two full reruns of each loop, with total compute
+reported.
 
 ## Open questions and how this repository answers them
 
@@ -112,7 +116,10 @@ experiments measure how loops behave within it, not unbounded improvement.
 Built: the logic core, datasets, supervised training, the RL step and round
 driver, and the measures of part one (`nd_sandbox/eval`). Not yet in the
 repository: the rejection fine-tuning control, RL at model sizes other
-than the middle one, and every part-two loop (proposed theorems, practice
+than the middle one, setting each theorem's chance of discovery against the
+supervised model's chance of solving it before RL, the record of what each
+loop keeps of earlier levels and how varied its work is, and every part-two
+loop (proposed theorems, practice
 variants, a learned verifier, recipe changes, falling outside help,
 planted-flaw checkers, interventions). There are no results yet.
 
@@ -129,7 +136,8 @@ planted-flaw checkers, interventions). There are no results yet.
   record each run's config, commit, seeds and data hashes.
 - `docs/`: the proof system (`rules.md`), the token format (`format.md`),
   the measures (`measures.md`) and the dataset cards (`data.md`).
-- `configs/`: one file per run.
+- `configs/`: one file per kind of run, with seeds and outputs given on the
+  command line and `abl_*.py` as overlays.
 
 The proof system is the propositional natural deduction of *The Logic
 Manual*, used as a specification; its exercise statements form a separate

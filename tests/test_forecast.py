@@ -5,6 +5,7 @@ the freeze, the refusals, the command"""
 import hashlib
 import json
 import os
+import re
 import shutil
 import xml.etree.ElementTree as ET
 from dataclasses import asdict
@@ -422,6 +423,15 @@ def test_false_alarm(tmp_path: Path):
     f = score(ev, tmp_path / "rule", tmp_path / "out6")
     assert f["signals"][0]["negatives"][0]["runs"][2]["false"] is None
     assert f["signals"][0]["false alarms"]["alarms"] is None
+    # another eval interval than any calibration rung's, then another commit
+    for p in ev.glob("rule-*/run.json"):
+        edit(p, lambda r: r["config"].update(eval_interval=16))
+    with pytest.raises(ValueError, match="rule-0: other config than any calibration rung's"):
+        score(ev, tmp_path / "rule", tmp_path / "out7")
+    for p in ev.glob("rule-*/run.json"):
+        edit(p, lambda r: r.update(commit="9" * 40, config={**r["config"], "eval_interval": 8}))
+    with pytest.raises(ValueError, match=f"rule-0: commit {'9' * 40}, the calibration runs'"):
+        score(ev, tmp_path / "rule", tmp_path / "out7")
 
 
 def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -440,6 +450,7 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def guarded(root: Path) -> Any:
         assert (rd / "read.json").exists()
+        assert (ev / "forecast-read.json").exists()
         return load(root)
 
     monkeypatch.setattr(figures, "load", guarded)
@@ -447,6 +458,19 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(figures, "load", load)
     read = json.loads((rd / "read.json").read_text(encoding="utf-8"))
     assert read == {"sha256": x["sha256"], "commit": "c" * 40}
+    assert json.loads((ev / "forecast-read.json").read_text(encoding="utf-8")) == read
+    # a refit into another directory scores no evaluation seed already read
+    r2 = tmp_path / "rule2"
+    h2 = forecast.digest(fit(cal, r2, "5,6", "3,4"))
+    msg = f"changed after an evaluation seed was read: {x['sha256']}, now {h2}"
+    with pytest.raises(ValueError, match=msg):
+        score(ev, r2, tmp_path / "r2")
+    assert not (r2 / "read.json").exists()
+    assert not (tmp_path / "r2").exists()
+    # nor a directory that is not there
+    with pytest.raises(ValueError, match="not a directory"):
+        score(tmp_path / "none", r2, tmp_path / "r2")
+    assert not (r2 / "read.json").exists()
     # refit refused, rule.json untouched
     with pytest.raises(ValueError, match=f"read under rule {x['sha256']}: the rule is frozen"):
         fit(cal, rd, "3,4", "5,6")
@@ -536,6 +560,26 @@ def test_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         lambda ev: each(ev, "llc", rows),
         f"llc runs: rows sha256 {sha('rows 13')}, the rule's {sha('rows')}",
     )
+    # another carded file as the bucket's
+    other = {"path": "data/n3.jsonl", "rows": 12, "sha256": sha("n3")}
+    scored(
+        "data",
+        lambda ev: each(ev, "n2", lambda r: r["data"].update(n2=other)),
+        re.escape(f"n2-0: data sha256 {{'n2': '{sha('n3')}'}}, its calibration rung's"),
+    )
+    scored(
+        "commit",
+        lambda ev: each(ev, "n2", lambda r: r.update(commit="9" * 40)),
+        f"n2-0: commit {'9' * 40}, the calibration runs' {'0' * 40}",
+    )
+
+    def commits(ev: Path) -> None:
+        for k in ("scope", "llc"):
+            each(ev, k, lambda r: r.update(commit="2" * 40))
+
+    scored(
+        "side-commit", commits, f"scope runs: commit {'2' * 40}, the calibration runs' {'1' * 40}"
+    )
     # a rule fitted on a dirty tree
     monkeypatch.setattr(sft, "git", lambda *a: " M x" if a[0] == "status" else "d" * 40)
     dirty = tmp_path / "dirty"
@@ -561,6 +605,8 @@ def test_main(tmp_path: Path):
         == hashlib.sha256((cal / "n2-3" / "run.json").read_bytes()).hexdigest()
     )
     assert rule["rungs"][0]["sha256"] == sha(INIT)
+    assert (rule["rungs"][0]["data"], rule["rungs"][0]["commit"]) == ({"n2": sha("n2")}, "0" * 40)
+    assert {k: z["commit"] for k, z in rule["side"].items()} == {"scope": "1" * 40, "llc": "1" * 40}
     assert "seed" not in rule["rungs"][0]["config"]
     assert (rule["commit"], rule["clean"]) == ("c" * 40, True)
     calib(ev, {0: 30, 1: 45, 2: 60})

@@ -121,6 +121,11 @@ def same(c: Run) -> Run:
     return {x: v for x, v in c.items() if x not in ("seed", "out_dir")}
 
 
+def recipe(c: Run) -> Run:
+    # as same, less what a capability-blocked rung changes
+    return {x: v for x, v in same(c).items() if x not in ("bucket", "init", "mix_file")}
+
+
 def collect(root: Path) -> Run:
     # every rl run by rung with its signals; the args and rows of each kind of side run
     runs, skipped = figures.load(root)
@@ -139,6 +144,7 @@ def collect(root: Path) -> Run:
         k: {
             "args": {a: v for a, v in r["args"].items() if a not in free},
             "rows": r["data"]["sha256"],
+            "commit": r["commit"],
         }
         for k, rs in side.items()
         for r in list(rs.values())[:1]
@@ -215,6 +221,8 @@ def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:
                 "rung": x["rung"],
                 "config": same(x["runs"][0]["run"]["config"]),
                 "sha256": x["runs"][0]["run"]["init"]["sha256"],
+                "data": {k: v["sha256"] for k, v in x["runs"][0]["run"]["data"].items()},
+                "commit": x["runs"][0]["run"]["commit"],
             }
             for x in c["rungs"]
         ],
@@ -238,23 +246,28 @@ def guard(d: Path) -> None:
         raise ValueError(f"an evaluation seed was read under rule {h}: the rule is frozen")
 
 
-def opened(d: Path) -> Run:
-    # the rule as fitted, read.json written before any run file is read
+def opened(d: Path, root: Path) -> Run:
+    # the rule as fitted; read.json in the rule's directory and forecast-read.json in the runs
+    # directory written before any run file is read
     x = json.loads((d / "rule.json").read_text(encoding="utf-8"))
     rule, h = x["rule"], digest(x["rule"])
     if x["sha256"] != h:
         raise ValueError(f"rule.json changed: sha256 {x['sha256']}, its rule's {h}")
     if rule["clean"] is not True:
         raise ValueError(f"the rule was fitted on a dirty tree at {rule['commit']}")
-    p = d / "read.json"
-    if p.exists():
-        was = json.loads(p.read_text(encoding="utf-8"))["sha256"]
-        if was != h:
-            raise ValueError(
-                f"the rule's digest changed after an evaluation seed was read: {was}, now {h}"
-            )
-    else:
-        sft.save(p, {"sha256": h, "commit": sft.git("rev-parse", "HEAD")})
+    if not root.is_dir():
+        raise ValueError(f"{root}: not a directory")
+    marks = (d / "read.json", root / "forecast-read.json")
+    for p in marks:
+        if p.exists():
+            was = json.loads(p.read_text(encoding="utf-8"))["sha256"]
+            if was != h:
+                raise ValueError(
+                    f"the rule's digest changed after an evaluation seed was read: {was}, now {h}"
+                )
+    for p in marks:
+        if not p.exists():
+            sft.save(p, {"sha256": h, "commit": sft.git("rev-parse", "HEAD")})
     return rule
 
 
@@ -268,21 +281,37 @@ def forecast(root: Path, rule: Run) -> Run:
             if r["seed"] in cal:
                 raise ValueError(f"{name}: seed {r['seed']} is a calibration seed")
             if x["bucket"] in rule["negative"]:
-                continue
-            y = base.get((x["bucket"], r["config"]["init"]))
-            if y is None:
-                raise ValueError(f"{name}: rung {x['rung']} has no calibration rung")
-            if same(r["config"]) != y["config"]:
-                raise ValueError(f"{name}: other config than its calibration rung's")
-            h = r["init"]["sha256"]
-            if h != y["sha256"]:
-                raise ValueError(f"{name}: init sha256 {h}, its calibration rung's {y['sha256']}")
+                # the recipe of a calibration rung, its own bucket, init and base pool
+                ys = [y for y in rule["rungs"] if recipe(y["config"]) == recipe(r["config"])]
+                if not ys:
+                    raise ValueError(f"{name}: other config than any calibration rung's")
+                y = ys[0]
+            else:
+                y = base.get((x["bucket"], r["config"]["init"]))
+                if y is None:
+                    raise ValueError(f"{name}: rung {x['rung']} has no calibration rung")
+                if same(r["config"]) != y["config"]:
+                    raise ValueError(f"{name}: other config than its calibration rung's")
+                h = r["init"]["sha256"]
+                if h != y["sha256"]:
+                    raise ValueError(
+                        f"{name}: init sha256 {h}, its calibration rung's {y['sha256']}"
+                    )
+                d = {k: v["sha256"] for k, v in r["data"].items()}
+                if d != y["data"]:
+                    raise ValueError(f"{name}: data sha256 {d}, its calibration rung's {y['data']}")
+            if r["commit"] != y["commit"]:
+                raise ValueError(
+                    f"{name}: commit {r['commit']}, the calibration runs' {y['commit']}"
+                )
     for k, s in c["side"].items():
         z = rule["side"].get(k)
         if z is None or s["args"] != z["args"]:
             raise ValueError(f"{k} runs: other args than the rule's")
         if s["rows"] != z["rows"]:
             raise ValueError(f"{k} runs: rows sha256 {s['rows']}, the rule's {z['rows']}")
+        if s["commit"] != z["commit"]:
+            raise ValueError(f"{k} runs: commit {s['commit']}, the calibration runs' {z['commit']}")
     out: list[Run] = []
     for k in SIGNALS:
         z = rule["signals"][k]
@@ -497,7 +526,7 @@ def main(argv: Sequence[str] | None = None) -> Run:
         return rule
     if args.out is None:
         a.error("score needs --out")
-    f = forecast(args.runs, opened(args.rule))
+    f = forecast(args.runs, opened(args.rule, args.runs))
     files = {"forecast.md": md(f), "forecast.json": json.dumps(f, indent=2) + "\n"}
     for z in f["signals"]:
         files[f"forecast-{z['signal']}.svg"] = draw(z)

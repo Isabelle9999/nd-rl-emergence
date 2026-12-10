@@ -649,18 +649,26 @@ of its JSON with sorted keys and no spaces. The rule holds per signal the
 window, threshold, offset, q and conformal scores; the seeds, the buckets,
 the windows and `CONFIDENCE`; per calibration run its name, rung, seed and
 the SHA-256 of its run file; per rung its config without seed and output
-directory and its init's SHA-256; the scope and coefficient arguments
-without checkpoint and output directory and their rows' SHA-256; and the
-commit and whether the tree was clean. A refit replaces the rule until an
-evaluation seed is read. score refuses a `rule.json` whose digest is not
-its rule's and a rule fitted on a dirty tree; then, before it reads any run
-file, it writes `read.json`, the digest and the commit. From then on fit
-refuses to run in that directory, and score refuses a rule whose digest
-differs from the one recorded, so the rule cannot be tuned once an
-evaluation seed has been seen. score refuses too an RL run of a
-calibration seed, a positive rung with no calibration rung of its bucket
-and init or with another config or init than that rung's, and scope or
-coefficient runs whose arguments or rows differ from the rule's.
+directory, its init's SHA-256, the SHA-256 of each data file its runs
+record and their commit; the scope and coefficient arguments without
+checkpoint and output directory, their rows' SHA-256 and their commit; and
+the commit and whether the tree was clean. A refit replaces the rule until
+an evaluation seed is read. score refuses a `rule.json` whose digest is not
+its rule's, a rule fitted on a dirty tree and a runs directory that does
+not exist; then, before it reads any run file, it writes the digest and
+the commit to `read.json` in the rule's directory and to
+`forecast-read.json` in the runs directory. From then on fit refuses to
+run in that rule directory, and score refuses a rule whose digest differs
+from the one recorded in either file, so a rule fitted again, in that
+directory or another, cannot score a runs directory once one of its
+evaluation seeds has been seen. The guard is the two files: deleting one
+by hand, or copying the run files to another directory, gets around it.
+score refuses too an RL run of a calibration seed; a positive rung with no
+calibration rung of its bucket and init, or with another config, init or
+data file SHA-256 than that rung's; a capability-blocked rung whose config,
+without bucket, init and base pool file, is no calibration rung's; an RL
+run of another commit than the calibration runs; and scope or coefficient
+runs whose arguments, rows or commit differ from the rule's.
 
 Per signal with a rule, per positive rung and run, score gives the alarm
 step and budget, the first nested proof, the lead, the outcome, the
@@ -680,7 +688,9 @@ measured.
 The capability-blocked runs are `configs/rl_rule.py` as it exists and
 `configs/rl_long.py`, the recipe of `configs/rl_n2.py` in everything but
 its bucket and output directory, so the long rung differs from the
-positive runs only in what its prompts ask. Neither rung's prompts need a
+positive runs only in what its prompts ask; score holds every
+capability-blocked run to a calibration rung's recipe in all but bucket,
+init and base pool file. Neither rung's prompts need a
 second nested subproof: the build names a theorem `rule` or `long` only at
 N\* of at most 1 (`nd_sandbox/data/splits.py`, `label`), and their base
 pools, `rule-train.jsonl` and `train.jsonl`, are training streams, each

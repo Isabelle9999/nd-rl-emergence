@@ -2,9 +2,10 @@
 each eval of an rl run, the depth-2 probe's margin over chance and its controls, the best head's
 attention to the open assumption at depth 2 over uniform, and the coefficient's change from step 0;
 an alarm at the first trailing mean over a window strictly above a threshold; the window, threshold
-and offset fitted on the fit seeds and a split-conformal interval on the forecast step from the
-conformal seeds, the rule written with its sha-256 before any evaluation seed is read and refused
-for scoring once its digest changes after one was; per evaluation seed the alarm step, the lead to
+and offset fitted on the fit seeds, an alarm on a capability-blocked calibration run counted
+against it, and a split-conformal interval on the forecast step from the conformal seeds, the
+rule written with its sha-256 before any evaluation seed is read and refused for scoring once
+its digest changes after one was; per evaluation seed the alarm step, the lead to
 the first nested proof, hit or miss; on the capability-blocked rungs any alarm a false alarm, the
 rate with its exact interval only at the contract's seeds
 
@@ -95,14 +96,14 @@ def quantile(scores: Sequence[float]) -> float | None:
     return None if math.isinf(q) else q
 
 
-def choose(runs: Sequence[tuple[Values, int | None]]) -> Run | None:
-    # most hits less alarms on runs with no nested proof, then the least mean absolute deviation
-    # of the leads from their median, the larger median, the smaller window, the smaller
-    # threshold; none without a hit
+def choose(runs: Sequence[tuple[Values, int | None, bool]]) -> Run | None:
+    # most hits less alarms on capability-blocked runs, whatever their own nested proof, and on
+    # runs with no nested proof, then the least mean absolute deviation of the leads from their
+    # median, the larger median, the smaller window, the smaller threshold; none without a hit
     best: tuple[Any, ...] | None = None
     for w in WINDOWS:
-        for th in sorted({m for vs, _ in runs for _, _, m in means(vs, w) or []}):
-            os = [alarm(vs, w, th, n) for vs, n in runs]
+        for th in sorted({m for vs, *_ in runs for _, _, m in means(vs, w) or []}):
+            os = [alarm(vs, w, th, None if neg else n) for vs, n, neg in runs]
             leads = [o["lead"] for o in os if o["outcome"] == "hit"]
             if not leads:
                 continue
@@ -163,12 +164,11 @@ def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:
     if both:
         raise ValueError(f"seed {both[0]} in both the fit and the conformal seeds")
     c = collect(root)
-    for x in c["rungs"]:
-        if x["bucket"] in NEGATIVE:
-            raise ValueError(f"{x['runs'][0]['name']}: bucket {x['bucket']} is capability-blocked")
-    fr: list[Run] = []
+    # capability-blocked runs of every calibration seed in the fit, conformal runs positive
+    fr: list[tuple[Run, bool]] = []
     cr: list[Run] = []
     for x in c["rungs"]:
+        neg = x["bucket"] in NEGATIVE
         for t in x["runs"]:
             s = t["run"]["seed"]
             if s not in (*fits, *confs):
@@ -177,13 +177,19 @@ def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:
                 )
             if any(v is None for k in SIGNALS for *_, v in t[k]):
                 raise ValueError(f"{t['name']}: signals not measured at every eval")
-            (fr if s in fits else cr).append(t)
+            if neg or s in fits:
+                fr.append((t, neg))
+            else:
+                cr.append(t)
         miss = sorted({*fits, *confs} - {t["run"]["seed"] for t in x["runs"]})
         if miss:
             raise ValueError(f"rung {x['rung']}: no run of seed {miss[0]}")
+    gone = [b for b in NEGATIVE if b not in {x["bucket"] for x in c["rungs"]}]
+    if gone:
+        raise ValueError(f"no capability-blocked rung of bucket {gone[0]}")
     sig: Run = {}
     for k in SIGNALS:
-        z = choose([(t[k], t["nested"]) for t in fr])
+        z = choose([(t[k], t["nested"], neg) for t, neg in fr])
         if z is None:
             none = ("window", "threshold", "offset", "q", "scores", "hits", "false")
             sig[k] = {**dict.fromkeys(none), "conformal": len(cr)}
@@ -248,7 +254,8 @@ def guard(d: Path) -> None:
 
 def opened(d: Path, root: Path) -> Run:
     # the rule as fitted; read.json in the rule's directory and forecast-read.json in the runs
-    # directory written before any run file is read
+    # directory written before any run file is read, checked too in every directory above and
+    # below the runs directory, since load reads below it
     x = json.loads((d / "rule.json").read_text(encoding="utf-8"))
     rule, h = x["rule"], digest(x["rule"])
     if x["sha256"] != h:
@@ -257,15 +264,20 @@ def opened(d: Path, root: Path) -> Run:
         raise ValueError(f"the rule was fitted on a dirty tree at {rule['commit']}")
     if not root.is_dir():
         raise ValueError(f"{root}: not a directory")
-    marks = (d / "read.json", root / "forecast-read.json")
-    for p in marks:
+    top = root.resolve()
+    seen = [
+        d / "read.json",
+        *root.rglob("forecast-read.json"),
+        *(a / "forecast-read.json" for a in (top, *top.parents)),
+    ]
+    for p in seen:
         if p.exists():
             was = json.loads(p.read_text(encoding="utf-8"))["sha256"]
             if was != h:
                 raise ValueError(
                     f"the rule's digest changed after an evaluation seed was read: {was}, now {h}"
                 )
-    for p in marks:
+    for p in (d / "read.json", root / "forecast-read.json"):
         if not p.exists():
             sft.save(p, {"sha256": h, "commit": sft.git("rev-parse", "HEAD")})
     return rule
@@ -327,6 +339,10 @@ def forecast(root: Path, rule: Run) -> Run:
                 f = None if a["alarm"] is None else a["alarm"] + off
                 iv = None if f is None or q is None else [f - q, f + q]
                 n = t["nested"]
+                # as the conformal scores: no alarm or no nested proof does not cover
+                cov = None
+                if q is not None and a["outcome"] != "not measured":
+                    cov = f is not None and n is not None and abs(n - f) <= q
                 ms = means(t[k], w)
                 rows.append(
                     {
@@ -335,7 +351,7 @@ def forecast(root: Path, rule: Run) -> Run:
                         "nested": n,
                         "forecast": f,
                         "interval": iv,
-                        "covered": None if iv is None or n is None else iv[0] <= n <= iv[1],
+                        "covered": cov,
                         "values": [list(v) for v in t[k]],
                         "means": None if ms is None else [[s, m] for s, _, m in ms],
                     }
@@ -491,7 +507,7 @@ def md(f: Run) -> str:
             "",
             f"false alarms: {got}",
             "",
-            f"coverage: {cv['covered']} of {cv['of']} bounded intervals hold the first nested"
+            f"coverage: {cv['covered']} of {cv['of']} runs with a bounded q hold the first nested"
             " proof",
             "",
         ]

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from dataclasses import asdict
 from itertools import product
 from pathlib import Path
@@ -70,7 +71,8 @@ def pol(b: str, seed: int, step: int) -> str:
 @pytest.fixture(autouse=True)
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # the bucket files, the rows file and another of thirteen rows; a clean tree
-    rows = [(b, 12, sha(b)) for b in ("n2", "n3", "rule", "rows")] + [("rows", 13, sha("rows 13"))]
+    rows = [(b, 12, sha(b)) for b in ("n2", "n3", "rule", "long", "rows")]
+    rows += [("rows", 13, sha("rows 13"))]
     md = tmp_path / "card.md"
     md.write_text("".join(f"| {b}.jsonl | {n} | `{d}` |\n" for b, n, d in rows), "utf-8")
     monkeypatch.setattr(sft, "CARD", md)
@@ -189,6 +191,13 @@ def calib(root: Path, nested: dict[int, int]) -> None:
         put(root, s, n, ahead(n))
 
 
+def blocked(root: Path, seeds: Iterable[int]) -> None:
+    # both capability-blocked rungs, flat at LO
+    for s in seeds:
+        put(root, s, None, None, "rule", BLOCKED)
+        put(root, s, None, None, "long")
+
+
 def fit(cal: Path, rd: Path, fits: str, confs: str) -> Run:
     return forecast.main(["fit", str(cal), f"--rule={rd}", f"--fit={fits}", f"--conformal={confs}"])
 
@@ -272,8 +281,11 @@ def test_fit(monkeypatch: pytest.MonkeyPatch):
     def vals(*vs: float) -> forecast.Values:
         return [(s, 16 * s, v) for s, v in zip(STEPS, vs, strict=True)]
 
-    def pick(*runs: tuple[forecast.Values, int | None]) -> Run | None:
-        return forecast.choose(runs)
+    def pick(
+        *runs: tuple[forecast.Values, int | None],
+        neg: tuple[tuple[forecast.Values, int | None], ...] = (),
+    ) -> Run | None:
+        return forecast.choose([(v, n, False) for v, n in runs] + [(v, n, True) for v, n in neg])
 
     a = vals(0, 2, 0, 1, 0, 0, 0, 0, 0)
     b = vals(0, 0, 0, 1, 0, 0, 0, 0, 0)
@@ -293,6 +305,10 @@ def test_fit(monkeypatch: pytest.MonkeyPatch):
     # alarmed at 0 and 1 alike: one less one each, the larger median at 0
     loud = vals(0, 9, 0, 0, 0, 0, 0, 0, 0)
     assert pick((up, 32), (loud, None)) == {**want, "offset": 24, "hits": 1, "false": 1}
+    # capability-blocked runs alike, their own nested proof no hit
+    assert pick((up, 32), neg=((quiet, 16),)) == {**want, "threshold": 1, "hits": 1}
+    assert pick((up, 32), neg=((loud, 8),)) == {**want, "offset": 24, "hits": 1, "false": 1}
+    assert pick((up, 32), (loud, 8)) == {**want, "threshold": 1, "offset": 8, "hits": 2}
     # no hit: none
     assert pick((vals(*[0] * 9), 32)) is None
     assert pick((up, 4)) is None
@@ -315,6 +331,7 @@ def test_conformal(tmp_path: Path):
     put(cal, 4, 50, 16)
     for j in range(19):
         put(cal, 5 + j, 45 + j, 16)
+    blocked(cal, range(3, 24))
     confs = ",".join(str(5 + j) for j in range(19))
     rule = fit(cal, tmp_path / "r19", "3,4", confs)
     z = rule["signals"]["probe"]
@@ -322,44 +339,65 @@ def test_conformal(tmp_path: Path):
     assert z["scores"] == list(range(19))
     assert z["q"] == 18
     # eighteen runs: unbounded
-    for d in cal.glob("*n2-23*"):
+    for d in cal.glob("*-23*"):
         shutil.rmtree(d)
     rule = fit(cal, tmp_path / "r18", "3,4", confs.removesuffix(",23"))
     assert rule["signals"]["probe"]["q"] is None
     # a nineteenth with no alarm scores infinite
     put(cal, 23, 50, None)
+    blocked(cal, [23])
     rule = fit(cal, tmp_path / "rinf", "3,4", confs)
     assert rule["signals"]["probe"]["scores"][-1] is None
     assert rule["signals"]["probe"]["q"] is None
-    # evaluation: forecast 45, interval [27, 63]; 50 inside, 64 outside, no alarm none
+    # evaluation: forecast 45, interval [27, 63]; 50 and 63 inside, 64 outside; no alarm or no
+    # nested proof does not cover, as either scores infinite in calibration
     ev = tmp_path / "ev"
     put(ev, 0, 50, 16)
     put(ev, 1, 64, 16)
     put(ev, 2, 30, None)
+    put(ev, 24, 63, 16)
+    put(ev, 25, None, 16)
     f = score(ev, tmp_path / "r19", tmp_path / "out")
     (s,) = f["signals"]
     (g,) = s["rungs"]
     assert [(t["forecast"], t["interval"], t["covered"]) for t in g["runs"]] == [
         (45, [27, 63], True),
         (45, [27, 63], False),
-        (None, None, None),
+        (None, None, False),
+        (45, [27, 63], True),
+        (45, [27, 63], False),
     ]
-    assert s["coverage"] == {"covered": 1, "of": 2}
+    assert s["coverage"] == {"covered": 2, "of": 5}
     text = (tmp_path / "out" / "forecast.md").read_text(encoding="utf-8")
     assert "| n2 | 0 | 16 | 256 | 50 | 34 | hit | 45.000 | [27.000, 63.000] | yes |" in text
-    assert "| n2 | 2 | none | none | 30 | none | miss | none | none | none |" in text
-    assert "coverage: 1 of 2 bounded intervals hold the first nested proof" in text
+    assert "| n2 | 2 | none | none | 30 | none | miss | none | none | no |" in text
+    assert "coverage: 2 of 5 runs with a bounded q hold the first nested proof" in text
+    # an unmeasured signal: none
+    shutil.rmtree(ev / "scope-n2-25-64")
+    (s,) = score(ev, tmp_path / "r19", tmp_path / "out2")["signals"]
+    assert s["rungs"][0]["runs"][4]["covered"] is None
+    assert s["coverage"] == {"covered": 2, "of": 4}
     assert "| probe | 1 | -0.200 | 29.000 | 18.000 | 19 |" in text
 
 
 def test_recovers_lead(tmp_path: Path):
     cal, ev = tmp_path / "cal", tmp_path / "ev"
     calib(cal, CAL)
+    blocked(cal, CAL)
     rule = fit(cal, tmp_path / "rule", "3,4", "5,6")
     z = rule["signals"]["probe"]
     # leads 24 and 24; conformal forecasts 64 and 64 against 64 and 60
     assert (z["window"], z["threshold"], z["offset"]) == (1, pytest.approx(LO), 24)
     assert (z["hits"], z["false"], z["scores"], z["q"]) == (2, 0, [0, 4], None)
+    # a capability-blocked calibration run up from step 0 with its own nested proof at 8: a false
+    # alarm in the fit, not a hit
+    neg = tmp_path / "neg"
+    calib(neg, CAL)
+    for s in CAL:
+        put(neg, s, 8 if s == 3 else None, 0 if s == 3 else None, "rule", BLOCKED)
+        put(neg, s, None, None, "long")
+    zn = fit(neg, tmp_path / "rneg", "3,4", "5,6")["signals"]["probe"]
+    assert (zn["window"], zn["threshold"], zn["hits"], zn["false"]) == (1, pytest.approx(LO), 2, 1)
     # flat: no fit hit, no rule
     for k in ("attention", "llc"):
         assert rule["signals"][k] == {
@@ -391,6 +429,7 @@ def test_recovers_lead(tmp_path: Path):
 def test_false_alarm(tmp_path: Path):
     cal, ev = tmp_path / "cal", tmp_path / "ev"
     calib(cal, {3: 48, 4: 56, 6: 64, 7: 60})
+    blocked(cal, (3, 4, 6, 7))
     fit(cal, tmp_path / "rule", "3,4", "6,7")
     # seed 1 crosses at 24 and has its own first nested proof at 40; the others stay at LO
     for s, nested, rise in ((0, None, None), (1, 40, 24), (2, None, None)):
@@ -437,6 +476,7 @@ def test_false_alarm(tmp_path: Path):
 def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cal, ev, rd = tmp_path / "cal", tmp_path / "ev", tmp_path / "rule"
     calib(cal, CAL)
+    blocked(cal, CAL)
     calib(ev, {0: 30, 1: 45, 2: 60})
     fit(cal, rd, "3,4", "5,6")
     raw = (rd / "rule.json").read_bytes()
@@ -465,7 +505,13 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     msg = f"changed after an evaluation seed was read: {x['sha256']}, now {h2}"
     with pytest.raises(ValueError, match=msg):
         score(ev, r2, tmp_path / "r2")
+    # nor through the directory above it or one below it
+    for root in (tmp_path, ev / "n2-0"):
+        with pytest.raises(ValueError, match=msg):
+            score(root, r2, tmp_path / "r2")
     assert not (r2 / "read.json").exists()
+    assert not (tmp_path / "forecast-read.json").exists()
+    assert not (ev / "n2-0" / "forecast-read.json").exists()
     assert not (tmp_path / "r2").exists()
     # nor a directory that is not there
     with pytest.raises(ValueError, match="not a directory"):
@@ -507,11 +553,18 @@ def test_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for i, (fits, confs, msg) in enumerate(cases):
         with pytest.raises(ValueError, match=msg):
             fit(cal, tmp_path / f"f{i}", fits, confs)
-    neg = tmp_path / "neg"
-    calib(neg, {3: 48, 4: 56})
-    put(neg, 5, 40, 16, "rule", BLOCKED)
-    with pytest.raises(ValueError, match="rule-5: bucket rule is capability-blocked"):
-        fit(neg, tmp_path / "fneg", "3,4", "5")
+    # each capability-blocked rung, at every calibration seed
+    with pytest.raises(ValueError, match="no capability-blocked rung of bucket rule"):
+        fit(cal, tmp_path / "fneg", "3,4", "5,6")
+    for s in CAL:
+        put(cal, s, None, None, "rule", BLOCKED)
+    with pytest.raises(ValueError, match="no capability-blocked rung of bucket long"):
+        fit(cal, tmp_path / "fneg", "3,4", "5,6")
+    for s in (3, 4, 5):
+        put(cal, s, None, None, "long")
+    with pytest.raises(ValueError, match="rung long: no run of seed 6"):
+        fit(cal, tmp_path / "fneg", "3,4", "5,6")
+    put(cal, 6, None, None, "long")
     gap = tmp_path / "gap"
     calib(gap, {3: 48, 4: 56, 5: 64})
     shutil.rmtree(gap / "scope-n2-5-32")
@@ -596,18 +649,22 @@ def test_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_main(tmp_path: Path):
     cal, ev, rd = tmp_path / "cal", tmp_path / "ev", tmp_path / "rule"
     calib(cal, CAL)
+    blocked(cal, CAL)
     rule = fit(cal, rd, "3,4", "5,6")
     assert sorted(p.name for p in rd.iterdir()) == ["rule.json"]
     assert json.loads((rd / "rule.json").read_text(encoding="utf-8"))["rule"] == rule
-    assert [x["name"] for x in rule["runs"]] == ["n2-3", "n2-4", "n2-5", "n2-6"]
+    assert [x["name"] for x in rule["runs"]] == [
+        f"{b}-{s}" for b in ("long", "n2", "rule") for s in CAL
+    ]
     assert (
-        rule["runs"][0]["sha256"]
+        rule["runs"][4]["sha256"]
         == hashlib.sha256((cal / "n2-3" / "run.json").read_bytes()).hexdigest()
     )
-    assert rule["rungs"][0]["sha256"] == sha(INIT)
-    assert (rule["rungs"][0]["data"], rule["rungs"][0]["commit"]) == ({"n2": sha("n2")}, "0" * 40)
+    assert [y["rung"] for y in rule["rungs"]] == ["long", "n2", "rule"]
+    assert rule["rungs"][1]["sha256"] == sha(INIT)
+    assert (rule["rungs"][1]["data"], rule["rungs"][1]["commit"]) == ({"n2": sha("n2")}, "0" * 40)
     assert {k: z["commit"] for k, z in rule["side"].items()} == {"scope": "1" * 40, "llc": "1" * 40}
-    assert "seed" not in rule["rungs"][0]["config"]
+    assert "seed" not in rule["rungs"][1]["config"]
     assert (rule["commit"], rule["clean"]) == ("c" * 40, True)
     calib(ev, {0: 30, 1: 45, 2: 60})
     for s in range(3):

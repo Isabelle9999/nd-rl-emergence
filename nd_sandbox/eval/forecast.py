@@ -323,6 +323,11 @@ def forecast(root: Path, rule: Run) -> Run:
             raise ValueError(f"{k} runs: rows sha256 {s['rows']}, the rule's {z['rows']}")
         if s["commit"] != z["commit"]:
             raise ValueError(f"{k} runs: commit {s['commit']}, the calibration runs' {z['commit']}")
+    # calibration rungs with no evaluation run
+    have = {(x["bucket"], x["init"]) for x in c["rungs"]}
+    gone = [y for y in rule["rungs"] if (y["config"]["bucket"], y["config"]["init"]) not in have]
+    ng = any(y["config"]["bucket"] in rule["negative"] for y in gone)
+    pg = any(y["config"]["bucket"] not in rule["negative"] for y in gone)
     out: list[Run] = []
     for k in SIGNALS:
         z = rule["signals"][k]
@@ -382,6 +387,7 @@ def forecast(root: Path, rule: Run) -> Run:
         nr = [t for g in neg for t in g["runs"]]
         ok = (
             bool(neg)
+            and not ng
             and all([t["seed"] for t in g["runs"]] == list(range(SEEDS)) for g in neg)
             and all(t["false"] is not None for t in nr)
         )
@@ -394,7 +400,7 @@ def forecast(root: Path, rule: Run) -> Run:
         cs = [t["covered"] for g in pos for t in g["runs"] if t["covered"] is not None]
         # only at the contract's seeds, as the hits
         cv: Run = {"covered": None, "of": None}
-        if all(g["hits"] is not None for g in pos):
+        if not pg and all(g["hits"] is not None for g in pos):
             cv = {"covered": sum(cs), "of": len(cs)}
         out.append(
             {
@@ -415,6 +421,7 @@ def forecast(root: Path, rule: Run) -> Run:
         "runs": listed(root, c),
         "commit": sft.git("rev-parse", "HEAD"),
         "signals": out,
+        "missing": [y["rung"] for y in gone],
         "unaligned": c["unaligned"],
         "skipped": c["skipped"],
     }
@@ -524,7 +531,7 @@ def md(f: Run) -> str:
             f"coverage: {cov}",
             "",
         ]
-    for k in ("unaligned", "skipped"):
+    for k in ("missing", "unaligned", "skipped"):
         if f[k]:
             out += [f"{k}: " + ", ".join(f[k]), ""]
     return "\n".join(out)

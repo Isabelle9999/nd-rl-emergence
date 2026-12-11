@@ -647,9 +647,9 @@ when it has an alarm and a first nested proof at step n with |n − forecast| �
 inequality the conformal scores are held to, so a run with no alarm or no
 nested proof, infinite in calibration, does not cover; the coverage counts
 the covering runs over the positive evaluation runs with a bounded q and
-every value measured, and is a count only when every positive rung has
-exactly the contract's seeds with every outcome measured, else not
-measured.
+every value measured, and is a count only when every positive calibration
+rung has evaluation runs and every positive rung has exactly the
+contract's seeds with every outcome measured, else not measured.
 
 The fit and conformal seeds are calibration seeds: each `SEEDS` or above
 and none in both lists, so the contract's seeds 0 to `SEEDS` − 1 are kept
@@ -701,9 +701,10 @@ depth-2 theorem. On them any alarm is a false alarm, whatever the run's own
 first successes, its first nested proof listed beside it. The false-alarm
 rate a of n carries the two-sided exact interval at `CONFIDENCE`, [1 −
 upper(n, n − a), upper(n, a)] with the reach bound taken at (1 +
-`CONFIDENCE`) / 2, and is a count only when every capability-blocked rung
+`CONFIDENCE`) / 2, and is a count only when every capability-blocked
+calibration rung has evaluation runs and every capability-blocked rung
 has exactly the contract's seeds and every alarm is measured, else not
-measured.
+measured, so a dropped arm leaves the rate unmeasured instead of lower.
 
 The capability-blocked runs are `configs/rl_rule.py` as it exists and
 `configs/rl_long.py`, the recipe of `configs/rl_n2.py` in everything but
@@ -729,7 +730,8 @@ with the scope and coefficient runs on their policies, before fit.
 
 score writes `forecast.md`: the rule, then per signal the run table, the
 hits, the capability-blocked table, the false alarms and the coverage,
-then the unaligned and skipped run files. It writes `forecast.json`, every
+then the calibration rungs with no evaluation run, and the unaligned and
+skipped run files. It writes `forecast.json`, every
 number with, per RL run scored, its name, rung, seed and the SHA-256 of
 its run file, and the commit it was scored at, and per signal with a rule
 `forecast-<signal>.svg`: each run's trailing means against RL step, its alarm a ring and its first nested

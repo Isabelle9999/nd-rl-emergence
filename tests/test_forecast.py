@@ -476,11 +476,23 @@ def test_false_alarm(tmp_path: Path):
         (1, 24, True, 40),
         (2, None, False, None),
     ]
-    iv = [1 - reach.upper(3, 2, 0.975), reach.upper(3, 1, 0.975)]
-    assert z["false alarms"] == {"runs": 3, "alarms": 1, "rate": 1 / 3, "interval": iv}
+    # no long or positive run: neither the rate nor the coverage
+    assert z["false alarms"] == {"runs": 3, "alarms": None, "rate": None, "interval": None}
+    assert z["coverage"] == {"covered": None, "of": None}
+    assert f["missing"] == ["long", "n2"]
     text = (tmp_path / "out" / "forecast.md").read_text(encoding="utf-8")
     assert "| rule | 1 | 24 | 384 | yes | 40 |" in text
-    assert f"false alarms: 1 of 3 (0.33), interval [{iv[0]:.3f}, {iv[1]:.3f}] at 0.95" in text
+    assert "false alarms: not measured" in text
+    assert "coverage: not measured" in text
+    assert "missing: long, n2\n" in text
+    for s in range(3):
+        put(ev, s, None, None, "long")
+    (z,) = score(ev, tmp_path / "rule", tmp_path / "outa")["signals"]
+    iv = [1 - reach.upper(6, 5, 0.975), reach.upper(6, 1, 0.975)]
+    assert z["false alarms"] == {"runs": 6, "alarms": 1, "rate": 1 / 6, "interval": iv}
+    text = (tmp_path / "outa" / "forecast.md").read_text(encoding="utf-8")
+    assert f"false alarms: 1 of 6 (0.17), interval [{iv[0]:.3f}, {iv[1]:.3f}] at 0.95" in text
+    assert "missing: n2\n" in text
     # seeds 0, 1 and 5: not measured
     other = tmp_path / "other"
     for s in (0, 1, 5):
@@ -494,8 +506,10 @@ def test_false_alarm(tmp_path: Path):
     late = tmp_path / "late"
     for s in range(3):
         put(late, s, 8 if s == 1 else None, 24 if s == 1 else None, "rule", BLOCKED)
+        put(late, s, None, None, "long")
     f = score(late, tmp_path / "rule", tmp_path / "outl")
-    t = f["signals"][0]["negatives"][0]["runs"][1]
+    # long, then rule
+    t = f["signals"][0]["negatives"][1]["runs"][1]
     assert (t["alarm"], t["nested"], t["outcome"], t["false"]) == (24, 8, "miss", True)
     assert f["signals"][0]["false alarms"]["alarms"] == 1
     # a rule run from a model that saw the rule, a long run on another carded file
@@ -516,7 +530,7 @@ def test_false_alarm(tmp_path: Path):
     # an unmeasured alarm: not measured either
     shutil.rmtree(ev / "scope-rule-2-64")
     f = score(ev, tmp_path / "rule", tmp_path / "out6")
-    assert f["signals"][0]["negatives"][0]["runs"][2]["false"] is None
+    assert f["signals"][0]["negatives"][1]["runs"][2]["false"] is None
     assert f["signals"][0]["false alarms"]["alarms"] is None
     # another eval interval than any calibration rung's, then another commit
     for p in ev.glob("rule-*/run.json"):
@@ -525,7 +539,10 @@ def test_false_alarm(tmp_path: Path):
         score(ev, tmp_path / "rule", tmp_path / "out7")
     for p in ev.glob("rule-*/run.json"):
         edit(p, lambda r: r.update(commit="9" * 40, config={**r["config"], "eval_interval": 8}))
-    with pytest.raises(ValueError, match=f"rule-0: commit {'9' * 40}, the calibration runs'"):
+    # load refuses two commits, so the long runs too
+    for p in ev.glob("long-*/run.json"):
+        edit(p, lambda r: r.update(commit="9" * 40))
+    with pytest.raises(ValueError, match=f"long-0: commit {'9' * 40}, the calibration runs'"):
         score(ev, tmp_path / "rule", tmp_path / "out7")
 
 

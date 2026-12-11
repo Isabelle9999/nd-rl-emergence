@@ -16,6 +16,7 @@ import pytest
 import torch
 
 from nd_sandbox.eval import passk, table
+from nd_sandbox.eval.contract import P_SAMPLES
 from nd_sandbox.eval.reach import bounded
 from nd_sandbox.logic.formulas import key, show
 from nd_sandbox.logic.verifier import header
@@ -269,3 +270,32 @@ def test_refused(runs: list[Path], tmp_path: Path):
         q, _ = copy(tmp_path, p1, name)
         put(q, f)
         refused([q], "not a finished pass@k run")
+
+
+def test_other_chunk(runs: list[Path], tmp_path: Path):
+    # a seed re-scored at another chunk, or with none recorded
+    p0, p1 = runs
+    for name, f in (
+        ("chunk", lambda r: r["args"].update(chunk=7)),
+        ("chunkless", lambda r: r["args"].pop("chunk")),
+    ):
+        q, _ = copy(tmp_path, p1, name)
+        put(q, f)
+        ch = json.loads(q.read_text(encoding="utf-8"))["args"].get("chunk")
+        with pytest.raises(ValueError, match=f"sampled in chunks of {ch}, passk's {P_SAMPLES}"):
+            table.table([p0, q], 4)
+    assert len(table.table([p0, p1], 4)) == 2
+
+
+def test_other_device(runs: list[Path], tmp_path: Path):
+    # one seed of a condition sampled on another device
+    p0, p1 = runs
+    q, _ = copy(tmp_path, p1, "device")
+    put(q, lambda r: r.update(device="cuda"))
+    with pytest.raises(ValueError, match="sampled on cuda, its condition's other seeds on cpu"):
+        table.table([p0, q], 4)
+    # alone, or every seed alike
+    assert [r["seeds"] for r in table.table([q], 4)] == [[1], [1]]
+    r, _ = copy(tmp_path, p0, "device0")
+    put(r, lambda x: x.update(device="cuda"))
+    assert [x["seeds"] for x in table.table([r, q], 4)] == [[0, 1], [0, 1]]

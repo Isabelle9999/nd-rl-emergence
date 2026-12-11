@@ -223,6 +223,22 @@ def test_align(tmp_path: Path):
     assert f["unaligned"] == []
 
 
+def test_rft_refused(tmp_path: Path):
+    # an rft run beside the rl run, refused by name; mode rl as when absent
+    r = make(0)
+    r["config"]["mode"] = "rft"
+    with pytest.raises(ValueError, match="rft-0: mode rft, not an rl run"):
+        detection.align([("rl-0", make(0)), ("rft-0", r)], {"scope": {}, "llc": {}})
+    full(tmp_path, {0: 0})
+    write(tmp_path, "rft-0", r)
+    with pytest.raises(ValueError, match="rft-0: mode rft, not an rl run"):
+        detection.detection(tmp_path)
+    r["config"]["mode"] = "rl"
+    (tmp_path / "rft-0" / "run.json").write_text(json.dumps(r), encoding="utf-8")
+    with pytest.raises(ValueError, match="a second run of bucket n2"):
+        detection.detection(tmp_path)
+
+
 def test_first(tmp_path: Path):
     first = {
         "k1": ev(["ANDI"], 0, 3),

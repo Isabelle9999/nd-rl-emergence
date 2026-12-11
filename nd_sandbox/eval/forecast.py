@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -100,10 +101,13 @@ def quantile(scores: Sequence[float]) -> float | None:
 def choose(runs: Sequence[tuple[Values, int | None, bool]]) -> Run | None:
     # most hits less alarms on capability-blocked runs, whatever their own nested proof, and on
     # runs with no nested proof, then the least mean absolute deviation of the leads from their
-    # median, the larger median, the smaller window, the smaller threshold; none without a hit
+    # median, the larger median, the smaller window, the smaller threshold; none without a hit;
+    # each threshold midway between two adjacent means, as every value between alarms alike
     best: tuple[Any, ...] | None = None
     for w in WINDOWS:
-        for th in sorted({m for vs, *_ in runs for _, _, m in means(vs, w) or []}):
+        ms = sorted({m for vs, *_ in runs for _, _, m in means(vs, w) or []})
+        for lo, hi in pairwise(ms):
+            th = (lo + hi) / 2
             os = [alarm(vs, w, th, None if neg else n) for vs, n, neg in runs]
             leads = [o["lead"] for o in os if o["outcome"] == "hit"]
             if not leads:

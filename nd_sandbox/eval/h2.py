@@ -106,6 +106,8 @@ def h2(root: Path) -> Run:
         if c["max_steps"] == 0:
             skipped.append(name)
             continue
+        if c.get("mode", "rl") != "rl":
+            raise ValueError(f"{name}: mode {c['mode']}, not an rl run")
         s = supervised(name, r)
         a = s["config"].get("arm", "")
         if not a:

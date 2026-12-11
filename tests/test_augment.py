@@ -341,6 +341,21 @@ def test_collect_refuses_dirty(tmp_path: Path):
             collect(runs, data)
 
 
+def test_rft_refused(tmp_path: Path):
+    # an rft run as the rl arm's, refused by name; mode rl as when absent
+    data, runs = home(tmp_path)
+
+    def mode(m: str) -> Callable[[dict[str, Any]], None]:
+        return lambda r: r["config"].update(mode=m)
+
+    edit(runs[1], mode("rft"))
+    with pytest.raises(ValueError, match=re.escape(f"{runs[1]}: mode rft, not an rl run")):
+        collect(runs, data)
+    for p in runs:
+        edit(p, mode("rl"))
+    assert collect(runs, data)[0]
+
+
 def test_collect_one_commit(tmp_path: Path):
     data, runs = home(tmp_path)
 

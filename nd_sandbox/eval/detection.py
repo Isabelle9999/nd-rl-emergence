@@ -111,7 +111,11 @@ def places(rl: Sequence[tuple[str, Run]]) -> dict[str, list[Run]]:
 def align(
     rl: Sequence[tuple[str, Run]], side: dict[str, dict[str, Run]]
 ) -> tuple[dict[str, dict[tuple[str, int], tuple[str, Run]]], list[str]]:
-    # per kind, (rl run, step) to the one run placed there; runs placed nowhere
+    # per kind, (rl run, step) to the one run placed there; runs placed nowhere; rft refused
+    for name, r in rl:
+        m = r["config"].get("mode", "rl")
+        if m != "rl":
+            raise ValueError(f"{name}: mode {m}, not an rl run")
     ps = places(rl)
     at: dict[str, dict[tuple[str, int], tuple[str, Run]]] = {k: {} for k in side}
     unaligned: list[str] = []

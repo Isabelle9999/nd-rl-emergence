@@ -292,23 +292,23 @@ def test_fit(monkeypatch: pytest.MonkeyPatch):
     up = vals(0, 1, 2, 0, 0, 0, 0, 0, 0)
     late = vals(0, 0, 2, 1, 0, 0, 0, 0, 0)
     monkeypatch.setattr(forecast, "WINDOWS", (1,))
-    # two hits at 0, leads 24 and 8, over one at 1 with no spread; offset the median lead
-    want = {"window": 1, "threshold": 0, "offset": 16, "hits": 2, "false": 0}
+    # two hits at 0.5, leads 24 and 8, over one at 1.5 with no spread; offset the median lead
+    want = {"window": 1, "threshold": 0.5, "offset": 16, "hits": 2, "false": 0}
     assert pick((a, 32), (b, 32)) == want
-    # two hits each: leads 16 and 16 at 1 over 24 and 16 at 0, the smaller median
-    assert pick((up, 32), (late, 32)) == {**want, "threshold": 1, "offset": 16}
-    # one hit each, no spread: lead 24 at 0 over 16 at 1
+    # two hits each: leads 16 and 16 at 1.5 over 24 and 16 at 0.5, the smaller median
+    assert pick((up, 32), (late, 32)) == {**want, "threshold": 1.5, "offset": 16}
+    # one hit each, no spread: lead 24 at 0.5 over 16 at 1.5
     assert pick((up, 32)) == {**want, "offset": 24, "hits": 1}
-    # an alarm at 0 on a run with no nested proof: 1 at 1 over 1 less 1 at 0
+    # an alarm at 0.5 on a run with no nested proof: 1 at 1.5 over 1 less 1 at 0.5
     quiet = vals(0, 1, 0, 0, 0, 0, 0, 0, 0)
-    assert pick((up, 32), (quiet, None)) == {**want, "threshold": 1, "hits": 1}
-    # alarmed at 0 and 1 alike: one less one each, the larger median at 0
+    assert pick((up, 32), (quiet, None)) == {**want, "threshold": 1.5, "hits": 1}
+    # alarmed at 0.5 and 1.5 alike: one less one each, the larger median at 0.5
     loud = vals(0, 9, 0, 0, 0, 0, 0, 0, 0)
     assert pick((up, 32), (loud, None)) == {**want, "offset": 24, "hits": 1, "false": 1}
     # capability-blocked runs alike, their own nested proof no hit
-    assert pick((up, 32), neg=((quiet, 16),)) == {**want, "threshold": 1, "hits": 1}
+    assert pick((up, 32), neg=((quiet, 16),)) == {**want, "threshold": 1.5, "hits": 1}
     assert pick((up, 32), neg=((loud, 8),)) == {**want, "offset": 24, "hits": 1, "false": 1}
-    assert pick((up, 32), (loud, 8)) == {**want, "threshold": 1, "offset": 8, "hits": 2}
+    assert pick((up, 32), (loud, 8)) == {**want, "threshold": 1.5, "offset": 8, "hits": 2}
     # no hit: none
     assert pick((vals(*[0] * 9), 32)) is None
     assert pick((up, 4)) is None
@@ -316,6 +316,46 @@ def test_fit(monkeypatch: pytest.MonkeyPatch):
     # every window alarms at 32: the smallest
     step = vals(0, 0, 0, 0, 1, 1, 1, 1, 1)
     assert pick((step, 64)) == {**want, "offset": 32, "hits": 1}
+
+
+def test_midpoint(monkeypatch: pytest.MonkeyPatch):
+    # midway between the winning mean and the next larger one, so no run's own level
+    monkeypatch.setattr(forecast, "WINDOWS", (1,))
+    xs = (0.1, 0.1, 0.1, 0.4, 0.1, 0.1, 0.1, 1.0, 0.1)
+    vs: forecast.Values = [(s, 16 * s, v) for s, v in zip(STEPS, xs, strict=True)]
+    z = forecast.choose([(vs, 32, False)])
+    assert z is not None
+    assert (z["threshold"], z["offset"], z["hits"]) == (pytest.approx(0.25), 8, 1)
+    assert z["threshold"] not in xs
+    # any threshold in the range alarms alike
+    for th in (0.1, 0.25, 0.39):
+        assert forecast.alarm(vs, 1, th, 32)["alarm"] == 24
+    assert forecast.alarm(vs, 1, 0.4, 32)["alarm"] == 56
+    # one mean alone has nothing above it: no threshold
+    flat: forecast.Values = [(s, 16 * s, 0.1) for s in STEPS]
+    assert forecast.choose([(flat, 32, False)]) is None
+
+
+def test_rft_refused(tmp_path: Path):
+    # an rft run beside the rl runs, refused by name in fit and in score
+    def rft(root: Path, seed: int, nested: int) -> None:
+        r = make(seed, nested)
+        r["config"]["mode"] = "rft"
+        write(root, f"rft-n2-{seed}", r)
+
+    cal, ev, rd = tmp_path / "cal", tmp_path / "ev", tmp_path / "rule"
+    calib(cal, CAL)
+    blocked(cal, CAL)
+    rft(cal, 3, 48)
+    with pytest.raises(ValueError, match="rft-n2-3: mode rft, not an rl run"):
+        fit(cal, rd, "3,4", "5,6")
+    shutil.rmtree(cal / "rft-n2-3")
+    fit(cal, rd, "3,4", "5,6")
+    calib(ev, {0: 30, 1: 45, 2: 60})
+    rft(ev, 0, 30)
+    with pytest.raises(ValueError, match="rft-n2-0: mode rft, not an rl run"):
+        score(ev, rd, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
 
 
 def test_conformal(tmp_path: Path):
@@ -336,6 +376,9 @@ def test_conformal(tmp_path: Path):
     rule = fit(cal, tmp_path / "r19", "3,4", confs)
     z = rule["signals"]["probe"]
     assert (z["window"], z["offset"], z["conformal"]) == (1, 29, 19)
+    # midway between LO and HI as the margins compute them
+    th = z["threshold"]
+    assert th == pytest.approx((LO + HI) / 2)
     assert z["scores"] == list(range(19))
     assert z["q"] == 18
     # eighteen runs: unbounded
@@ -387,7 +430,7 @@ def test_conformal(tmp_path: Path):
     (s,) = score(ev, tmp_path / "r19", tmp_path / "out2")["signals"]
     assert s["rungs"][0]["runs"][2]["covered"] is None
     assert s["coverage"] == {"covered": None, "of": None}
-    assert "| probe | 1 | -0.200 | 29.000 | 18.000 | 19 |" in text
+    assert f"| probe | 1 | {th:.3f} | 29.000 | 18.000 | 19 |" in text
 
 
 def test_recovers_lead(tmp_path: Path):
@@ -396,8 +439,8 @@ def test_recovers_lead(tmp_path: Path):
     blocked(cal, CAL)
     rule = fit(cal, tmp_path / "rule", "3,4", "5,6")
     z = rule["signals"]["probe"]
-    # leads 24 and 24; conformal forecasts 64 and 64 against 64 and 60
-    assert (z["window"], z["threshold"], z["offset"]) == (1, pytest.approx(LO), 24)
+    # leads 24 and 24 at the midpoint of LO and HI; conformal forecasts 64 and 64 against 64, 60
+    assert (z["window"], z["threshold"], z["offset"]) == (1, pytest.approx((LO + HI) / 2), 24)
     assert (z["hits"], z["false"], z["scores"], z["q"]) == (2, 0, [0, 4], None)
     # a capability-blocked calibration run up from step 0 with its own nested proof at 8: a false
     # alarm in the fit, not a hit
@@ -407,7 +450,8 @@ def test_recovers_lead(tmp_path: Path):
         put(neg, s, 8 if s == 3 else None, 0 if s == 3 else None, "rule", BLOCKED)
         put(neg, s, None, None, "long")
     zn = fit(neg, tmp_path / "rneg", "3,4", "5,6")["signals"]["probe"]
-    assert (zn["window"], zn["threshold"], zn["hits"], zn["false"]) == (1, pytest.approx(LO), 2, 1)
+    mid = pytest.approx((LO + HI) / 2)
+    assert (zn["window"], zn["threshold"], zn["hits"], zn["false"]) == (1, mid, 2, 1)
     # one at conformal seed 5 with no nested proof: in the fit too
     neg5 = tmp_path / "neg5"
     calib(neg5, CAL)
@@ -596,7 +640,7 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert (rd / "rule.json").read_bytes() == raw
     # an edited threshold
     y = json.loads(raw)
-    y["rule"]["signals"]["probe"]["threshold"] = 0.0
+    y["rule"]["signals"]["probe"]["threshold"] = 0.1
     (rd / "rule.json").write_text(json.dumps(y), "utf-8")
     with pytest.raises(ValueError, match=r"rule\.json changed: sha256"):
         score(ev, rd, tmp_path / "b")
@@ -606,6 +650,12 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     msg = f"changed after an evaluation seed was read: {x['sha256']}, now {y['sha256']}"
     with pytest.raises(ValueError, match=msg):
         score(ev, rd, tmp_path / "b")
+    # on runs never read, by the rule directory's read.json alone
+    fresh = tmp_path / "fresh"
+    calib(fresh, {0: 30, 1: 45, 2: 60})
+    with pytest.raises(ValueError, match=msg):
+        score(fresh, rd, tmp_path / "b")
+    assert not (fresh / "forecast-read.json").exists()
     assert not (tmp_path / "b").exists()
     # the unchanged rule scores again alike
     (rd / "rule.json").write_bytes(raw)
@@ -614,8 +664,6 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert p.read_bytes() == (tmp_path / "c" / p.name).read_bytes()
     # edited scoring code: on a dirty tree, then at another commit than the fit's, refused on
     # runs already read and before any marker on runs not yet read
-    fresh = tmp_path / "fresh"
-    calib(fresh, {0: 30, 1: 45, 2: 60})
     cases = [
         (" M x", "c" * 40, f"score on a dirty tree at {'c' * 40}"),
         ("", "e" * 40, f"the rule was fitted at commit {'c' * 40}, HEAD is {'e' * 40}"),
@@ -790,8 +838,10 @@ def test_main(tmp_path: Path):
     assert sum(x is not None and (x.startswith(("n2 ", "rule "))) for x in texts) == len(labels) - 1
     # the threshold in the last color slot, across the plotted steps
     titles = [x.text for x in doc.iter(f"{SVG}title")]
-    assert "threshold: 0.00, -0.20" in titles
-    assert "threshold: 64.00, -0.20" in titles
+    th = rule["signals"]["probe"]["threshold"]
+    assert th == pytest.approx((LO + HI) / 2)
+    assert f"threshold: 0.00, {th:.2f}" in titles
+    assert f"threshold: 64.00, {th:.2f}" in titles
     # more rungs than colors
     z = got["signals"][0]
     with pytest.raises(ValueError, match="8 rungs, 7 colors"):

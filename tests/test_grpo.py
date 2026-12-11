@@ -1139,8 +1139,9 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
     assert not all(hit)
 
 
+@pytest.mark.parametrize("mode", ["rl", "rft"])
 def test_driver_halts_unsound_in_training(
-    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ):
     data, ck = home
     d = tmp_path / "data"
@@ -1167,7 +1168,9 @@ def test_driver_halts_unsound_in_training(
     out = tmp_path / "out"
     halt = re.escape(f"accepted and invalid: {head}")
     with pytest.raises(RuntimeError, match=halt):
-        grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
+        grpo.train(
+            config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1", f"--mode={mode}")
+        )
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert len(run["evals"]) == 1
     assert list(run["evals"][0]["theorem"]) == [good["key"]]
@@ -1178,7 +1181,10 @@ def test_driver_halts_unsound_in_training(
     assert not check(run["halt"]["proof"]).ok
 
 
-def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("mode", ["rl", "rft"])
+def test_driver_heldout(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+):
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
@@ -1189,7 +1195,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     card(d, monkeypatch)
     own = tmp_path / "own"
     with pytest.raises(RuntimeError, match=re.escape(f"of n2 in the base pool: {t['key']}")):
-        grpo.train(config(d, ck, own))
+        grpo.train(config(d, ck, own, f"--mode={mode}"))
     assert not (own / "run.json").exists()
     assert not (own / "ckpt.pt").exists()
     # one of rule alone, as the built train.jsonl holds
@@ -1207,7 +1213,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
             return out
 
     monkeypatch.setattr(grpo, "Mixture", Spy)
-    run = grpo.train(config(d, ck, tmp_path / "a"))
+    run = grpo.train(config(d, ck, tmp_path / "a", f"--mode={mode}"))
     # dropped, counted, never drawn
     assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 0), "rule": 1}
     assert [s["step"] for s in run["steps"]] == [0, 1, 2]
@@ -1219,7 +1225,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     out = tmp_path / "b"
     trip = re.escape(f"an rl-test theorem in an rl prompt: {u['key']}")
     with pytest.raises(RuntimeError, match=trip):
-        grpo.train(config(d, ck, out))
+        grpo.train(config(d, ck, out, f"--mode={mode}"))
     assert not (out / "run.json").exists()
     assert not (out / "ckpt.pt").exists()
 

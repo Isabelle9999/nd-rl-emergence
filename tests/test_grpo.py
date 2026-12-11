@@ -334,12 +334,13 @@ def test_zero_advantage_no_update():
 RFT = {**STEP, "mode": "rft"}
 
 
-def alone(text: str) -> float:
-    # a fresh model's supervised loss on one text, rows as sft.load builds them
-    ids = encode(text)
-    rows = (np.array(ids, dtype=np.uint8), np.array([0, len(ids)], dtype=np.int64))
+def alone(*texts: str) -> float:
+    # a fresh model's supervised loss on the texts, rows as sft.load builds them
+    ids = [encode(x) for x in texts]
+    toks = np.array([i for x in ids for i in x], dtype=np.uint8)
+    offs = np.cumsum([0, *map(len, ids)]).astype(np.int64)
     with torch.no_grad():
-        x = tiny()(*sft.batch(rows, torch.tensor([0])))[1]
+        x = tiny()(*sft.batch((toks, offs), torch.arange(len(ids))))[1]
     assert x is not None
     return float(x)
 
@@ -348,7 +349,8 @@ def test_rft_loss():
     m = tiny()
     pos = proof("pos/impi.txt")
     head = pos.split("START")[0] + "START"
-    b = batch([pos, head + " 1 p ASSUME . 2 CLOSE . QED"], [0, 0])
+    a = head + " 1 p ASSUME . 2 CLOSE . QED"
+    b = batch([pos, a], [0, 0])
     before = summed(m, b)
     opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
     rew = torch.tensor([1.0, 0.0])
@@ -358,6 +360,11 @@ def test_rft_loss():
     assert summed(m, b)[0] > before[0]
     with pytest.raises(ValueError, match="2 rollouts in 3 minibatches"):
         grpo.tune(m, opt, b, rew, {**RFT, "minibatches": 3}, torch.Generator())
+    # two accepted of different lengths in one minibatch: one token mean, padding no target
+    m = tiny()
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    out = grpo.tune(m, opt, b, torch.tensor([1.0, 1.0]), RFT, torch.Generator().manual_seed(0))
+    assert out == pytest.approx(alone(pos, a), abs=1e-6)
 
 
 def test_rft_accepted_only(monkeypatch: pytest.MonkeyPatch):

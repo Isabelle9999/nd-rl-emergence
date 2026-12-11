@@ -5,7 +5,8 @@ an alarm at the first trailing mean over a window strictly above a threshold; th
 and offset fitted on the fit seeds, an alarm on a capability-blocked calibration run counted
 against it, and a split-conformal interval on the forecast step from the conformal seeds, the
 rule written with its sha-256 before any evaluation seed is read and refused for scoring once
-its digest changes after one was; per evaluation seed the alarm step, the lead to
+its digest changes after one was, on a dirty tree or at another commit than its fit's; per
+evaluation seed the alarm step, the lead to
 the first nested proof, hit or miss; on the capability-blocked rungs any alarm a false alarm, the
 rate with its exact interval only at the contract's seeds
 
@@ -122,9 +123,18 @@ def same(c: Run) -> Run:
     return {x: v for x, v in c.items() if x not in ("seed", "out_dir")}
 
 
-def recipe(c: Run) -> Run:
-    # as same, less what a capability-blocked rung changes
-    return {x: v for x, v in same(c).items() if x not in ("bucket", "init", "mix_file")}
+def listed(root: Path, c: Run) -> list[Run]:
+    # per rl run its name, rung, seed and the sha-256 of its run file
+    return [
+        {
+            "name": t["name"],
+            "rung": x["rung"],
+            "seed": t["run"]["seed"],
+            "sha256": hashlib.sha256((root / t["name"] / "run.json").read_bytes()).hexdigest(),
+        }
+        for x in c["rungs"]
+        for t in x["runs"]
+    ]
 
 
 def collect(root: Path) -> Run:
@@ -212,16 +222,7 @@ def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:
         "negative": list(NEGATIVE),
         "windows": list(WINDOWS),
         "confidence": CONFIDENCE,
-        "runs": [
-            {
-                "name": t["name"],
-                "rung": x["rung"],
-                "seed": t["run"]["seed"],
-                "sha256": hashlib.sha256((root / t["name"] / "run.json").read_bytes()).hexdigest(),
-            }
-            for x in c["rungs"]
-            for t in x["runs"]
-        ],
+        "runs": listed(root, c),
         "rungs": [
             {
                 "rung": x["rung"],
@@ -262,6 +263,12 @@ def opened(d: Path, root: Path) -> Run:
         raise ValueError(f"rule.json changed: sha256 {x['sha256']}, its rule's {h}")
     if rule["clean"] is not True:
         raise ValueError(f"the rule was fitted on a dirty tree at {rule['commit']}")
+    # the scoring code as fitted
+    head = sft.git("rev-parse", "HEAD")
+    if sft.git("status", "--porcelain") != "":
+        raise ValueError(f"score on a dirty tree at {head}")
+    if head != rule["commit"]:
+        raise ValueError(f"the rule was fitted at commit {rule['commit']}, HEAD is {head}")
     if not root.is_dir():
         raise ValueError(f"{root}: not a directory")
     top = root.resolve()
@@ -279,7 +286,7 @@ def opened(d: Path, root: Path) -> Run:
                 )
     for p in (d / "read.json", root / "forecast-read.json"):
         if not p.exists():
-            sft.save(p, {"sha256": h, "commit": sft.git("rev-parse", "HEAD")})
+            sft.save(p, {"sha256": h, "commit": head})
     return rule
 
 
@@ -292,26 +299,18 @@ def forecast(root: Path, rule: Run) -> Run:
             name, r = t["name"], t["run"]
             if r["seed"] in cal:
                 raise ValueError(f"{name}: seed {r['seed']} is a calibration seed")
-            if x["bucket"] in rule["negative"]:
-                # the recipe of a calibration rung, its own bucket, init and base pool
-                ys = [y for y in rule["rungs"] if recipe(y["config"]) == recipe(r["config"])]
-                if not ys:
-                    raise ValueError(f"{name}: other config than any calibration rung's")
-                y = ys[0]
-            else:
-                y = base.get((x["bucket"], r["config"]["init"]))
-                if y is None:
-                    raise ValueError(f"{name}: rung {x['rung']} has no calibration rung")
-                if same(r["config"]) != y["config"]:
-                    raise ValueError(f"{name}: other config than its calibration rung's")
-                h = r["init"]["sha256"]
-                if h != y["sha256"]:
-                    raise ValueError(
-                        f"{name}: init sha256 {h}, its calibration rung's {y['sha256']}"
-                    )
-                d = {k: v["sha256"] for k, v in r["data"].items()}
-                if d != y["data"]:
-                    raise ValueError(f"{name}: data sha256 {d}, its calibration rung's {y['data']}")
+            # capability-blocked rungs alike
+            y = base.get((x["bucket"], r["config"]["init"]))
+            if y is None:
+                raise ValueError(f"{name}: rung {x['rung']} has no calibration rung")
+            if same(r["config"]) != y["config"]:
+                raise ValueError(f"{name}: other config than its calibration rung's")
+            h = r["init"]["sha256"]
+            if h != y["sha256"]:
+                raise ValueError(f"{name}: init sha256 {h}, its calibration rung's {y['sha256']}")
+            d = {k: v["sha256"] for k, v in r["data"].items()}
+            if d != y["data"]:
+                raise ValueError(f"{name}: data sha256 {d}, its calibration rung's {y['data']}")
             if r["commit"] != y["commit"]:
                 raise ValueError(
                     f"{name}: commit {r['commit']}, the calibration runs' {y['commit']}"
@@ -324,6 +323,11 @@ def forecast(root: Path, rule: Run) -> Run:
             raise ValueError(f"{k} runs: rows sha256 {s['rows']}, the rule's {z['rows']}")
         if s["commit"] != z["commit"]:
             raise ValueError(f"{k} runs: commit {s['commit']}, the calibration runs' {z['commit']}")
+    # calibration rungs with no evaluation run
+    have = {(x["bucket"], x["init"]) for x in c["rungs"]}
+    gone = [y for y in rule["rungs"] if (y["config"]["bucket"], y["config"]["init"]) not in have]
+    ng = any(y["config"]["bucket"] in rule["negative"] for y in gone)
+    pg = any(y["config"]["bucket"] not in rule["negative"] for y in gone)
     out: list[Run] = []
     for k in SIGNALS:
         z = rule["signals"][k]
@@ -369,17 +373,21 @@ def forecast(root: Path, rule: Run) -> Run:
             )
             ev = [t for t in rows if t["nested"] is not None]
             hits = sum(t["outcome"] == "hit" for t in ev) if ok else None
+            # alarms on seeds with no nested proof
+            quiet = sum(t["outcome"] == "no event" and t["alarm"] is not None for t in rows)
             g |= {
                 "seeds": len(rows),
                 "required": SEEDS,
                 "hits": hits,
                 "events": len(ev) if ok else None,
                 "fraction": hits / len(ev) if hits is not None and ev else None,
+                "quiet alarms": quiet if ok else None,
             }
             pos.append(g)
         nr = [t for g in neg for t in g["runs"]]
         ok = (
             bool(neg)
+            and not ng
             and all([t["seed"] for t in g["runs"]] == list(range(SEEDS)) for g in neg)
             and all(t["false"] is not None for t in nr)
         )
@@ -390,6 +398,10 @@ def forecast(root: Path, rule: Run) -> Run:
             iv = [1 - reach.upper(n, n - a, cf), reach.upper(n, a, cf)]
             fa |= {"alarms": a, "rate": a / n, "interval": iv}
         cs = [t["covered"] for g in pos for t in g["runs"] if t["covered"] is not None]
+        # only at the contract's seeds, as the hits
+        cv: Run = {"covered": None, "of": None}
+        if not pg and all(g["hits"] is not None for g in pos):
+            cv = {"covered": sum(cs), "of": len(cs)}
         out.append(
             {
                 "signal": k,
@@ -400,13 +412,16 @@ def forecast(root: Path, rule: Run) -> Run:
                 "rungs": pos,
                 "negatives": neg,
                 "false alarms": fa,
-                "coverage": {"covered": sum(cs), "of": len(cs)},
+                "coverage": cv,
             }
         )
     return {
         "sha256": digest(rule),
         "rule": rule,
+        "runs": listed(root, c),
+        "commit": sft.git("rev-parse", "HEAD"),
         "signals": out,
+        "missing": [y["rung"] for y in gone],
         "unaligned": c["unaligned"],
         "skipped": c["skipped"],
     }
@@ -488,7 +503,10 @@ def md(f: Run) -> str:
             if n is not None:
                 got = f"{n} of {g['events']} seeds with a first nested proof"
                 got += "" if g["fraction"] is None else f" ({g['fraction']:.2f})"
-            out.append(f"{g['rung']}: {got}; seeds run {g['seeds']}, the contract asks {SEEDS}")
+            line = f"{g['rung']}: {got}; seeds run {g['seeds']}, the contract asks {SEEDS}"
+            if n is not None:
+                line += f"; alarms on seeds without one {g['quiet alarms']}"
+            out.append(line)
         cols = ("rung", *NEGS[:3], "false alarm", NEGS[4])
         out += ["", "capability-blocked runs", "", *detection.head(cols)]
         out += [
@@ -503,15 +521,17 @@ def md(f: Run) -> str:
             got = f"{fa['alarms']} of {fa['runs']} ({fa['rate']:.2f}), interval"
             got += f" [{lo:.3f}, {hi:.3f}] at {CONFIDENCE}"
         cv = z["coverage"]
+        cov = "not measured"
+        if cv["of"] is not None:
+            cov = f"{cv['covered']} of {cv['of']} runs with a bounded q hold the first nested proof"
         out += [
             "",
             f"false alarms: {got}",
             "",
-            f"coverage: {cv['covered']} of {cv['of']} runs with a bounded q hold the first nested"
-            " proof",
+            f"coverage: {cov}",
             "",
         ]
-    for k in ("unaligned", "skipped"):
+    for k in ("missing", "unaligned", "skipped"):
         if f[k]:
             out += [f"{k}: " + ", ".join(f[k]), ""]
     return "\n".join(out)

@@ -367,16 +367,26 @@ def test_conformal(tmp_path: Path):
         (45, [27, 63], True),
         (45, [27, 63], False),
     ]
-    assert s["coverage"] == {"covered": 2, "of": 5}
+    # seeds 24 and 25 are not the contract's: not measured
+    assert s["coverage"] == {"covered": None, "of": None}
     text = (tmp_path / "out" / "forecast.md").read_text(encoding="utf-8")
     assert "| n2 | 0 | 16 | 256 | 50 | 34 | hit | 45.000 | [27.000, 63.000] | yes |" in text
     assert "| n2 | 2 | none | none | 30 | none | miss | none | none | no |" in text
-    assert "coverage: 2 of 5 runs with a bounded q hold the first nested proof" in text
-    # an unmeasured signal: none
-    shutil.rmtree(ev / "scope-n2-25-64")
+    assert "coverage: not measured" in text
+    # the contract's seeds alone
+    for x in (24, 25):
+        shutil.rmtree(ev / f"n2-{x}")
+        for d in ev.glob(f"*-n2-{x}-*"):
+            shutil.rmtree(d)
+    (s,) = score(ev, tmp_path / "r19", tmp_path / "out1")["signals"]
+    assert s["coverage"] == {"covered": 1, "of": 3}
+    t1 = (tmp_path / "out1" / "forecast.md").read_text(encoding="utf-8")
+    assert "coverage: 1 of 3 runs with a bounded q hold the first nested proof" in t1
+    # an unmeasured signal: none, and no coverage
+    shutil.rmtree(ev / "scope-n2-2-64")
     (s,) = score(ev, tmp_path / "r19", tmp_path / "out2")["signals"]
-    assert s["rungs"][0]["runs"][4]["covered"] is None
-    assert s["coverage"] == {"covered": 2, "of": 4}
+    assert s["rungs"][0]["runs"][2]["covered"] is None
+    assert s["coverage"] == {"covered": None, "of": None}
     assert "| probe | 1 | -0.200 | 29.000 | 18.000 | 19 |" in text
 
 
@@ -398,6 +408,14 @@ def test_recovers_lead(tmp_path: Path):
         put(neg, s, None, None, "long")
     zn = fit(neg, tmp_path / "rneg", "3,4", "5,6")["signals"]["probe"]
     assert (zn["window"], zn["threshold"], zn["hits"], zn["false"]) == (1, pytest.approx(LO), 2, 1)
+    # one at conformal seed 5 with no nested proof: in the fit too
+    neg5 = tmp_path / "neg5"
+    calib(neg5, CAL)
+    for s in CAL:
+        put(neg5, s, None, 0 if s == 5 else None, "rule", BLOCKED)
+        put(neg5, s, None, None, "long")
+    z5 = fit(neg5, tmp_path / "rneg5", "3,4", "5,6")["signals"]["probe"]
+    assert (z5["hits"], z5["false"]) == (2, 1)
     # flat: no fit hit, no rule
     for k in ("attention", "llc"):
         assert rule["signals"][k] == {
@@ -416,8 +434,23 @@ def test_recovers_lead(tmp_path: Path):
     assert (g["hits"], g["events"], g["fraction"]) == (3, 3, 1.0)
     text = (tmp_path / "out" / "forecast.md").read_text(encoding="utf-8")
     hits = "n2: 3 of 3 seeds with a first nested proof (1.00); seeds run 3, the contract asks 3"
-    assert hits in text
+    assert f"{hits}; alarms on seeds without one 0\n" in text
+    assert g["quiet alarms"] == 0
     assert "| attention | none | none | none | none | 2 |" in text
+    # an alarm on a seed with no nested proof, reported beside the hits
+    qt = tmp_path / "quiet"
+    calib(qt, {0: 30, 1: 45})
+    put(qt, 2, None, 16)
+    (g,) = score(qt, tmp_path / "rule", tmp_path / "outq")["signals"][0]["rungs"]
+    assert (g["hits"], g["events"], g["quiet alarms"]) == (2, 2, 1)
+    text = (tmp_path / "outq" / "forecast.md").read_text(encoding="utf-8")
+    assert "the contract asks 3; alarms on seeds without one 1\n" in text
+    # an unmeasured outcome: not measured
+    shutil.rmtree(qt / "scope-n2-1-32")
+    (g,) = score(qt, tmp_path / "rule", tmp_path / "outu")["signals"][0]["rungs"]
+    assert (g["hits"], g["events"], g["quiet alarms"]) == (None, None, None)
+    text = (tmp_path / "outu" / "forecast.md").read_text(encoding="utf-8")
+    assert "n2: not measured; seeds run 3, the contract asks 3\n" in text
     # other seeds than the contract's: not measured
     put(ev, 7, 40, 16)
     f = score(ev, tmp_path / "rule", tmp_path / "out7")
@@ -443,11 +476,23 @@ def test_false_alarm(tmp_path: Path):
         (1, 24, True, 40),
         (2, None, False, None),
     ]
-    iv = [1 - reach.upper(3, 2, 0.975), reach.upper(3, 1, 0.975)]
-    assert z["false alarms"] == {"runs": 3, "alarms": 1, "rate": 1 / 3, "interval": iv}
+    # no long or positive run: neither the rate nor the coverage
+    assert z["false alarms"] == {"runs": 3, "alarms": None, "rate": None, "interval": None}
+    assert z["coverage"] == {"covered": None, "of": None}
+    assert f["missing"] == ["long", "n2"]
     text = (tmp_path / "out" / "forecast.md").read_text(encoding="utf-8")
     assert "| rule | 1 | 24 | 384 | yes | 40 |" in text
-    assert f"false alarms: 1 of 3 (0.33), interval [{iv[0]:.3f}, {iv[1]:.3f}] at 0.95" in text
+    assert "false alarms: not measured" in text
+    assert "coverage: not measured" in text
+    assert "missing: long, n2\n" in text
+    for s in range(3):
+        put(ev, s, None, None, "long")
+    (z,) = score(ev, tmp_path / "rule", tmp_path / "outa")["signals"]
+    iv = [1 - reach.upper(6, 5, 0.975), reach.upper(6, 1, 0.975)]
+    assert z["false alarms"] == {"runs": 6, "alarms": 1, "rate": 1 / 6, "interval": iv}
+    text = (tmp_path / "outa" / "forecast.md").read_text(encoding="utf-8")
+    assert f"false alarms: 1 of 6 (0.17), interval [{iv[0]:.3f}, {iv[1]:.3f}] at 0.95" in text
+    assert "missing: n2\n" in text
     # seeds 0, 1 and 5: not measured
     other = tmp_path / "other"
     for s in (0, 1, 5):
@@ -457,19 +502,47 @@ def test_false_alarm(tmp_path: Path):
     assert fa == {"runs": 3, "alarms": None, "rate": None, "interval": None}
     text = (tmp_path / "out5" / "forecast.md").read_text(encoding="utf-8")
     assert "false alarms: not measured" in text
+    # an alarm after the run's own first nested proof: a miss, still a false alarm
+    late = tmp_path / "late"
+    for s in range(3):
+        put(late, s, 8 if s == 1 else None, 24 if s == 1 else None, "rule", BLOCKED)
+        put(late, s, None, None, "long")
+    f = score(late, tmp_path / "rule", tmp_path / "outl")
+    # long, then rule
+    t = f["signals"][0]["negatives"][1]["runs"][1]
+    assert (t["alarm"], t["nested"], t["outcome"], t["false"]) == (24, 8, "miss", True)
+    assert f["signals"][0]["false alarms"]["alarms"] == 1
+    # a rule run from a model that saw the rule, a long run on another carded file
+    seen = tmp_path / "seen"
+    for s in range(3):
+        put(seen, s, None, None, "rule", INIT)
+    with pytest.raises(ValueError, match="rule-0: rung rule has no calibration rung"):
+        score(seen, tmp_path / "rule", tmp_path / "outs")
+    other3 = tmp_path / "other3"
+    for s in range(3):
+        put(other3, s, None, None, "long")
+    n3 = {"path": "data/n3.jsonl", "rows": 12, "sha256": sha("n3")}
+    for p in other3.glob("long-*/run.json"):
+        edit(p, lambda r: r.update(data={"long": n3}))
+    msg = re.escape(f"long-0: data sha256 {{'long': '{sha('n3')}'}}, its calibration rung's")
+    with pytest.raises(ValueError, match=msg):
+        score(other3, tmp_path / "rule", tmp_path / "out3")
     # an unmeasured alarm: not measured either
     shutil.rmtree(ev / "scope-rule-2-64")
     f = score(ev, tmp_path / "rule", tmp_path / "out6")
-    assert f["signals"][0]["negatives"][0]["runs"][2]["false"] is None
+    assert f["signals"][0]["negatives"][1]["runs"][2]["false"] is None
     assert f["signals"][0]["false alarms"]["alarms"] is None
     # another eval interval than any calibration rung's, then another commit
     for p in ev.glob("rule-*/run.json"):
         edit(p, lambda r: r["config"].update(eval_interval=16))
-    with pytest.raises(ValueError, match="rule-0: other config than any calibration rung's"):
+    with pytest.raises(ValueError, match="rule-0: other config than its calibration rung's"):
         score(ev, tmp_path / "rule", tmp_path / "out7")
     for p in ev.glob("rule-*/run.json"):
         edit(p, lambda r: r.update(commit="9" * 40, config={**r["config"], "eval_interval": 8}))
-    with pytest.raises(ValueError, match=f"rule-0: commit {'9' * 40}, the calibration runs'"):
+    # load refuses two commits, so the long runs too
+    for p in ev.glob("long-*/run.json"):
+        edit(p, lambda r: r.update(commit="9" * 40))
+    with pytest.raises(ValueError, match=f"long-0: commit {'9' * 40}, the calibration runs'"):
         score(ev, tmp_path / "rule", tmp_path / "out7")
 
 
@@ -539,6 +612,22 @@ def test_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     score(ev, rd, tmp_path / "c")
     for p in (tmp_path / "a").iterdir():
         assert p.read_bytes() == (tmp_path / "c" / p.name).read_bytes()
+    # edited scoring code: on a dirty tree, then at another commit than the fit's, refused on
+    # runs already read and before any marker on runs not yet read
+    fresh = tmp_path / "fresh"
+    calib(fresh, {0: 30, 1: 45, 2: 60})
+    cases = [
+        (" M x", "c" * 40, f"score on a dirty tree at {'c' * 40}"),
+        ("", "e" * 40, f"the rule was fitted at commit {'c' * 40}, HEAD is {'e' * 40}"),
+    ]
+    for st, hd, msg in cases:
+        monkeypatch.setattr(sft, "git", lambda *a, st=st, hd=hd: st if a[0] == "status" else hd)
+        for root in (ev, fresh):
+            with pytest.raises(ValueError, match=msg):
+                score(root, rd, tmp_path / "d")
+    assert not (fresh / "forecast-read.json").exists()
+    assert not (tmp_path / "d").exists()
+    assert json.loads((rd / "read.json").read_text(encoding="utf-8")) == read
 
 
 def test_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -592,6 +681,7 @@ def test_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         r["data"] |= {"rows": 13, "sha256": sha("rows 13")}
 
     scored("seed", lambda ev: put(ev, 3, 40, 16), "n2-3: seed 3 is a calibration seed")
+    scored("conformal", lambda ev: put(ev, 5, 40, 16), "n2-5: seed 5 is a calibration seed")
     scored(
         "config",
         lambda ev: each(ev, "n2", lambda r: r["config"].update(lr=0.1)),
@@ -680,6 +770,12 @@ def test_main(tmp_path: Path):
     assert got == json.loads(json.dumps(ret))
     assert (got["skipped"], got["unaligned"]) == (["sft"], [])
     assert got["sha256"] == forecast.digest(rule)
+    # what it was scored from
+    assert got["commit"] == "c" * 40
+    rn = [f"{b}-{s}" for b in ("n2", "rule") for s in range(3)]
+    assert [x["name"] for x in got["runs"]] == rn
+    h = hashlib.sha256((ev / "rule-1" / "run.json").read_bytes()).hexdigest()
+    assert got["runs"][4] == {"name": "rule-1", "rung": "rule", "seed": 1, "sha256": h}
     text = (tmp_path / "a" / "forecast.md").read_text(encoding="utf-8")
     assert text == forecast.md(got)
     assert text.startswith(f"## rule\n\nsha256 `{got['sha256']}`; fit seeds 3, 4; conformal")

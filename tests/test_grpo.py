@@ -387,7 +387,7 @@ def test_rft_accepted_only(monkeypatch: pytest.MonkeyPatch):
         assert torch.equal(v, keep[k]), k
     assert opt.state_dict()["state"] == {}
     assert all(p.grad is None for p in m.parameters())
-    # the chunks of seed 3 are [2, 3] then [1, 0]: one step, for the second
+    # the chunks of seed 1 are [1, 3] then [2, 0]: two steps, each on one accepted rollout
     m = tiny()
     opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
     steps: list[int] = []
@@ -398,11 +398,13 @@ def test_rft_accepted_only(monkeypatch: pytest.MonkeyPatch):
         return real(*x, **k)
 
     monkeypatch.setattr(opt, "step", step)
-    bt = batch([pos, a, a, a], [0] * 4)
-    rew = torch.tensor([1.0, 0, 0, 0])
-    out = grpo.tune(m, opt, bt, rew, {**RFT, "minibatches": 2}, torch.Generator().manual_seed(3))
-    assert steps == [1]
-    assert out == pytest.approx(alone(pos), abs=1e-6)
+    bt = batch([pos, pos, a, a], [0] * 4)
+    rew = torch.tensor([1.0, 1.0, 0, 0])
+    out = grpo.tune(m, opt, bt, rew, {**RFT, "minibatches": 2}, torch.Generator().manual_seed(1))
+    assert steps == [1, 1]
+    assert out is not None
+    assert out < alone(pos)
+    assert all(p.grad is None for p in m.parameters())
     # a gradient clipped near adam's epsilon moves the weights less
     moved: list[float] = []
     for clip in (1e-6, 0.0):
@@ -1101,9 +1103,9 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(grpo, "rollout", roll)
     monkeypatch.setattr(grpo, "check", counted)
     got: dict[str, tuple[dict[str, Any], dict[str, Any], list[Any], list[Any], int]] = {}
-    # one prompt of sixteen short rollouts per step, so the smoke model has steps with no accepted
-    # rollout and steps with one
-    over = ("--n_prompts=1", "--group=16", "--max_new=16")
+    # two prompts of eight short rollouts per step, one of them frontier, so the smoke model has
+    # steps with no accepted rollout and steps with one
+    over = ("--n_prompts=2", "--group=8", "--max_new=16")
     for m in ("rl", "rft"):
         drawn.clear()
         rolls.clear()
@@ -1114,8 +1116,10 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
     # the same draws, rollout calls and checker calls
     assert (da, ra, na) == (db, rb, nb)
     assert len(da) == 3
+    fk = {r["key"] for r in read(data / "n2.jsonl") if r["split"] == "rl-train"}
+    assert all(any(k in fk for k in x) for x in da)
     # three training calls among the evals' chunks of 3, 3 and 2
-    assert [x for x in ra if x[1:] == (16, 1.0, 16)] == [(1, 16, 1.0, 16)] * 3
+    assert [x for x in ra if x[1:] == (8, 1.0, 16)] == [(2, 8, 1.0, 16)] * 3
     assert len(ra) == 4 * 4 * 3 + 3
     assert na == 4 * 4 * 8 + 48
     assert a["B"] == b["B"] == grpo.budget(c) == grpo.budget(d) == 48

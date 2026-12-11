@@ -636,13 +636,20 @@ On each conformal run the score is |n − (alarm + offset)|, infinite with
 no alarm or no nested proof. With m scores and k = ⌈(m + 1) ·
 `CONFIDENCE`⌉, q is the k-th smallest score, and unbounded when k > m or
 that score is infinite: at 0.95, k exceeds m below 19 conformal runs, so
-fewer bound nothing. An evaluation run's interval is its forecast ± q. With
-q bounded and the signal measured at every eval, the run covers when it has
-an alarm and a first nested proof at step n with |n − forecast| ≤ q, the
+fewer bound nothing. A bounded interval therefore needs at least 19
+conformal seeds besides the fit seeds when one positive rung is
+calibrated; the scores of several positive rungs are pooled into one q,
+so m counts their conformal runs together. With fewer, the rule table
+gives q as unbounded, every evaluation run's interval is none and the
+coverage counts no run. An evaluation run's interval is its forecast ±
+q. With q bounded and the signal measured at every eval, the run covers
+when it has an alarm and a first nested proof at step n with |n − forecast| ≤ q, the
 inequality the conformal scores are held to, so a run with no alarm or no
 nested proof, infinite in calibration, does not cover; the coverage counts
 the covering runs over the positive evaluation runs with a bounded q and
-every value measured.
+every value measured, and is a count only when every positive rung has
+exactly the contract's seeds with every outcome measured, else not
+measured.
 
 The fit and conformal seeds are calibration seeds: each `SEEDS` or above
 and none in both lists, so the contract's seeds 0 to `SEEDS` − 1 are kept
@@ -661,9 +668,10 @@ record and their commit; the scope and coefficient arguments without
 checkpoint and output directory, their rows' SHA-256 and their commit; and
 the commit and whether the tree was clean. A refit replaces the rule until
 an evaluation seed is read. score refuses a `rule.json` whose digest is not
-its rule's, a rule fitted on a dirty tree and a runs directory that does
-not exist; then, before it reads any run file, it writes the digest and
-the commit to `read.json` in the rule's directory and to
+its rule's, a rule fitted on a dirty tree, a dirty tree of its own, a
+HEAD other than the commit the rule was fitted at, so the scoring code is
+the code that fitted the rule, and a runs directory that does not exist;
+then, before it reads any run file, it writes the digest and the commit to `read.json` in the rule's directory and to
 `forecast-read.json` in the runs directory. From then on fit refuses to
 run in that rule directory, and score refuses a rule whose digest differs
 from the one recorded in `read.json` or in a `forecast-read.json` in the
@@ -671,12 +679,13 @@ runs directory, in any directory under it or in any directory above it;
 score reads run files under the runs directory at any depth, so a rule
 fitted again, in that directory or another, cannot score a runs directory
 whose run files have been seen, nor its parent nor any directory under it.
-The only ways around the guard are deleting a marker by hand and copying
-the run files to another directory.
-score refuses too an RL run of a calibration seed; a positive rung with no
-calibration rung of its bucket and init, or with another config, init or
-data file SHA-256 than that rung's; a capability-blocked rung whose config,
-without bucket, init and base pool file, is no calibration rung's; an RL
+The rule records its commit, so scoring code committed after the fit
+neither scores under the old rule nor fits a rule of the same digest. The
+only ways around the guard are deleting a marker by hand and copying the
+run files to another directory.
+score refuses too an RL run of a calibration seed; a rung, positive or
+capability-blocked, with no calibration rung of its bucket and init, or
+with another config, init or data file SHA-256 than that rung's; an RL
 run of another commit than the calibration runs; and scope or coefficient
 runs whose arguments, rows or commit differ from the rule's.
 
@@ -684,9 +693,10 @@ Per signal with a rule, per positive rung and run, score gives the alarm
 step and budget, the first nested proof, the lead, the outcome, the
 forecast, the interval and whether it covers; per rung the hits over the
 seeds with a first nested proof are a count and a fraction only at the
-contract's seeds with every outcome measured, else not measured. The
-capability-blocked rungs are the rule-split rung, whose model never saw
-the rule its theorems need, and the long rung, whose prompts hold no
+contract's seeds with every outcome measured, else not measured, and
+beside them, under the same condition, the count of alarms on seeds with
+no first nested proof. The capability-blocked rungs are the rule-split
+rung, whose model never saw the rule its theorems need, and the long rung, whose prompts hold no
 depth-2 theorem. On them any alarm is a false alarm, whatever the run's own
 first successes, its first nested proof listed beside it. The false-alarm
 rate a of n carries the two-sided exact interval at `CONFIDENCE`, [1 −
@@ -699,9 +709,10 @@ The capability-blocked runs are `configs/rl_rule.py` as it exists and
 `configs/rl_long.py`, the recipe of `configs/rl_n2.py` in everything but
 its bucket and output directory, so the long rung differs from the
 positive runs only in what its prompts ask; score holds every
-capability-blocked run to a calibration rung's recipe in all but bucket,
-init and base pool file. Neither rung's prompts need a
-second nested subproof: the build names a theorem `rule` or `long` only at
+capability-blocked run to the calibration rung of its own bucket and init,
+its config, init and data file SHA-256, so a rule run from a model that
+saw the rule or a long run on another data file is refused, not counted.
+Neither rung's prompts need a second nested subproof: the build names a theorem `rule` or `long` only at
 N\* of at most 1 (`nd_sandbox/data/splits.py`, `label`), and their base
 pools, `rule-train.jsonl` and `train.jsonl`, are training streams, each
 theorem generated with a proof of nesting at most `N_TRAIN`. N\* is an
@@ -719,8 +730,9 @@ with the scope and coefficient runs on their policies, before fit.
 score writes `forecast.md`: the rule, then per signal the run table, the
 hits, the capability-blocked table, the false alarms and the coverage,
 then the unaligned and skipped run files. It writes `forecast.json`, every
-number, and per signal with a rule `forecast-<signal>.svg`: each run's
-trailing means against RL step, its alarm a ring and its first nested
+number with, per RL run scored, its name, rung, seed and the SHA-256 of
+its run file, and the commit it was scored at, and per signal with a rule
+`forecast-<signal>.svg`: each run's trailing means against RL step, its alarm a ring and its first nested
 proof a line across the figure, a color per rung, and the threshold across
 the plotted steps. fit writes only `rule.json`.
 

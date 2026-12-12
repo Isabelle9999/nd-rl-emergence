@@ -696,8 +696,10 @@ sampled from the supervised model per theorem.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction
   of seeds. `nd_sandbox/eval/table.py` builds them from run files: per
   size, training rows, scored file and bucket, every seed's values and the
-  seeds whose bucket is bounded. It refuses run files from a dirty tree or
-  from more than one commit, a seed trained or scored twice, a seed trained
+  seeds whose bucket is bounded, not measured unless its seeds are exactly
+  0 to `SEEDS` − 1. It refuses run files from a dirty tree or
+  from more than one commit, a seed trained or scored twice, a seed scored
+  at another sampling seed than its training seed, a seed trained
   with another config or other data than its condition's, a checkpoint
   changed since scoring, and a file scored two ways.
 - RL rungs (`n2`, `n3` and `rule` for H1): at least `RL_TEST_MIN` RL-test

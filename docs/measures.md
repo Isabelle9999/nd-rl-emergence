@@ -862,9 +862,11 @@ rung's label. It refuses an RFT rung with no RL rung, an RFT run whose
 config other than seed, output directory and mode, or whose checkpoint or
 data, differs from its RL rung's, RFT seeds other than the RL rung's, and
 a seed whose final B differs from the RL seed's. The ladder, the discovery
-order, detection, the forecast and H3 read RL runs only. Detection, the
-forecast, H2 and the augmentation's RL arm refuse an RFT run, naming it,
-so a runs directory given to them must hold none.
+order, detection, the forecast and H3 read RL runs only. Detection and
+the forecast skip an RFT run and list it as skipped, so the RFT runs may
+sit beside the RL runs as below, and a scope or coefficient run on an RFT
+checkpoint is listed as unaligned. H2 and the augmentation's RL arm,
+which read their own runs, refuse an RFT run, naming it.
 
 Each runs per seed s from 0 to `SEEDS` − 1, beside the RL run of the same
 seed, `python -m nd_sandbox.rl.grpo configs/rft_n2.py --seed=s

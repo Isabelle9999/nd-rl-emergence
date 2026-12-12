@@ -19,7 +19,7 @@ import torch
 
 from nd_sandbox.bounds import K_TRAIN
 from nd_sandbox.data import splits
-from nd_sandbox.eval import figures, forecast, reach
+from nd_sandbox.eval import detection, figures, forecast, reach
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic import search
 from nd_sandbox.logic.formulas import key, show
@@ -337,25 +337,37 @@ def test_midpoint(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_rft_refused(tmp_path: Path):
-    # an rft run beside the rl runs, refused by name in fit and in score
+    # an rft run beside the rl runs, skipped and listed in fit and in score, in no rung; a scope
+    # run on its policy unaligned; the rule and the scores as without them; align refuses it
+    r = make(0, 30)
+    r["config"]["mode"] = "rft"
+    with pytest.raises(ValueError, match="rft-0: mode rft, not an rl run"):
+        detection.align([("rft-0", r)], {"scope": {}, "llc": {}})
+
     def rft(root: Path, seed: int, nested: int) -> None:
         r = make(seed, nested)
         r["config"]["mode"] = "rft"
+        for e in r["evals"]:
+            e["policy"] = sha(f"rft {seed} {e['step']}")
         write(root, f"rft-n2-{seed}", r)
+        write(root, f"scope-rft-{seed}", scope(sha(f"rft {seed} 8"), (0.7, 0.3, 0.3)))
 
     cal, ev, rd = tmp_path / "cal", tmp_path / "ev", tmp_path / "rule"
     calib(cal, CAL)
     blocked(cal, CAL)
+    want = fit(cal, tmp_path / "plain", "3,4", "5,6")
     rft(cal, 3, 48)
-    with pytest.raises(ValueError, match="rft-n2-3: mode rft, not an rl run"):
-        fit(cal, rd, "3,4", "5,6")
-    shutil.rmtree(cal / "rft-n2-3")
-    fit(cal, rd, "3,4", "5,6")
+    c = forecast.collect(cal)
+    assert (c["skipped"], c["unaligned"]) == (["rft-n2-3"], ["scope-rft-3"])
+    assert "rft-n2-3" not in [t["name"] for x in c["rungs"] for t in x["runs"]]
+    assert fit(cal, rd, "3,4", "5,6") == want
     calib(ev, {0: 30, 1: 45, 2: 60})
+    a = score(ev, rd, tmp_path / "a")
     rft(ev, 0, 30)
-    with pytest.raises(ValueError, match="rft-n2-0: mode rft, not an rl run"):
-        score(ev, rd, tmp_path / "out")
-    assert not (tmp_path / "out").exists()
+    f = score(ev, rd, tmp_path / "out")
+    assert (f["skipped"], f["unaligned"]) == (["rft-n2-0"], ["scope-rft-0"])
+    assert [x["name"] for x in f["runs"]] == ["n2-0", "n2-1", "n2-2"]
+    assert f["signals"] == a["signals"]
 
 
 def test_conformal(tmp_path: Path):

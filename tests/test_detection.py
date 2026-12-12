@@ -224,19 +224,27 @@ def test_align(tmp_path: Path):
 
 
 def test_rft_refused(tmp_path: Path):
-    # an rft run beside the rl run, refused by name; mode rl as when absent
+    # an rft run beside the rl run, skipped and listed, in no rung; a scope run on its policy
+    # unaligned; align refuses it by name; mode rl as when absent
     r = make(0)
     r["config"]["mode"] = "rft"
+    for e in r["evals"]:
+        e["policy"] = sha(f"rft {e['step']}")
     with pytest.raises(ValueError, match="rft-0: mode rft, not an rl run"):
         detection.align([("rl-0", make(0)), ("rft-0", r)], {"scope": {}, "llc": {}})
-    full(tmp_path, {0: 0})
-    write(tmp_path, "rft-0", r)
-    with pytest.raises(ValueError, match="rft-0: mode rft, not an rl run"):
-        detection.detection(tmp_path)
+    a, b = tmp_path / "a", tmp_path / "b"
+    full(a, {0: 0})
+    full(b, {0: 0})
+    write(b, "rft-0", r)
+    write(b, "scope-rft", scope(sha("rft 4")))
+    f = detection.detection(b)
+    assert (f["skipped"], f["unaligned"]) == (["rft-0"], ["scope-rft"])
+    assert f["rungs"] == detection.detection(a)["rungs"]
+    assert [t["run"] for x in f["rungs"] for t in x["runs"]] == ["rl-0"]
     r["config"]["mode"] = "rl"
-    (tmp_path / "rft-0" / "run.json").write_text(json.dumps(r), encoding="utf-8")
+    (b / "rft-0" / "run.json").write_text(json.dumps(r), encoding="utf-8")
     with pytest.raises(ValueError, match="a second run of bucket n2"):
-        detection.detection(tmp_path)
+        detection.detection(b)
 
 
 def test_first(tmp_path: Path):

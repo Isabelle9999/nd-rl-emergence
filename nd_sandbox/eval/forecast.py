@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -100,10 +101,13 @@ def quantile(scores: Sequence[float]) -> float | None:
 def choose(runs: Sequence[tuple[Values, int | None, bool]]) -> Run | None:
     # most hits less alarms on capability-blocked runs, whatever their own nested proof, and on
     # runs with no nested proof, then the least mean absolute deviation of the leads from their
-    # median, the larger median, the smaller window, the smaller threshold; none without a hit
+    # median, the larger median, the smaller window, the smaller threshold; none without a hit;
+    # each threshold midway between two adjacent means, as every value between alarms alike
     best: tuple[Any, ...] | None = None
     for w in WINDOWS:
-        for th in sorted({m for vs, *_ in runs for _, _, m in means(vs, w) or []}):
+        ms = sorted({m for vs, *_ in runs for _, _, m in means(vs, w) or []})
+        for lo, hi in pairwise(ms):
+            th = (lo + hi) / 2
             os = [alarm(vs, w, th, None if neg else n) for vs, n, neg in runs]
             leads = [o["lead"] for o in os if o["outcome"] == "hit"]
             if not leads:
@@ -141,7 +145,7 @@ def collect(root: Path) -> Run:
     # every rl run by rung with its signals; the args and rows of each kind of side run
     runs, skipped = figures.load(root)
     side, rest = detection.read(root, skipped)
-    rl = [(n, r) for n, r in runs if r["config"]["max_steps"] > 0]
+    rl, other = detection.modes(runs)
     at, unaligned = detection.align(rl, side)
     names = {id(r): n for n, r in runs}
     rungs: list[Run] = []
@@ -160,7 +164,7 @@ def collect(root: Path) -> Run:
         for k, rs in side.items()
         for r in list(rs.values())[:1]
     }
-    return {"rungs": rungs, "side": sides, "unaligned": unaligned, "skipped": rest}
+    return {"rungs": rungs, "side": sides, "unaligned": unaligned, "skipped": rest + other}
 
 
 def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:

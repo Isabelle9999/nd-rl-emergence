@@ -1,6 +1,7 @@
 """the boundary table and the training curves from run files: per model size, training rows,
 scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded,
-none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed
+none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in
+passk's chunk and on its condition's one device
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -11,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from nd_sandbox.eval.contract import SEEDS
+from nd_sandbox.eval.contract import P_SAMPLES, SEEDS
 from nd_sandbox.eval.reach import bounded
 
 
@@ -35,6 +36,7 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
     digests: dict[tuple[int, ...], tuple[str, str]] = {}
     cfgs: dict[tuple[int, ...], dict[str, Any]] = {}
     dirs: dict[tuple[int, ...], dict[int, Path]] = {}
+    devs: dict[tuple[int, ...], str] = {}
     # per scored file and split: its digest, samples and take
     specs: dict[tuple[str, str], tuple[str, int, int]] = {}
     cells: dict[tuple[Any, ...], dict[int, dict[str, Any]]] = {}
@@ -71,6 +73,13 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         spec = (s["data"]["sha256"], s["args"]["n"], s["args"]["take"])
         if specs.setdefault(f, spec) != spec:
             raise ValueError(f"{p}: {f[0]} scored with other rows, samples or take")
+        # chunk and device change the samples at a seed
+        ch = s["args"].get("chunk")
+        if ch != P_SAMPLES:
+            raise ValueError(f"{p}: sampled in chunks of {ch}, passk's {P_SAMPLES}")
+        dv = s["device"]
+        if devs.setdefault(cond, dv) != dv:
+            raise ValueError(f"{p}: sampled on {dv}, its condition's other seeds on {devs[cond]}")
         # the fewest samples of any theorem
         n = min(v["n"] for v in res["theorem"].values())
         for name, v in res["bucket"].items():

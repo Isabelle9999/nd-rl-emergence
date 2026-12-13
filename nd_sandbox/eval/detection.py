@@ -108,10 +108,21 @@ def places(rl: Sequence[tuple[str, Run]]) -> dict[str, list[Run]]:
     return out
 
 
+def modes(runs: Sequence[tuple[str, Run]]) -> tuple[list[tuple[str, Run]], list[str]]:
+    # the rl runs; the names of runs of another mode, skipped as figures.rungs skips them
+    on = [(n, r) for n, r in runs if r["config"]["max_steps"] > 0]
+    rl = [(n, r) for n, r in on if r["config"].get("mode", "rl") == "rl"]
+    return rl, [n for n, r in on if r["config"].get("mode", "rl") != "rl"]
+
+
 def align(
     rl: Sequence[tuple[str, Run]], side: dict[str, dict[str, Run]]
 ) -> tuple[dict[str, dict[tuple[str, int], tuple[str, Run]]], list[str]]:
-    # per kind, (rl run, step) to the one run placed there; runs placed nowhere
+    # per kind, (rl run, step) to the one run placed there; runs placed nowhere; rft refused
+    for name, r in rl:
+        m = r["config"].get("mode", "rl")
+        if m != "rl":
+            raise ValueError(f"{name}: mode {m}, not an rl run")
     ps = places(rl)
     at: dict[str, dict[tuple[str, int], tuple[str, Run]]] = {k: {} for k in side}
     unaligned: list[str] = []
@@ -209,7 +220,7 @@ def heads(s: Run) -> list[Run]:
 def detection(root: Path) -> Run:
     runs, skipped = figures.load(root)
     side, rest = read(root, skipped)
-    rl = [(n, r) for n, r in runs if r["config"]["max_steps"] > 0]
+    rl, other = modes(runs)
     at, unaligned = align(rl, side)
     names = {id(r): n for n, r in runs}
     out: list[Run] = []
@@ -239,7 +250,7 @@ def detection(root: Path) -> Run:
                 "heads": hs,
             }
         )
-    return {"rungs": out, "unaligned": unaligned, "skipped": rest}
+    return {"rungs": out, "unaligned": unaligned, "skipped": rest + other}
 
 
 def draw(x: Run) -> tuple[str, str]:

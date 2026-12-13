@@ -619,13 +619,16 @@ when the alarm comes after n or there is none; no event when the run has
 no nested proof; and not measured when the signal is none at any eval.
 
 The fit runs, per signal, every window in `WINDOWS` (1 to 4) with, as
-thresholds, every distinct trailing mean the fit runs reach at that
-window. Among the candidates with at least one hit, the first by most hits
-minus alarms on fit runs with no nested proof and on capability-blocked
-calibration runs, whatever their own first successes, then the least mean
-absolute deviation of the hits' leads from their median, then the larger
-median lead, then the smaller window, then the smaller threshold, is the
-rule. Its offset is the median lead of its hits, and a run's forecast
+thresholds, the midpoint between each distinct trailing mean the fit runs
+reach at that window and the next larger one. Every threshold in that
+range raises the same alarms on the fit runs, since an alarm needs a mean
+strictly above it, and a candidate with a hit always has a larger mean, so
+no threshold equals a calibration run's own level. Among the candidates
+with at least one hit, the first by most hits minus alarms on fit runs
+with no nested proof and on capability-blocked calibration runs, whatever
+their own first successes, then the least mean absolute deviation of the
+hits' leads from their median, then the larger median lead, then the
+smaller window, then the lower range, is the rule. Its offset is the median lead of its hits, and a run's forecast
 first nested step is its alarm step plus the offset. A signal with no
 candidate that hits has no rule and is not scored. The capability-blocked
 runs of every calibration seed, fit or conformal, are fit runs, so a
@@ -682,7 +685,12 @@ whose run files have been seen, nor its parent nor any directory under it.
 The rule records its commit, so scoring code committed after the fit
 neither scores under the old rule nor fits a rule of the same digest. The
 only ways around the guard are deleting a marker by hand and copying the
-run files to another directory.
+run files to another directory. Since score refuses a dirty tree, the
+`--rule` directory, the `--out` directory and the runs directory must be
+git-ignored, as `runs/` is. The guard covers the forecast's own reads
+only: detection and the H1 figures read evaluation runs without a marker,
+so fitting the rule before either reads an evaluation seed is a step of the
+protocol, not something the code enforces.
 score refuses too an RL run of a calibration seed; a rung, positive or
 capability-blocked, with no calibration rung of its bucket and init, or
 with another config, init or data file SHA-256 than that rung's; an RL
@@ -854,7 +862,11 @@ rung's label. It refuses an RFT rung with no RL rung, an RFT run whose
 config other than seed, output directory and mode, or whose checkpoint or
 data, differs from its RL rung's, RFT seeds other than the RL rung's, and
 a seed whose final B differs from the RL seed's. The ladder, the discovery
-order, detection, the forecast and H3 read RL runs only.
+order, detection, the forecast and H3 read RL runs only. Detection and
+the forecast skip an RFT run and list it as skipped, so the RFT runs may
+sit beside the RL runs as below, and a scope or coefficient run on an RFT
+checkpoint is listed as unaligned. H2 and the augmentation's RL arm,
+which read their own runs, refuse an RFT run, naming it.
 
 Each runs per seed s from 0 to `SEEDS` − 1, beside the RL run of the same
 seed, `python -m nd_sandbox.rl.grpo configs/rft_n2.py --seed=s
@@ -887,7 +899,11 @@ sampled from the supervised model per theorem.
   from more than one commit, a seed trained or scored twice, a seed scored
   at another sampling seed than its training seed, a seed trained
   with another config or other data than its condition's, a checkpoint
-  changed since scoring, and a file scored two ways.
+  changed since scoring, and a file scored two ways. Since the sampling
+  chunk and device change the samples drawn at a seed, it refuses too a
+  seed whose pass@k run records no chunk or one other than `P_SAMPLES`,
+  pass@k's default, and a seed sampled on another device than the other
+  seeds of its condition.
 - RL rungs (`n2`, `n3` and `rule` for H1): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not H1 rungs and have no minimum. Every RL

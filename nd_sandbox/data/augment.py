@@ -145,6 +145,8 @@ def collect(
             raise ValueError(f"{p}: halted by the guard at step {r['halt']['step']}")
         if c["max_steps"] <= 0:
             raise ValueError(f"{p}: max_steps {c['max_steps']}, nothing trained")
+        if c.get("mode", "rl") != "rl":
+            raise ValueError(f"{p}: mode {c['mode']}, not an rl run")
         if last != c["max_steps"]:
             raise ValueError(f"{p}: unfinished, last eval at step {last}")
         if r["evals"][0]["step"] != 0:

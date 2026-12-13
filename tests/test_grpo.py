@@ -394,6 +394,9 @@ def test_rft_accepted_only(monkeypatch: pytest.MonkeyPatch):
         assert torch.equal(v, keep[k]), k
     assert opt.state_dict()["state"] == {}
     assert all(p.grad is None for p in m.parameters())
+    # one accepted of two in two minibatches: the loss of the one that stepped, not halved
+    _, _, out = tuned([pos, a], [1.0, 0.0], {**RFT, "minibatches": 2})
+    assert out == pytest.approx(alone(pos), abs=1e-6)
     # the chunks of seed 1 are [1, 3] then [2, 0]: two steps, each on one accepted rollout
     m = tiny()
     opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
@@ -1090,7 +1093,9 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
     drawn: list[list[str]] = []
     rolls: list[tuple[int, int, float, int]] = []
     checks: list[int] = []
-    real = (grpo.rollout, grpo.check)
+    # the update generator's state at each update or tune call
+    gens: list[Tensor] = []
+    real = (grpo.rollout, grpo.check, grpo.update, grpo.tune)
 
     class Spy(rl.Mixture):
         def draw(self, n: int) -> list[dict[str, Any]]:
@@ -1106,10 +1111,22 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
         checks.append(1)
         return real[1](text)
 
+    def up(
+        model: GPT, opt: Any, b: Batch, a: Tensor, c: dict[str, Any], gen: Any, ref: Any
+    ) -> float:
+        gens.append(gen.get_state())
+        return real[2](model, opt, b, a, c, gen, ref)
+
+    def tn(model: GPT, opt: Any, b: Batch, rew: Tensor, c: dict[str, Any], gen: Any) -> Any:
+        gens.append(gen.get_state())
+        return real[3](model, opt, b, rew, c, gen)
+
     monkeypatch.setattr(grpo, "Mixture", Spy)
     monkeypatch.setattr(grpo, "rollout", roll)
     monkeypatch.setattr(grpo, "check", counted)
-    got: dict[str, tuple[dict[str, Any], dict[str, Any], list[Any], list[Any], int]] = {}
+    monkeypatch.setattr(grpo, "update", up)
+    monkeypatch.setattr(grpo, "tune", tn)
+    got: dict[str, tuple[Any, ...]] = {}
     # two prompts of eight short rollouts per step, one of them frontier, so the smoke model has
     # steps with no accepted rollout and steps with one
     over = ("--n_prompts=2", "--group=8", "--max_new=16")
@@ -1117,11 +1134,16 @@ def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: 
         drawn.clear()
         rolls.clear()
         checks.clear()
+        gens.clear()
         c = config(data, ck, tmp_path / m, f"--mode={m}", *over)
-        got[m] = (c, grpo.train(c), list(drawn), list(rolls), len(checks))
-    (c, a, da, ra, na), (d, b, db, rb, nb) = got["rl"], got["rft"]
+        got[m] = (c, grpo.train(c), list(drawn), list(rolls), len(checks), list(gens))
+    (c, a, da, ra, na, ga), (d, b, db, rb, nb, gb) = got["rl"], got["rft"]
     # the same draws, rollout calls and checker calls
     assert (da, ra, na) == (db, rb, nb)
+    # the update's generator in the same state at every step, one that moves between steps
+    assert len(ga) == len(gb) == 3
+    assert all(torch.equal(x, y) for x, y in zip(ga, gb, strict=True))
+    assert not torch.equal(ga[0], ga[1])
     assert len(da) == 3
     fk = {r["key"] for r in read(data / "n2.jsonl") if r["split"] == "rl-train"}
     assert all(any(k in fk for k in x) for x in da)

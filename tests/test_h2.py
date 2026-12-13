@@ -281,6 +281,22 @@ def test_skipped(tmp_path: Path):
         h2.h2(tmp_path)
 
 
+def test_rft_refused(tmp_path: Path):
+    # an rft run from an arm's model, refused by name; mode rl as when absent
+    a, b = tmp_path / "a", tmp_path / "b"
+    tree(a, ("rl",), 1)
+    r = make(0, a / "h2-rl-0" / "ckpt.pt")
+    write(a, "rft-rl-0-n3", {**r, "config": {**r["config"], "mode": "rft"}})
+    with pytest.raises(ValueError, match="rft-rl-0-n3: mode rft, not an rl run"):
+        h2.h2(a)
+    tree(b, ("rl",), 1)
+    p = b / "h2-rl-0-n3" / "run.json"
+    x = json.loads(p.read_text(encoding="utf-8"))
+    x["config"]["mode"] = "rl"
+    p.write_text(json.dumps(x), encoding="utf-8")
+    assert [(x["arm"], x["seeds"]) for x in h2.h2(b)["h2"]] == [("rl", 1)]
+
+
 def test_main(tmp_path: Path):
     root = tmp_path / "runs"
     tree(root)

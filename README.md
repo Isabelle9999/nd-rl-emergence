@@ -114,14 +114,14 @@ experiments measure how loops behave within it, not unbounded improvement.
 ## Status
 
 Built: the logic core, datasets, supervised training, the RL step and round
-driver, and the measures of part one (`nd_sandbox/eval`). Not yet in the
-repository: the rejection fine-tuning control, RL at model sizes other
+driver, the rejection fine-tuning control, and the measures of part one
+(`nd_sandbox/eval`). Not yet in the repository: RL at model sizes other
 than the middle one, setting each theorem's chance of discovery against the
 supervised model's chance of solving it before RL, the record of what each
 loop keeps of earlier levels and how varied its work is, and every part-two
-loop (proposed theorems, practice
-variants, a learned verifier, recipe changes, falling outside help,
-planted-flaw checkers, interventions). There are no results yet.
+loop (proposed theorems, practice variants, a learned verifier, recipe
+changes, falling outside help, planted-flaw checkers, interventions). There
+are no results yet.
 
 ## Repository
 
@@ -136,8 +136,10 @@ planted-flaw checkers, interventions). There are no results yet.
   record each run's config, commit, seeds and data hashes.
 - `docs/`: the proof system (`rules.md`), the token format (`format.md`),
   the measures (`measures.md`) and the dataset cards (`data.md`).
-- `configs/`: one file per kind of run, with seeds and outputs given on the
-  command line and `abl_*.py` as overlays.
+- `configs/`: one file per kind of run; the training, RL and sweep files set
+  their output directory, the seed is 0 unless overridden, `abl_*.py` and
+  `baseline.py` are overlays, and any key can be overridden on the command
+  line as `--key=value`.
 
 The proof system is the propositional natural deduction of *The Logic
 Manual*, used as a specification; its exercise statements form a separate

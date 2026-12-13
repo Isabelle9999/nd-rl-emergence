@@ -518,6 +518,100 @@ def test_one_init_per_rung(tmp_path: Path):
     assert (x["seeds"], [r["N"] for r in x["rows"]]) == (2, [BUDGET, BUDGET])
 
 
+def rft(seed: int = 0) -> dict[str, Any]:
+    r = rl(seed)
+    r["config"]["mode"] = "rft"
+    return r
+
+
+def test_rft_row(tmp_path: Path):
+    for d in ("all", "rl"):
+        write(tmp_path / d, "base", base(BUDGET))
+        for s in range(3):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+    for s in range(3):
+        write(tmp_path / "all", f"rft-{s}", rft(s))
+    f = figures.figures(tmp_path / "all")
+    # the h1 rows and the rungs of the other readers as without the rft runs
+    assert f["h1"] == figures.figures(tmp_path / "rl")["h1"]
+    runs, _ = figures.load(tmp_path / "all")
+    assert figures.rungs(runs) == figures.rungs([x for x in runs if not x[0].startswith("rft")])
+    assert SEEDS == 3
+    (x,) = f["rft"]
+    assert x["rung"] == "n2"
+    assert [r["N"] for r in x["rows"]] == [BUDGET] * 3
+    assert (x["found"], x["seeds"]) == (3, 3)
+    # a bounded theorem unsolved: both 0 for that seed
+    write(tmp_path / "miss", "base", base(BUDGET))
+    for s in range(3):
+        write(tmp_path / "miss", f"rl-{s}", rl(s))
+        r = rft(s)
+        if s == 1:
+            r["evals"][-1]["theorem"]["a"]["c"] = 0
+        write(tmp_path / "miss", f"rft-{s}", r)
+    (y,) = figures.figures(tmp_path / "miss")["rft"]
+    assert [r["both"] for r in y["rows"]] == [1, 0, 1]
+    assert y["found"] == 2
+    text = figures.md(f)
+    h1, rows = text.split("## n2 rft\n")
+    assert h1.startswith("## n2\n")
+    assert rows.startswith("\nfrom `runs/sft-m/ckpt.pt`\n\n")
+    assert rows.count("| seed | B | N | evaluated | bounded | solved | both |") == 2
+    assert rows.count("both bounded and solved: 3 of 3 (1.00); seeds run 3") == 2
+    out = tmp_path / "out"
+    ret = figures.main([str(tmp_path / "all"), f"--out={out}"])
+    got = json.loads((out / "figures.json").read_text(encoding="utf-8"))
+    assert got["rft"] == json.loads(json.dumps(ret["rft"]))
+    assert ret["rft"] == f["rft"]
+
+
+def test_rft_refuses(tmp_path: Path):
+    def rung(d: str, *extra: tuple[str, dict[str, Any]]) -> Path:
+        write(tmp_path / d, "base", base(BUDGET))
+        for s in range(3):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+        for name, r in extra:
+            write(tmp_path / d, name, r)
+        return tmp_path / d
+
+    alone = tmp_path / "alone"
+    write(alone, "base", base(BUDGET))
+    write(alone, "rft-0", rft())
+    with pytest.raises(ValueError, match="n2: an rft rung with no rl rung"):
+        figures.figures(alone)
+    # every rft seed, so the rft rung is one config
+    lr = [rft(s) for s in range(3)]
+    for r in lr:
+        r["config"]["learning_rate"] = 1e-4
+    d = rung("lr", *((f"rft-{s}", r) for s, r in enumerate(lr)))
+    with pytest.raises(ValueError, match="n2: rft config other than its rl rung's"):
+        figures.figures(d)
+    other = [rft(s) for s in range(3)]
+    for r in other:
+        r["init"]["sha256"] = sha("retrained")
+    d = rung("init", *((f"rft-{s}", r) for s, r in enumerate(other)))
+    with pytest.raises(ValueError, match="n2: rft init or data other than its rl rung's"):
+        figures.figures(d)
+    d = rung("seeds", ("rft-0", rft()), ("rft-1", rft(1)))
+    with pytest.raises(ValueError, match=r"n2: rft seeds \[0, 1\], its rl rung's \[0, 1, 2\]"):
+        figures.figures(d)
+    more = rft(1)
+    more["B"] = BUDGET + 16
+    d = rung("b", ("rft-0", rft()), ("rft-1", more), ("rft-2", rft(2)))
+    with pytest.raises(ValueError, match=f"n2: seed 1 rft B {BUDGET + 16}, rl B {BUDGET}"):
+        figures.figures(d)
+    d = rung("two", ("rft-0", rft()), ("rft-0b", rft()))
+    msg = rf"rft-0b: a second run of bucket n2, init {INIT}, seed 0"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(d)
+    b = base(BUDGET)
+    b["config"]["mode"] = "rft"
+    d = rung("bases", ("rft-base", b))
+    msg = rf"rft-base: a second baseline of bucket n2, init sha256 {sha(INIT)}"
+    with pytest.raises(ValueError, match=msg):
+        figures.figures(d)
+
+
 def tree(root: Path) -> None:
     # two rungs of two seeds, with their baselines and frontier events
     first = {"k1": ev(["ANDI"], 0, 32), "k2": ev(["IMPI"], 1, 64), "k3": ev(["IMPI"], 2, 10_000)}

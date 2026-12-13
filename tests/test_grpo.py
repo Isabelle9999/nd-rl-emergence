@@ -331,6 +331,95 @@ def test_zero_advantage_no_update():
         assert torch.equal(v, keep[k]), k
 
 
+RFT = {**STEP, "mode": "rft"}
+
+
+def alone(*texts: str) -> float:
+    # a fresh model's supervised loss on the texts, rows as sft.load builds them
+    ids = [encode(x) for x in texts]
+    toks = np.array([i for x in ids for i in x], dtype=np.uint8)
+    offs = np.cumsum([0, *map(len, ids)]).astype(np.int64)
+    with torch.no_grad():
+        x = tiny()(*sft.batch((toks, offs), torch.arange(len(ids))))[1]
+    assert x is not None
+    return float(x)
+
+
+def test_rft_loss():
+    m = tiny()
+    pos = proof("pos/impi.txt")
+    head = pos.split("START")[0] + "START"
+    a = head + " 1 p ASSUME . 2 CLOSE . QED"
+    b = batch([pos, a], [0, 0])
+    before = summed(m, b)
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    rew = torch.tensor([1.0, 0.0])
+    out = grpo.tune(m, opt, b, rew, RFT, torch.Generator().manual_seed(0))
+    # the accepted text alone, as supervised training scores it
+    assert out == pytest.approx(alone(pos), abs=1e-6)
+    assert summed(m, b)[0] > before[0]
+    with pytest.raises(ValueError, match="2 rollouts in 3 minibatches"):
+        grpo.tune(m, opt, b, rew, {**RFT, "minibatches": 3}, torch.Generator())
+    # two accepted of different lengths in one minibatch: one token mean, padding no target
+    m = tiny()
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    out = grpo.tune(m, opt, b, torch.tensor([1.0, 1.0]), RFT, torch.Generator().manual_seed(0))
+    assert out == pytest.approx(alone(pos, a), abs=1e-6)
+
+
+def test_rft_accepted_only(monkeypatch: pytest.MonkeyPatch):
+    pos = proof("pos/impi.txt")
+    head = pos.split("START")[0] + "START"
+    # rejected texts of two lengths, both shorter than the accepted one
+    a, b = head + " 1 p ASSUME . 2 CLOSE . QED", head + " QED"
+    assert len(encode(b)) < len(encode(a)) < len(encode(pos))
+
+    def tuned(texts: list[str], rew: list[float], c: dict[str, Any]) -> tuple[GPT, Any, Any]:
+        m = tiny()
+        opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+        bt = batch(texts, [0] * len(texts))
+        out = grpo.tune(m, opt, bt, torch.tensor(rew), c, torch.Generator().manual_seed(3))
+        return m, opt, out
+
+    one, _, _ = tuned([pos, a], [1.0, 0.0], RFT)
+    two, _, _ = tuned([pos, b], [1.0, 0.0], RFT)
+    keep = tiny().state_dict()
+    for k, v in one.state_dict().items():
+        assert torch.equal(v, two.state_dict()[k]), k
+    assert not all(torch.equal(v, keep[k]) for k, v in one.state_dict().items())
+    # none accepted: no step, no optimizer state
+    m, opt, out = tuned([pos, a], [0.0, 0.0], {**RFT, "minibatches": 2})
+    assert out is None
+    for k, v in m.state_dict().items():
+        assert torch.equal(v, keep[k]), k
+    assert opt.state_dict()["state"] == {}
+    assert all(p.grad is None for p in m.parameters())
+    # the chunks of seed 1 are [1, 3] then [2, 0]: two steps, each on one accepted rollout
+    m = tiny()
+    opt = m.configure_optimizers(0.0, 1e-2, (0.9, 0.99), "cpu")
+    steps: list[int] = []
+    real = opt.step
+
+    def step(*x: Any, **k: Any) -> Any:
+        steps.append(1)
+        return real(*x, **k)
+
+    monkeypatch.setattr(opt, "step", step)
+    bt = batch([pos, pos, a, a], [0] * 4)
+    rew = torch.tensor([1.0, 1.0, 0, 0])
+    out = grpo.tune(m, opt, bt, rew, {**RFT, "minibatches": 2}, torch.Generator().manual_seed(1))
+    assert steps == [1, 1]
+    assert out is not None
+    assert out < alone(pos)
+    assert all(p.grad is None for p in m.parameters())
+    # a gradient clipped near adam's epsilon moves the weights less
+    moved: list[float] = []
+    for clip in (1e-6, 0.0):
+        m, _, _ = tuned([pos, a], [1.0, 0.0], {**RFT, "grad_clip": clip})
+        moved.append(sum(float((v - keep[k]).abs().sum()) for k, v in m.state_dict().items()))
+    assert 0 < moved[0] < moved[1]
+
+
 def test_stats_by_bucket():
     pos, other = proof("pos/impi.txt"), proof("pos/andi.txt")
     cut = pos.removesuffix(" QED")
@@ -981,8 +1070,89 @@ def test_std_needs_group(tmp_path: Path):
     assert not out.exists()
 
 
+def test_rft_refuses(tmp_path: Path):
+    # before any run file or data read
+    out = tmp_path / "out"
+    for over, msg in (
+        (("--mode=pg",), "mode 'pg', not one of rl, rft"),
+        (("--mode=rft", "--kl=0.01"), "kl 0.01 in mode rft"),
+        (("--mode=rft", "--std=True"), "std in mode rft"),
+    ):
+        c = config(tmp_path / "none", tmp_path / "none.pt", out, *over)
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            grpo.train(c)
+        assert not out.exists()
+
+
+def test_rft_same_prompts(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    drawn: list[list[str]] = []
+    rolls: list[tuple[int, int, float, int]] = []
+    checks: list[int] = []
+    real = (grpo.rollout, grpo.check)
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.append([r["key"] for r in out])
+            return out
+
+    def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
+        rolls.append((len(rows), n, t, new))
+        return real[0](model, rows, n, t, new, gen)
+
+    def counted(text: str) -> Result:
+        checks.append(1)
+        return real[1](text)
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    monkeypatch.setattr(grpo, "rollout", roll)
+    monkeypatch.setattr(grpo, "check", counted)
+    got: dict[str, tuple[dict[str, Any], dict[str, Any], list[Any], list[Any], int]] = {}
+    # two prompts of eight short rollouts per step, one of them frontier, so the smoke model has
+    # steps with no accepted rollout and steps with one
+    over = ("--n_prompts=2", "--group=8", "--max_new=16")
+    for m in ("rl", "rft"):
+        drawn.clear()
+        rolls.clear()
+        checks.clear()
+        c = config(data, ck, tmp_path / m, f"--mode={m}", *over)
+        got[m] = (c, grpo.train(c), list(drawn), list(rolls), len(checks))
+    (c, a, da, ra, na), (d, b, db, rb, nb) = got["rl"], got["rft"]
+    # the same draws, rollout calls and checker calls
+    assert (da, ra, na) == (db, rb, nb)
+    assert len(da) == 3
+    fk = {r["key"] for r in read(data / "n2.jsonl") if r["split"] == "rl-train"}
+    assert all(any(k in fk for k in x) for x in da)
+    # three training calls among the evals' chunks of 3, 3 and 2
+    assert [x for x in ra if x[1:] == (8, 1.0, 16)] == [(2, 8, 1.0, 16)] * 3
+    assert len(ra) == 4 * 4 * 3 + 3
+    assert na == 4 * 4 * 8 + 48
+    assert a["B"] == b["B"] == grpo.budget(c) == grpo.budget(d) == 48
+    for k in ("B", "rollouts"):
+        assert [s[k] for s in a["steps"]] == [s[k] for s in b["steps"]]
+    assert [e["B"] for e in a["evals"]] == [e["B"] for e in b["evals"]]
+    assert (a["config"]["mode"], b["config"]["mode"]) == ("rl", "rft")
+    for s in b["steps"]:
+        assert set(s) == set(a["steps"][0])
+        assert s["loss"] is None or isinstance(s["loss"], float)
+    # the kept policies move exactly at the steps with an accepted rollout
+
+    def same(i: int) -> bool:
+        x, y = (torch.load(tmp_path / "rft" / f"ckpt-{j}.pt")["model"] for j in (i, i + 1))
+        return x.keys() == y.keys() and all(torch.equal(v, y[k]) for k, v in x.items())
+
+    hit = [any(v > 0 for v in s["reward"].values()) for s in b["steps"]]
+    assert [not same(i) for i in range(3)] == hit
+    assert [s["loss"] is not None for s in b["steps"]] == hit
+    assert any(hit)
+    assert not all(hit)
+
+
+@pytest.mark.parametrize("mode", ["rl", "rft"])
 def test_driver_halts_unsound_in_training(
-    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ):
     data, ck = home
     d = tmp_path / "data"
@@ -1009,7 +1179,9 @@ def test_driver_halts_unsound_in_training(
     out = tmp_path / "out"
     halt = re.escape(f"accepted and invalid: {head}")
     with pytest.raises(RuntimeError, match=halt):
-        grpo.train(config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1"))
+        grpo.train(
+            config(d, ck, out, "--eval_take=1", "--rho=1.0", "--n_prompts=1", f"--mode={mode}")
+        )
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert len(run["evals"]) == 1
     assert list(run["evals"][0]["theorem"]) == [good["key"]]
@@ -1020,7 +1192,10 @@ def test_driver_halts_unsound_in_training(
     assert not check(run["halt"]["proof"]).ok
 
 
-def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("mode", ["rl", "rft"])
+def test_driver_heldout(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+):
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
@@ -1031,7 +1206,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     card(d, monkeypatch)
     own = tmp_path / "own"
     with pytest.raises(RuntimeError, match=re.escape(f"of n2 in the base pool: {t['key']}")):
-        grpo.train(config(d, ck, own))
+        grpo.train(config(d, ck, own, f"--mode={mode}"))
     assert not (own / "run.json").exists()
     assert not (own / "ckpt.pt").exists()
     # one of rule alone, as the built train.jsonl holds
@@ -1049,7 +1224,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
             return out
 
     monkeypatch.setattr(grpo, "Mixture", Spy)
-    run = grpo.train(config(d, ck, tmp_path / "a"))
+    run = grpo.train(config(d, ck, tmp_path / "a", f"--mode={mode}"))
     # dropped, counted, never drawn
     assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(rl.BUCKETS, 0), "rule": 1}
     assert [s["step"] for s in run["steps"]] == [0, 1, 2]
@@ -1061,7 +1236,7 @@ def test_driver_heldout(home: tuple[Path, Path], tmp_path: Path, monkeypatch: py
     out = tmp_path / "b"
     trip = re.escape(f"an rl-test theorem in an rl prompt: {u['key']}")
     with pytest.raises(RuntimeError, match=trip):
-        grpo.train(config(d, ck, out))
+        grpo.train(config(d, ck, out, f"--mode={mode}"))
     assert not (out / "run.json").exists()
     assert not (out / "ckpt.pt").exists()
 
@@ -1247,6 +1422,27 @@ def test_configs():
     assert rule["init"] == f"{s['out_dir']}/ckpt.pt"
     assert rule["mix_file"] == s["train_file"]
     assert base["rl_n2.py"]["init"] == base["rl_n3.py"]["init"] == f"{m['out_dir']}/ckpt.pt"
+
+
+def test_rft_configs():
+    cfg = grpo.CONFIG
+    outs: list[str] = []
+    for r in RUNGS:
+        x, y = (sft.configure([str(CONFIGS / f)], cfg) for f in (r, r.replace("rl_", "rft_")))
+        free = ("out_dir", "mode")
+        assert {k: v for k, v in x.items() if k not in free} == {
+            k: v for k, v in y.items() if k not in free
+        }
+        assert x["out_dir"].startswith("runs/")
+        assert y["out_dir"].startswith("runs/")
+        outs += [x["out_dir"], y["out_dir"]]
+        assert (x["mode"], y["mode"]) == ("rl", "rft")
+        assert grpo.budget(x) == grpo.budget(y)
+        assert x["eval_interval"] == y["eval_interval"] == 128
+        # the rl rung's one baseline serves both
+        n = sft.configure([str(CONFIGS / r), str(CONFIGS / "baseline.py")], cfg)
+        assert n["p_samples"] >= grpo.budget(y)
+    assert len(set(outs)) == 6
 
 
 def test_run_settings():

@@ -4,23 +4,7 @@ Does reinforcement learning give a model new knowledge, or only sharpen
 what it already knows? And when a model is trained on its own discoveries,
 does progress compound or plateau? This repository answers both in a small
 world of logic proofs where everything the model has seen is known and
-every proof is checked exactly.
-
-## Why
-
-Two questions about AI progress are argued about more than they are
-measured.
-
-- **Does reinforcement learning teach new abilities, or only sharpen old
-  ones?** Large models have read so much that nobody can say whether a
-  skill they show after RL was really new to them.
-- **When a model's own discoveries are used to train it again, does
-  progress speed up, level off or break down?** Whether self-improvement
-  accelerates depends on how fast each next step gets harder, and that
-  number is estimated, not measured.
-
-Both need a setting where "new" has an exact meaning and every result can
-be checked. This repository builds one.
+every proof is checked.
 
 ## The setting
 

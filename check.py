@@ -182,7 +182,7 @@ def policy() -> Result:
     if any(f.startswith("private/") for f in files):
         bad.append("files under private/ are tracked or not ignored")
     for pattern, what, skip in (
-        (TODO, "TODO or FIXME", ("check.py", "CLAUDE.md")),
+        (TODO, "TODO or FIXME", ("check.py",)),
         (PLAN_ID, "planning identifier", ("check.py",)),
     ):
         hits = [

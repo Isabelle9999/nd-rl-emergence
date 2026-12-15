@@ -299,3 +299,30 @@ def test_other_device(runs: list[Path], tmp_path: Path):
     r, _ = copy(tmp_path, p0, "device0")
     put(r, lambda x: x.update(device="cuda"))
     assert [x["seeds"] for x in table.table([r, q], 4)] == [[0, 1], [0, 1]]
+
+
+def test_other_gpu(runs: list[Path], tmp_path: Path):
+    # one seed of a condition on the same device string, another gpu or library
+    p0, p1 = runs
+    v = json.loads(p0.read_text(encoding="utf-8"))["versions"]
+    for name, f, match in (
+        ("gpu", lambda r: r.update(gpu="other"), "gpu other, its condition's other seeds None"),
+        (
+            "torch",
+            lambda r: r["versions"].update(torch="0.0"),
+            f"torch 0.0, its condition's other seeds {v['torch']}",
+        ),
+        ("det", lambda r: r.update(deterministic=not r["deterministic"]), "deterministic "),
+        ("cudnn", lambda r: r["versions"].pop("cudnn"), "cudnn absent, "),
+    ):
+        q, _ = copy(tmp_path, p1, name)
+        put(q, f)
+        with pytest.raises(ValueError, match=re.escape(f"{q}: {match}")):
+            table.table([p0, q], 4)
+    # alone, or every seed alike
+    q, _ = copy(tmp_path, p1, "gpu1")
+    put(q, lambda r: r.update(gpu="other"))
+    assert [r["seeds"] for r in table.table([q], 4)] == [[1], [1]]
+    r, _ = copy(tmp_path, p0, "gpu0")
+    put(r, lambda x: x.update(gpu="other"))
+    assert [x["seeds"] for x in table.table([r, q], 4)] == [[0, 1], [0, 1]]

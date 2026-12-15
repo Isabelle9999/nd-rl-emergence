@@ -121,7 +121,8 @@ are no results yet.
 - `docs/`: the proof system (`rules.md`), the token format (`format.md`),
   the measures (`measures.md`) and the dataset cards (`data.md`).
 - `configs/`: one file per kind of run; the training, RL and sweep files set
-  their output directory, the seed is 0 unless overridden, `abl_*.py` and
+  their output directory, the seed is 0 unless overridden, the `h3_*.py`
+  files refuse `--seed` and run each chain at its own seed, `abl_*.py` and
   `baseline.py` are overlays, and any key can be overridden on the command
   line as `--key=value`.
 

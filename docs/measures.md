@@ -192,6 +192,12 @@ same inputs give the same bytes.
 
 ## Data equivalence
 
+A base run (`nd_sandbox/model/sft.py` with `configs/sft_s.py`, `sft_m.py`
+or `sft_l.py`) trains for `max_epochs` passes over its training rows, to
+the end of the cosine schedule, with no early stopping, and keeps the
+checkpoint at the lowest validation loss, so that a run on more data is
+not cut short of its schedule.
+
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
 model starts from the `sft_m.py` checkpoint and continues that run's

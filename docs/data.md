@@ -115,8 +115,8 @@ Ladder parameters, `Params(max_nesting=3, max_lines=16, n_distractors=1)`:
    covers a held-out theorem of the main experiment, and counts it.
    `rule-val.jsonl`, the rule split's validation, holds the rows of
    `val.jsonl` without `NEGE` that cover no theorem of `rule`, so the
-   rule-split model is stopped and its checkpoint chosen on proofs without
-   `NEGE`; the card counts both drops.
+   rule-split model's checkpoint is chosen on proofs without `NEGE`; the
+   card counts both drops.
 4. Training. `train.jsonl` is one stream from `TRAIN`, and the scaling sizes
    are its prefixes; `rule-train.jsonl` is one stream from `RULE`, without
    `NEGE`. A stream drops a proof that covers a held-out theorem of its

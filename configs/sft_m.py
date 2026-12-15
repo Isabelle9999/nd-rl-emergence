@@ -21,8 +21,6 @@ grad_clip = 1.0
 # schedule
 warmup_iters = 500
 min_lr = 1e-4
-# stopping
-patience = 5
 max_epochs = 10
 # system
 dtype = "bfloat16"

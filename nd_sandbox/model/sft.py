@@ -308,6 +308,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         s = json.loads(p.read_text(encoding="utf-8"))
         if s["stopped"] != "max_iters" or s["best_iter"] is None:
             raise ValueError(f"{p}: unfinished or without a best_iter")
+        # the whole schedule, not a shorter max_iters
+        ep, top = s["epochs"], s["config"]["max_epochs"]
+        if ep < top:
+            raise ValueError(f"{p}: {ep} epochs, its config's max_epochs {top}")
         lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
         sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}
         c = {**c, "learning_rate": lr, "max_iters": steps, **sched}

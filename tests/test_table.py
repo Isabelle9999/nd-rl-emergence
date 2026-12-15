@@ -1,7 +1,7 @@
 """the table from run files: real training and pass@k runs joined per seed, the fraction of seeds
 bounded, and every run set it refuses: dirty, two commits, a repeated seed, a seed sampled at
-another, a changed checkpoint, unfinished training, other data, other config, other sampling, a
-file that is not a pass@k run"""
+another, a changed checkpoint, unfinished or shortened training, other data, other config, other
+sampling, a file that is not a pass@k run"""
 
 import hashlib
 import json
@@ -100,7 +100,7 @@ def runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
                     "--batch_size=2",
                     "--eval_iters=1",
                     "--warmup_iters=0",
-                    "--max_iters=2",
+                    "--max_epochs=2",
                     "--eval_interval=1",
                     "--train_size=2",
                     f"--seed={seed}",
@@ -230,6 +230,10 @@ def test_refused(runs: list[Path], tmp_path: Path):
     q, tr = copy(tmp_path, p1, "early")
     put(tr, lambda r: r.update(stopped="early"))
     refused([q], "training did not finish at max_iters")
+    # stopped at a max_iters short of its schedule
+    q, tr = copy(tmp_path, p1, "short")
+    put(tr, lambda r: r.update(epochs=1.0))
+    refused([q], re.escape(f"{tr.parent}: 1.0 epochs, its config's max_epochs 2"))
     # other training data in one condition
     q, tr = copy(tmp_path, p1, "data")
     put(tr, lambda r: r["data"]["val"].update(sha256="0" * 64))

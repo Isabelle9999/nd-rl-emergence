@@ -645,7 +645,7 @@ def test_grad_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def first(tmp: Path) -> Path:
     # a finished fresh run to fine-tune from, at learning rates of its own
-    over = ("--max_iters=4", "--eval_interval=2", "--learning_rate=0.01", "--min_lr=0.002")
+    over = ("--max_epochs=4", "--eval_interval=2", "--learning_rate=0.01", "--min_lr=0.002")
     return Path(train(cfg(tmp, *over, f"--out_dir={tmp / 'init'}"))["checkpoint"])
 
 
@@ -839,6 +839,7 @@ def test_finetune_refuses(tmp_path: Path):
         (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": None}, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": "early"}, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "best_iter": None}, ""),
+        (copy, ValueError, "0.5 epochs, its config's max_epochs 4", {**src, "epochs": 0.5}, ""),
         # the none arm without the rl arm's card line, or with two
         ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),
         ((f"--init={ck}",), ValueError, "h2-rl.jsonl: 2 card lines, the none arm needs", None, two),

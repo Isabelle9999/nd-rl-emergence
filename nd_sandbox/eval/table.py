@@ -52,10 +52,14 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         if sums[ck] != s["checkpoint"]["sha256"]:
             raise ValueError(f"{p}: {ck} is not the checkpoint it scored")
         t = read(ck.parent / "run.json")
+        c = t["config"]
         if t["stopped"] != "max_iters":
             raise ValueError(f"{ck.parent}: training did not finish at max_iters")
+        # the whole schedule, not a shorter max_iters
+        ep, top = t["epochs"], c["max_epochs"]
+        if ep < top:
+            raise ValueError(f"{ck.parent}: {ep} epochs, its config's max_epochs {top}")
         commits.update((s["commit"], t["commit"]))
-        c = t["config"]
         cond = (c["n_layer"], c["n_head"], c["n_embd"], c["train_size"])
         d = (t["data"]["train"]["sha256"], t["data"]["val"]["sha256"])
         if digests.setdefault(cond, d) != d:

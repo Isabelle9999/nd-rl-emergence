@@ -196,7 +196,9 @@ A base run (`nd_sandbox/model/sft.py` with `configs/sft_s.py`, `sft_m.py`
 or `sft_l.py`) trains for `max_epochs` passes over its training rows, to
 the end of the cosine schedule, with no early stopping, and keeps the
 checkpoint at the lowest validation loss, so that a run on more data is
-not cut short of its schedule.
+not cut short of its schedule. A base run that stopped short of that
+schedule, early or with `epochs` below its config's `max_epochs`, is
+refused by the boundary table and as the init of a fine-tune or an RL run.
 
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The

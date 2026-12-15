@@ -837,6 +837,7 @@ def test_finetune_refuses(tmp_path: Path):
         ),
         (copy, ValueError, "no run file beside the init checkpoint", None, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": None}, ""),
+        (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": "early"}, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "best_iter": None}, ""),
         # the none arm without the rl arm's card line, or with two
         ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),

@@ -52,8 +52,8 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         if sums[ck] != s["checkpoint"]["sha256"]:
             raise ValueError(f"{p}: {ck} is not the checkpoint it scored")
         t = read(ck.parent / "run.json")
-        if t["stopped"] is None:
-            raise ValueError(f"{ck.parent}: training did not finish")
+        if t["stopped"] != "max_iters":
+            raise ValueError(f"{ck.parent}: training did not finish at max_iters")
         commits.update((s["commit"], t["commit"]))
         c = t["config"]
         cond = (c["n_layer"], c["n_head"], c["n_embd"], c["train_size"])

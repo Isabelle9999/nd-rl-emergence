@@ -51,7 +51,7 @@ def supervised(name: str, r: Run) -> Run:
     if h != r["init"]["sha256"]:
         raise ValueError(f"{name}: {ck} has sha256 {h}, the run {r['init']['sha256']}")
     s: Run = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
-    if s.get("clean") is not True or s.get("stopped") is None:
+    if s.get("clean") is not True or s.get("stopped") != "max_iters":
         raise ValueError(f"{name}: its supervised run is unfinished or not from a clean tree")
     return s
 

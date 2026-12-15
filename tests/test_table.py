@@ -226,6 +226,10 @@ def test_refused(runs: list[Path], tmp_path: Path):
     q, tr = copy(tmp_path, p1, "unfinished")
     put(tr, lambda r: r.update(stopped=None))
     refused([q], "training did not finish")
+    # stopped early, before this schedule
+    q, tr = copy(tmp_path, p1, "early")
+    put(tr, lambda r: r.update(stopped="early"))
+    refused([q], "training did not finish at max_iters")
     # other training data in one condition
     q, tr = copy(tmp_path, p1, "data")
     put(tr, lambda r: r["data"]["val"].update(sha256="0" * 64))

@@ -306,7 +306,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         if not p.exists():
             raise ValueError(f"{p}: no run file beside the init checkpoint")
         s = json.loads(p.read_text(encoding="utf-8"))
-        if s["stopped"] is None or s["best_iter"] is None:
+        if s["stopped"] != "max_iters" or s["best_iter"] is None:
             raise ValueError(f"{p}: unfinished or without a best_iter")
         lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
         sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}

@@ -1352,6 +1352,39 @@ def test_driver_uncarded(home: tuple[Path, Path], tmp_path: Path, monkeypatch: p
         assert not (tmp_path / x / "run.json").exists()
 
 
+def test_early_init_refused(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+    src = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
+    top = src["config"]["max_epochs"]
+    assert (src["stopped"], src["config"]["init"]) == ("max_iters", "")
+    assert src["epochs"] >= top
+    # a copy of the base checkpoint beside an unfinished or a shortened run file
+    d = tmp_path / "init"
+    d.mkdir()
+    shutil.copy(ck, d / "ckpt.pt")
+    short = {**src, "epochs": top / 2}
+    for i, (run, msg) in enumerate(
+        (
+            ({**src, "stopped": "early"}, "training did not finish at max_iters"),
+            ({**src, "stopped": None}, "training did not finish at max_iters"),
+            (short, f"{top / 2} epochs, its config's max_epochs {top}"),
+        )
+    ):
+        (d / "run.json").write_text(json.dumps(run), encoding="utf-8")
+        out = tmp_path / f"refused-{i}"
+        with pytest.raises(ValueError, match=re.escape(f"{d / 'run.json'}: {msg}")):
+            grpo.train(config(data, d / "ckpt.pt", out))
+        assert not (out / "run.json").exists()
+    # a fine-tune's epochs count its own steps; its base was checked when it was tuned
+    ft = {**short, "config": {**src["config"], "init": str(ck)}}
+    (d / "run.json").write_text(json.dumps(ft), encoding="utf-8")
+    run = grpo.train(config(data, d / "ckpt.pt", tmp_path / "ft"))
+    assert run["init"]["path"] == str(d / "ckpt.pt")
+
+
 def test_eval_matches_passk_take(
     home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1435,7 +1468,7 @@ def test_configs():
     s = sft.configure([str(CONFIGS / "sft_m.py"), str(CONFIGS / "sft_rule.py")])
     assert (s["train_file"], s["train_size"]) == ("rule-train.jsonl", 2_000_000)
     assert ("rule-train.jsonl", 2_000_000) in sft.card(sft.CARD)
-    # stopped and chosen on validation without NEGE
+    # chosen on validation without NEGE
     assert (m["val_file"], s["val_file"]) == ("val.jsonl", "rule-val.jsonl")
     assert ("rule-val.jsonl", 8338) in sft.card(sft.CARD)
     assert s["out_dir"].startswith("runs/")

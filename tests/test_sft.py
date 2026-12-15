@@ -1,5 +1,5 @@
 """supervised training on cpu: the masked targets, the schedule, overfitting, seeds, the run file,
-the dataset card, the overrides, the block limit, early stopping, the learning rate, gradient
+the dataset card, the overrides, the block limit, no early stopping, the learning rate, gradient
 accumulation and clipping"""
 
 import copy
@@ -553,17 +553,17 @@ def test_max_iters_from_epochs(tmp_path: Path):
         assert run["stopped"] == "max_iters"
 
 
-def test_early_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_no_early_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     setup(tmp_path)
     # the validation loss falls to iteration 4, then not below it
-    vals = iter([5.0, 4.0, 3.0, 3.0, 3.5, 3.2, 1.0])
+    vals = iter([5.0, 4.0, 3.0, 3.0, 3.5, 3.2, 3.1, 3.0, 3.4, 3.3, 3.2, 1.0])
     monkeypatch.setattr(sft, "estimate_loss", lambda *a: {"train": 1.0, "val": next(vals)})
-    over = ("--eval_interval=2", "--lr_decay_iters=20", "--patience=3")
+    over = ("--eval_interval=2", "--lr_decay_iters=20")
     run = train(cfg(tmp_path, *over, "--max_iters=20", f"--out_dir={tmp_path / 'a'}"))
-    assert [e["iter"] for e in run["evals"]] == [0, 2, 4, 6, 8, 10]
+    assert [e["iter"] for e in run["evals"]] == list(range(0, 21, 2))
     assert next(vals) == 1.0
-    assert run["stopped"] == "early"
-    assert run["epochs"] == 10.0
+    assert run["stopped"] == "max_iters"
+    assert run["epochs"] == 20.0
     assert (run["best_iter"], run["best_val_loss"]) == (4, 3.0)
     assert (run["train_loss"], run["val_loss"]) == (1.0, 3.2)
     disk = json.loads((tmp_path / "a" / "run.json").read_text(encoding="utf-8"))
@@ -578,6 +578,12 @@ def test_early_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     b = torch.load(four["checkpoint"])["model"]
     assert ck["model"].keys() == b.keys()
     assert all(torch.equal(ck["model"][k], b[k]) for k in b)
+
+
+def test_early_stop(tmp_path: Path):
+    # no patience to set
+    with pytest.raises(ValueError, match="unknown config key: patience"):
+        cfg(tmp_path, "--patience=3")
 
 
 def test_lr_reaches_optimizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -639,7 +645,7 @@ def test_grad_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def first(tmp: Path) -> Path:
     # a finished fresh run to fine-tune from, at learning rates of its own
-    over = ("--max_iters=4", "--eval_interval=2", "--learning_rate=0.01", "--min_lr=0.002")
+    over = ("--max_epochs=4", "--eval_interval=2", "--learning_rate=0.01", "--min_lr=0.002")
     return Path(train(cfg(tmp, *over, f"--out_dir={tmp / 'init'}"))["checkpoint"])
 
 
@@ -831,7 +837,9 @@ def test_finetune_refuses(tmp_path: Path):
         ),
         (copy, ValueError, "no run file beside the init checkpoint", None, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": None}, ""),
+        (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": "early"}, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "best_iter": None}, ""),
+        (copy, ValueError, "0.5 epochs, its config's max_epochs 4", {**src, "epochs": 0.5}, ""),
         # the none arm without the rl arm's card line, or with two
         ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),
         ((f"--init={ck}",), ValueError, "h2-rl.jsonl: 2 card lines, the none arm needs", None, two),

@@ -1,7 +1,7 @@
 """the boundary table and the training curves from run files: per model size, training rows,
 scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded,
 none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in
-passk's chunk and on its condition's one device
+passk's chunk and on its condition's one device, gpu and library versions
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -37,6 +37,7 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
     cfgs: dict[tuple[int, ...], dict[str, Any]] = {}
     dirs: dict[tuple[int, ...], dict[int, Path]] = {}
     devs: dict[tuple[int, ...], str] = {}
+    envs: dict[tuple[int, ...], dict[str, Any]] = {}
     # per scored file and split: its digest, samples and take
     specs: dict[tuple[str, str], tuple[str, int, int]] = {}
     cells: dict[tuple[Any, ...], dict[int, dict[str, Any]]] = {}
@@ -51,10 +52,14 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         if sums[ck] != s["checkpoint"]["sha256"]:
             raise ValueError(f"{p}: {ck} is not the checkpoint it scored")
         t = read(ck.parent / "run.json")
-        if t["stopped"] is None:
-            raise ValueError(f"{ck.parent}: training did not finish")
-        commits.update((s["commit"], t["commit"]))
         c = t["config"]
+        if t["stopped"] != "max_iters":
+            raise ValueError(f"{ck.parent}: training did not finish at max_iters")
+        # the whole schedule, not a shorter max_iters
+        ep, top = t["epochs"], c["max_epochs"]
+        if ep < top:
+            raise ValueError(f"{ck.parent}: {ep} epochs, its config's max_epochs {top}")
+        commits.update((s["commit"], t["commit"]))
         cond = (c["n_layer"], c["n_head"], c["n_embd"], c["train_size"])
         d = (t["data"]["train"]["sha256"], t["data"]["val"]["sha256"])
         if digests.setdefault(cond, d) != d:
@@ -80,6 +85,13 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         dv = s["device"]
         if devs.setdefault(cond, dv) != dv:
             raise ValueError(f"{p}: sampled on {dv}, its condition's other seeds on {devs[cond]}")
+        # and the gpu and versions
+        ev = {"gpu": s["gpu"], "deterministic": s["deterministic"], **s["versions"]}
+        e = envs.setdefault(cond, ev)
+        for k in sorted(e.keys() | ev.keys()):
+            x, y = ev.get(k, "absent"), e.get(k, "absent")
+            if x != y:
+                raise ValueError(f"{p}: {k} {x}, its condition's other seeds {y}")
         # the fewest samples of any theorem
         n = min(v["n"] for v in res["theorem"].values())
         for name, v in res["bucket"].items():

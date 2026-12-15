@@ -423,6 +423,15 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     if not ev:
         raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
     env = sft.system(c["device"])
+    # a supervised init finished, a base run its whole schedule; an rl policy has no stopped
+    p = Path(c["init"]).parent / "run.json"
+    src = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    if "stopped" in src:
+        if src["stopped"] != "max_iters":
+            raise ValueError(f"{p}: training did not finish at max_iters")
+        ep, top = src["epochs"], src["config"]["max_epochs"]
+        if not src["config"]["init"] and ep < top:
+            raise ValueError(f"{p}: {ep} epochs, its config's max_epochs {top}")
     torch.manual_seed(c["seed"])
     ck = torch.load(c["init"], map_location=c["device"])
 

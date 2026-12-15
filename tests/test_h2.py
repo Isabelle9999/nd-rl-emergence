@@ -378,7 +378,7 @@ def test_unfinished(tmp_path: Path):
     tree(tmp_path, ("rl",), 1)
     p = tmp_path / "h2-rl-0" / "run.json"
     s = json.loads(p.read_text(encoding="utf-8"))
-    for bad in ({"stopped": None}, {"clean": False}):
+    for bad in ({"stopped": None}, {"stopped": "early"}, {"clean": False}):
         p.write_text(json.dumps({**s, **bad}), "utf-8")
         with pytest.raises(ValueError, match="h2-rl-0-n3: its supervised run is unfinished or not"):
             h2.h2(tmp_path)

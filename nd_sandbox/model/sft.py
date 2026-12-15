@@ -1,7 +1,7 @@
-"""supervised training on the proof streams: the loss on the proof lines only, stopped early on the
-validation loss, a run file per run; or fine-tuning from a trained checkpoint and its optimizer, an
-augmentation a fixed share of every batch for a fixed number of passes, the learning rate decayed
-linearly to 0
+"""supervised training on the proof streams: the loss on the proof lines only, to the end of the
+schedule, the checkpoint at the lowest validation loss kept, a run file per run; or fine-tuning
+from a trained checkpoint and its optimizer, an augmentation a fixed share of every batch for a
+fixed number of passes, the learning rate decayed linearly to 0
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
@@ -67,8 +67,6 @@ warmup_iters = 500
 # -1: max_iters
 lr_decay_iters = -1
 min_lr = 1e-4
-# stopping
-patience = 5
 max_epochs = 10
 # system, no cuda probe on import
 device = "cuda"
@@ -308,8 +306,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         if not p.exists():
             raise ValueError(f"{p}: no run file beside the init checkpoint")
         s = json.loads(p.read_text(encoding="utf-8"))
-        if s["stopped"] is None or s["best_iter"] is None:
+        if s["stopped"] != "max_iters" or s["best_iter"] is None:
             raise ValueError(f"{p}: unfinished or without a best_iter")
+        # the whole schedule, not a shorter max_iters
+        ep, top = s["epochs"], s["config"]["max_epochs"]
+        if ep < top:
+            raise ValueError(f"{p}: {ep} epochs, its config's max_epochs {top}")
         lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
         sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}
         c = {**c, "learning_rate": lr, "max_iters": steps, **sched}
@@ -372,8 +374,6 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     if na:
         order = torch.cat([torch.randperm(na, generator=g) for _ in range(c["aug_passes"])])
     ft, pos = bool(c["init"]), 0
-    # evals since the best
-    bad = 0
     losses: dict[str, float] = {}
     for it in range(c["max_iters"] + 1):
         lr = get_lr(it, c)
@@ -387,9 +387,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             # the best checkpoint kept; fine-tuning keeps the last, no early stop
             best = run["best_val_loss"] is None or losses["val"] < run["best_val_loss"]
             if not ft and best:
-                run["best_iter"], run["best_val_loss"], bad = it, losses["val"], 0
-            elif not ft:
-                bad += 1
+                run["best_iter"], run["best_val_loss"] = it, losses["val"]
             if run["best_iter"] == it or (ft and it == c["max_iters"]):
                 torch.save(
                     {
@@ -402,9 +400,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                     },
                     ckpt,
                 )
-        if it == c["max_iters"] or bad == c["patience"]:
+        if it == c["max_iters"]:
             run["epochs"] = it * per / c["train_size"]
-            run["stopped"] = "max_iters" if it == c["max_iters"] else "early"
+            run["stopped"] = "max_iters"
             break
         for group in opt.param_groups:
             group["lr"] = lr

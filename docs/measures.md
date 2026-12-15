@@ -192,6 +192,14 @@ same inputs give the same bytes.
 
 ## Data equivalence
 
+A base run (`nd_sandbox/model/sft.py` with `configs/sft_s.py`, `sft_m.py`
+or `sft_l.py`) trains for `max_epochs` passes over its training rows, to
+the end of the cosine schedule, with no early stopping, and keeps the
+checkpoint at the lowest validation loss, so that a run on more data is
+not cut short of its schedule. A base run that stopped short of that
+schedule, early or with `epochs` below its config's `max_epochs`, is
+refused by the boundary table and as the init of a fine-tune or an RL run.
+
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
 model starts from the `sft_m.py` checkpoint and continues that run's
@@ -620,20 +628,22 @@ no nested proof; and not measured when the signal is none at any eval.
 
 The fit runs, per signal, every window in `WINDOWS` (1 to 4) with, as
 thresholds, the midpoint between each distinct trailing mean the fit runs
-reach at that window and the next larger one. Every threshold in that
-range raises the same alarms on the fit runs, since an alarm needs a mean
+reach at that window and the next larger one. Every threshold in that range
+raises the same alarms on the fit runs, since an alarm needs a mean
 strictly above it, and a candidate with a hit always has a larger mean, so
-no threshold equals a calibration run's own level. Among the candidates
-with at least one hit, the first by most hits minus alarms on fit runs
-with no nested proof and on capability-blocked calibration runs, whatever
-their own first successes, then the least mean absolute deviation of the
-hits' leads from their median, then the larger median lead, then the
-smaller window, then the lower range, is the rule. Its offset is the median lead of its hits, and a run's forecast
-first nested step is its alarm step plus the offset. A signal with no
-candidate that hits has no rule and is not scored. The capability-blocked
-runs of every calibration seed, fit or conformal, are fit runs, so a
-threshold below what those runs reach pays for each of their alarms; the
-conformal runs are the positive runs of the conformal seeds.
+the midpoint keeps every threshold off the fit runs' own levels; a
+conformal run's level can equal a threshold. Among the candidates with at
+least one hit, the first by most hits minus alarms on fit runs with no
+nested proof and on capability-blocked calibration runs, whatever their own
+first successes, then the least mean absolute deviation of the hits' leads
+from their median, then the larger median lead, then the smaller window,
+then the lower range, is the rule. Its offset is the median lead of its
+hits, and a run's forecast first nested step is its alarm step plus the
+offset. A signal with no candidate that hits has no rule and is not scored.
+The capability-blocked runs of every calibration seed, fit or conformal,
+are fit runs, so a threshold below what those runs reach pays for each of
+their alarms; the conformal runs are the positive runs of the conformal
+seeds.
 
 On each conformal run the score is |n − (alarm + offset)|, infinite with
 no alarm or no nested proof. With m scores and k = ⌈(m + 1) ·
@@ -864,8 +874,9 @@ data, differs from its RL rung's, RFT seeds other than the RL rung's, and
 a seed whose final B differs from the RL seed's. The ladder, the discovery
 order, detection, the forecast and H3 read RL runs only. Detection and
 the forecast skip an RFT run and list it as skipped, so the RFT runs may
-sit beside the RL runs as below, and a scope or coefficient run on an RFT
-checkpoint is listed as unaligned. H2 and the augmentation's RL arm,
+sit beside the RL runs as below, and a scope or coefficient run on a
+checkpoint an RFT run trained is listed as unaligned; one on an RFT run's
+init is aligned at step 0, the checkpoint the RL runs start from. H2 and the augmentation's RL arm,
 which read their own runs, refuse an RFT run, naming it.
 
 Each runs per seed s from 0 to `SEEDS` − 1, beside the RL run of the same

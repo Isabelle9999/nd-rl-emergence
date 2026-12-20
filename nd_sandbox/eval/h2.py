@@ -3,7 +3,8 @@ from one checkpoint at one commit on one training and one validation file, of on
 arm and augmentation, at the contract's share and passes, the none arm first and on no
 augmentation, one size of augmentation for every other arm and one digest per arm, each in the
 current card; each rl run read with the supervised run file
-beside its checkpoint; per seed the rl-test fraction solved at the last eval, with every theorem
+beside its checkpoint and the base run behind that, at the end of its schedule;
+per seed the rl-test fraction solved at the last eval, with every theorem
 and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
 and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1
@@ -123,6 +124,17 @@ def h2(root: Path) -> Run:
             raise ValueError(f"{name}: seed {r['seed']}, its supervised run's {s['seed']}")
         if s.get("init") is None:
             raise ValueError(f"{name}: its supervised run is not fine-tuned")
+        # the base run behind it, its whole schedule
+        p = Path(s["config"]["init"]).parent / "run.json"
+        bs = json.loads(p.read_text(encoding="utf-8"))
+        ep, top = bs["epochs"], bs["config"]["max_epochs"]
+        ld, mx = bs["config"]["lr_decay_iters"], bs["config"]["max_iters"]
+        if bs["stopped"] != "max_iters":
+            raise ValueError(f"{name}: its base run {p} did not finish at max_iters")
+        if ep < top:
+            raise ValueError(f"{name}: its base run {p} has {ep} epochs, max_epochs {top}")
+        if ld != mx:
+            raise ValueError(f"{name}: its base run {p} has lr_decay_iters {ld}, max_iters {mx}")
         inits.add(s["init"]["sha256"])
         commits.add(s["commit"])
         trains.add(s["data"]["train"]["sha256"])

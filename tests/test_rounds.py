@@ -1042,6 +1042,9 @@ def test_configs(monkeypatch: pytest.MonkeyPatch):
         c = sft.configure([f"configs/h3_{v}.py"], rounds.CONFIG)
         assert c["variant"] == v
         assert c["out_dir"] == "runs/h3"
+        # each chain at its own seed, as the readme says
+        with pytest.raises(ValueError, match="unknown config key: seed"):
+            sft.configure([str(CONFIGS / f"h3_{v}.py"), "--seed=1"], rounds.CONFIG)
     assert not (CONFIGS / "h3_n2_long.py").exists()
     rls = [rlc(p) for _, p in rounds.RUNGS]
     assert [r["bucket"] for r in rls] == [b for b, _ in rounds.RUNGS]

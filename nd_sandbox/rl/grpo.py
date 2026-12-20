@@ -455,6 +455,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         ep, top = src["epochs"], src["config"]["max_epochs"]
         if not src["config"]["init"] and ep < top:
             raise ValueError(f"{p}: {ep} epochs, its config's max_epochs {top}")
+        # a schedule ending at its last step
+        ld, mx = src["config"]["lr_decay_iters"], src["config"]["max_iters"]
+        if not src["config"]["init"] and ld != mx:
+            raise ValueError(f"{p}: lr_decay_iters {ld}, its max_iters {mx}")
     torch.manual_seed(c["seed"])
     ck = torch.load(c["init"], map_location=c["device"])
 

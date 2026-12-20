@@ -78,6 +78,14 @@ def write(root: Path, name: str, r: dict[str, Any]) -> None:
     (root / name / "run.json").write_text(json.dumps(r, indent=2), encoding="utf-8")
 
 
+@pytest.fixture(autouse=True)
+def base(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the base run behind INIT, at the end of its schedule, from a directory of its own
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    cfg = {"max_epochs": 10, "max_iters": 100, "lr_decay_iters": 100}
+    write(Path(), str(Path(INIT).parent), {"config": cfg, "stopped": "max_iters", "epochs": 10.0})
+
+
 def sup(
     root: Path,
     arm: str,
@@ -383,6 +391,20 @@ def test_unfinished(tmp_path: Path):
         with pytest.raises(ValueError, match="h2-rl-0-n3: its supervised run is unfinished or not"):
             h2.h2(tmp_path)
     p.write_text(json.dumps(s), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
+    # the base run behind the fine-tune unfinished, short or cut before its schedule's end
+    q = Path(INIT).parent / "run.json"
+    b = json.loads(q.read_text(encoding="utf-8"))
+    for bad, msg in (
+        ({"stopped": None}, "did not finish at max_iters"),
+        ({"stopped": "early"}, "did not finish at max_iters"),
+        ({"epochs": 1.0}, "has 1.0 epochs, max_epochs 10"),
+        ({"config": {**b["config"], "lr_decay_iters": 999}}, "lr_decay_iters 999, max_iters 100"),
+    ):
+        q.write_text(json.dumps({**b, **bad}), "utf-8")
+        with pytest.raises(ValueError, match=f"h2-rl-0-n3: its base run .* {msg}"):
+            h2.h2(tmp_path)
+    q.write_text(json.dumps(b), "utf-8")
     assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
 
 

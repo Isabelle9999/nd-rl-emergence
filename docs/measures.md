@@ -193,12 +193,14 @@ same inputs give the same bytes.
 ## Data equivalence
 
 A base run (`nd_sandbox/model/sft.py` with `configs/sft_s.py`, `sft_m.py`
-or `sft_l.py`) trains for `max_epochs` passes over its training rows, to
-the end of the cosine schedule, with no early stopping, and keeps the
-checkpoint at the lowest validation loss, so that a run on more data is
-not cut short of its schedule. A base run that stopped short of that
-schedule, early or with `epochs` below its config's `max_epochs`, is
-refused by the boundary table and as the init of a fine-tune or an RL run.
+or `sft_l.py`) trains for `max_epochs` times its training rows, drawn with
+replacement, to the end of the cosine schedule, with no early stopping, and
+keeps the checkpoint at the lowest validation loss, so that a run on more
+data is not cut short of its schedule. A base run that stopped short of
+that schedule, early or with `epochs` below its config's `max_epochs`, or
+with its schedule's end past its last iteration, is refused by the
+boundary table and as the init of a fine-tune, or of an RL run whose
+supervised run file is beside it.
 
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
@@ -257,7 +259,8 @@ by its augmentation. H2 needs no baseline. RL runs from a model of no arm,
 and baselines, are skipped and listed as skipped.
 
 The command refuses a supervised run that is unfinished or from a dirty
-tree, not fine-tuned, or off the contract's share and passes; supervised
+tree, not fine-tuned, tuned from a base run short of the end of its
+schedule, or off the contract's share and passes; supervised
 runs fine-tuned from more than one checkpoint, at more than one commit, or
 on more than one training or validation file by SHA-256; a checkpoint changed since
 the RL run read it; an arm not in the table or on another file than its
@@ -876,8 +879,9 @@ order, detection, the forecast and H3 read RL runs only. Detection and
 the forecast skip an RFT run and list it as skipped, so the RFT runs may
 sit beside the RL runs as below, and a scope or coefficient run on a
 checkpoint an RFT run trained is listed as unaligned; one on an RFT run's
-init is aligned at step 0, the checkpoint the RL runs start from. H2 and the augmentation's RL arm,
-which read their own runs, refuse an RFT run, naming it.
+init is aligned at step 0, the checkpoint the RL runs start from. H2 and
+the augmentation's RL arm, which read their own runs, refuse an RFT run,
+naming it.
 
 Each runs per seed s from 0 to `SEEDS` − 1, beside the RL run of the same
 seed, `python -m nd_sandbox.rl.grpo configs/rft_n2.py --seed=s

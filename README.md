@@ -2,9 +2,9 @@
 
 Does reinforcement learning give a model new knowledge, or only sharpen
 what it already knows? And when a model is trained on its own discoveries,
-does progress compound or plateau? This repository answers both in a small
-world of logic proofs where everything the model has seen is known and
-every proof is checked.
+does self-improvement accelerate, saturate or collapse? This repository
+answers both in a small world of logic proofs where everything the model
+has seen is known and every proof is checked.
 
 ## The setting
 
@@ -80,7 +80,7 @@ reported.
 | Does RL help most at the edge of what the model can do? | Each theorem's chance of discovery is set against the supervised model's chance of solving it before RL. |
 | Are proofs a model discovers as good to learn from as reference proofs? | The supervised model is fine-tuned on each kind and tested on the next level up. |
 | How does discovery grow with compute, and does each step get harder? | Discoveries are measured across RL budgets and model sizes, with the extra compute each harder level costs. |
-| Does self-improvement compound, plateau or collapse? | Every loop records its frontier, what it keeps of earlier levels and how varied its work is, round by round. |
+| Does self-improvement accelerate, saturate or collapse? | Every loop records its frontier, what it keeps of earlier levels and how varied its work is, round by round. |
 | Can a model that grades itself avoid fooling itself? | A loop rewarded by its own learned verifier is scored in secret by the exact checker, with noise added to the verifier step by step. |
 | Can the improvement process improve itself? | Old and new training recipes are run from the same starting model at the same compute, on a level neither saw. |
 | Does a model need to pick its own problems to keep improving? | A loop where the model proposes its own theorems is compared with one where the problems are given. |

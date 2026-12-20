@@ -840,6 +840,14 @@ def test_finetune_refuses(tmp_path: Path):
         (copy, ValueError, "unfinished or without a best_iter", {**src, "stopped": "early"}, ""),
         (copy, ValueError, "unfinished or without a best_iter", {**src, "best_iter": None}, ""),
         (copy, ValueError, "0.5 epochs, its config's max_epochs 4", {**src, "epochs": 0.5}, ""),
+        # a schedule ending past its last step
+        (
+            copy,
+            ValueError,
+            f"lr_decay_iters 999, its max_iters {src['config']['max_iters']}",
+            {**src, "config": {**src["config"], "lr_decay_iters": 999}},
+            "",
+        ),
         # the none arm without the rl arm's card line, or with two
         ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),
         ((f"--init={ck}",), ValueError, "h2-rl.jsonl: 2 card lines, the none arm needs", None, two),

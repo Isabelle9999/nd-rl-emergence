@@ -1371,6 +1371,11 @@ def test_early_init_refused(
             ({**src, "stopped": "early"}, "training did not finish at max_iters"),
             ({**src, "stopped": None}, "training did not finish at max_iters"),
             (short, f"{top / 2} epochs, its config's max_epochs {top}"),
+            # a schedule ending past its last step
+            (
+                {**src, "config": {**src["config"], "lr_decay_iters": 999}},
+                f"lr_decay_iters 999, its max_iters {src['config']['max_iters']}",
+            ),
         )
     ):
         (d / "run.json").write_text(json.dumps(run), encoding="utf-8")

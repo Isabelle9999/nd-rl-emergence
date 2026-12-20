@@ -1475,6 +1475,7 @@ def test_eval_keys(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.
             ((f"--eval_keys={keys('train', [train[0]])}",), f"{train[0]} not an rl-test theorem"),
             ((f"--eval_keys={keys('twice', [test[0], test[1], test[0]])}",), "listed 2 times"),
             ((f"--eval_keys={keys('rule', [test[0]], 'rule')}",), "bucket rule, the run's n2"),
+            ((f"--eval_keys={keys('empty', [])}",), "no keys, a rung with nothing solved needs"),
         )
     ):
         out = tmp_path / f"refused-{i}"

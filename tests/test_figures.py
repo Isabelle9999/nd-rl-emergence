@@ -782,16 +782,50 @@ def test_baseline_solved_only(tmp_path: Path):
                 [r[k] for k in cols] for r in b["rows"]
             ]
             assert (a["found"], a["fraction"]) == (b["found"], b["fraction"]) == (3, 1.0)
-    # bounded over the theorems the baseline sampled
+    # bounded over the theorems the baseline sampled, said so
     assert [r["bounded"] for r in full["h1"][0]["rows"]] == [2, 2, 2]
     assert [r["bounded"] for r in part["h1"][0]["rows"]] == [1, 1, 1]
-    # the ladder's point of the solved, said so
+    assert [x.get("of") for t in ("h1", "rft") for x in full[t]] == [None, None]
+    assert [x.get("of") for t in ("h1", "rft") for x in part[t]] == ["solved", "solved"]
+    head = "| seed | B | N | evaluated | bounded of the solved | solved | both |"
+    note = "baseline on the rl-test theorems some seed of the rung solved"
+    a, b = figures.md(full), figures.md(part)
+    assert head not in a
+    assert note not in a
+    # both tables of both rows
+    assert b.count(head) == 4
+    assert b.count(note) == 2
+    assert "| 0 | 10000 | 10000 | 3 | 1 | 2 | 1 |" in b
+    # no ladder point: a fraction of the solved, not of every rl-test theorem
     assert full["ladder"][0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
-    assert "of" not in full["ladder"][0]
-    assert part["ladder"][0]["baseline"] == [BUDGET, 0.5]
-    assert part["ladder"][0]["of"] == "solved"
-    assert "n2 baseline reached, of the solved" in figures.draw(part)[0]
-    assert "of the solved" not in figures.draw(full)[0]
+    assert [x["baseline"] for x in part["ladder"]] == [None] * SEEDS
+    assert "n2 baseline reached" in figures.draw(full)[0]
+    assert "baseline reached" not in figures.draw(part)[0]
+
+
+def test_baseline_none_solved(tmp_path: Path):
+    # no seed solves an rl-test theorem: both 0 without a baseline, and no keys file
+    none = {**RL, "a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0)}
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    for s in range(SEEDS):
+        write(tmp_path, f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    f = figures.figures(tmp_path)
+    bare = {"B": BUDGET, "N": None, "evaluated": 3, "bounded": None, "solved": 0, "both": 0}
+    got = {"rows": [{"seed": s, **bare} for s in range(SEEDS)], "found": 0, "fraction": 0.0}
+    (x,) = f["h1"]
+    assert {k: x[k] for k in ("rows", "found", "fraction")} == got
+    assert x["uncovered"] == got
+    assert "both bounded and solved: 0 of 3 (0.00)" in figures.md(f)
+    out = tmp_path / "keys.json"
+    with pytest.raises(ValueError, match="no rl-test theorem solved, h1 is 0 without a baseline"):
+        figures.main([str(tmp_path), "--solved=n2", f"--init={INIT}", f"--keys={out}"])
+    assert not out.exists()
+    # one seed solving one: unmeasured without a baseline
+    write(tmp_path / "one", "rl-0", rl())
+    for s in (1, 2):
+        write(tmp_path / "one", f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    (y,) = figures.figures(tmp_path / "one")["h1"]
+    assert (y["found"], [r["both"] for r in y["rows"]]) == (None, [None] * SEEDS)
 
 
 def test_baseline_keys_refused(tmp_path: Path):

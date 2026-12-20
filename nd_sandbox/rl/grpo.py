@@ -435,6 +435,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         kf = json.loads(raw)
         if kf["bucket"] != c["bucket"]:
             raise ValueError(f"{p}: bucket {kf['bucket']}, the run's {c['bucket']}")
+        if not kf["keys"]:
+            raise ValueError(f"{p}: no keys, a rung with nothing solved needs no baseline")
         got = {r["key"] for r in ev}
         for k, n in Counter(kf["keys"]).items():
             if n > 1:

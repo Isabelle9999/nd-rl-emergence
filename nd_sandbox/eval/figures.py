@@ -7,7 +7,9 @@ contract's seeds; the solved fraction and pass@k per split against budget, rl-tr
 theorems never prompted; the median rollouts on a theorem until its first success per class of the
 discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against the
 rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
-theorems some rl or rft seed of its rung solves at its last eval, listed from the run files
+theorems some rl or rft seed of its rung solves at its last eval, listed from the run files, its
+bounded marked as of the solved and no ladder point; a rung where none is solved both 0 without a
+baseline
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>
 python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket> --init=<init path> --keys=<file>"""
@@ -239,25 +241,33 @@ def found(rows: Sequence[Run]) -> Run:
     return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
 
 
+def rows(g: list[tuple[Run, Run | None]], want: Sequence[str], drop: bool = False) -> list[Run]:
+    # a rung's h1 rows against its solved keys; none solved, both 0 without a baseline, as both
+    # counts solved theorems only
+    if not want and g[0][1] is None:
+        return [{**h1(r, None, drop), "both": 0} for r, _ in g]
+    return [h1(r, b, drop, want) for r, b in g]
+
+
 def table(
     groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]],
     runs: Sequence[tuple[str, Run]],
 ) -> list[Run]:
-    # one baseline per rung; on listed keys, against the rung's solved keys from runs
+    # one baseline per rung, against the rung's solved keys from runs
     out: list[Run] = []
     for label, init, g in groups:
         x = g[0][1]
-        want = None
-        if x is not None and "eval_keys" in x:
-            want = union(runs, g[0][0]["config"]["bucket"], init)[1]
+        want = union(runs, g[0][0]["config"]["bucket"], init)[1]
         out.append(
             {
                 "rung": label,
                 "init": init,
-                **found([h1(r, b, False, want) for r, b in g]),
+                **found(rows(g, want)),
                 "seeds": len(g),
                 "required": SEEDS,
-                "uncovered": found([h1(r, b, True, want) for r, b in g]),
+                "uncovered": found(rows(g, want, True)),
+                # bounded of the solved alone
+                **({"of": "solved"} if x is not None and "eval_keys" in x else {}),
             }
         )
     return out
@@ -265,7 +275,7 @@ def table(
 
 def ladder(rl: Run, base: Run | None) -> Run:
     # the solved fraction and pass@k per split at each eval; the baseline's reached fraction at
-    # its samples, of the solved when on listed keys
+    # its samples, none on listed keys, a fraction of the solved alone
     pts: list[list[float]] = []
     pk: list[list[Any]] = []
     for e in rl["evals"]:
@@ -273,11 +283,9 @@ def ladder(rl: Run, base: Run | None) -> Run:
         pts.append([e["B"], sum(solved(v) for v in t.values()) / len(t)])
         pk.append([e["B"], {s: passes(tests(e, s)) for s in SPLITS}])
     out: Run = {"seed": rl["seed"], "points": pts, "passk": pk, "baseline": None}
-    if base is not None:
+    if base is not None and "eval_keys" not in base:
         t = tests(base["evals"][-1], "rl-test")
         out["baseline"] = [samples(t), sum(v["c"] > 0 for v in t.values()) / len(t)]
-        if "eval_keys" in base:
-            out["of"] = "solved"
     return out
 
 
@@ -435,8 +443,7 @@ def draw(f: Run) -> tuple[str, str]:
         if x["baseline"] is not None:
             b, y = x["baseline"]
             # reached, not solved
-            lab = f"{x['rung']} baseline reached" + (", of the solved" if "of" in x else "")
-            lad.append((lab, slot[x["rung"]], [(lg(b), y)], "ring"))
+            lad.append((f"{x['rung']} baseline reached", slot[x["rung"]], [(lg(b), y)], "ring"))
     m = len(f["order"])
     odr: list[Series] = []
     for j, x in enumerate(f["order"]):
@@ -459,11 +466,16 @@ def md(f: Run) -> str:
     # the rft rows after the h1 rows
     for x, tag in [*((x, "") for x in f["h1"]), *((x, " rft") for x in f["rft"])]:
         out += [f"## {x['rung']}{tag}", "", f"from `{x['init']}`", ""]
+        cols: list[str] = list(COLUMNS)
+        if "of" in x:
+            # the baseline on the solved alone
+            cols[COLUMNS.index("bounded")] = "bounded of the solved"
+            out += ["baseline on the rl-test theorems some seed of the rung solved", ""]
         for t, head in (
             (x, "every rl-test theorem"),
             (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),
         ):
-            out += [head, "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+            out += [head, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
             for r in t["rows"]:
                 cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
                 out.append("| " + " | ".join(cells) + " |")
@@ -494,6 +506,8 @@ def main(argv: Sequence[str] | None = None) -> Run:
         if args.init is None or args.keys is None or args.out is not None:
             a.error("--solved takes --init and --keys, not --out")
         names, keys = union(load(args.runs)[0], args.solved, args.init)
+        if not keys:
+            raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
         runs = [
             [n, hashlib.sha256((args.runs / n / "run.json").read_bytes()).hexdigest()]
             for n in names

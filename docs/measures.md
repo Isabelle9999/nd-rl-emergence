@@ -413,7 +413,10 @@ second control of one bucket, and a control RL run or baseline started
 from another checkpoint than round 1's init, or with another config than
 the round's runs of its kind but for seed, output and start, another
 `eval_take`, or other data digests, so the control and the chains differ
-only in the fine-tune on the discoveries.
+only in the fine-tune on the discoveries. A control baseline on a list, as
+`configs/baseline.py` prescribes, is not compared on `eval_keys`; its list
+is checked against the solved keys of its directory's rung, as the H1
+table checks one.
 
 Each chain's probe of rung t + 1 pools its RL-test theorems: n samples, c
 accepted, p = c / n and the exact one-sided upper bound on p at
@@ -951,12 +954,20 @@ sampled from the supervised model per theorem.
   SHA-256. The H1 table recomputes the list from the rung's run files and
   refuses a baseline that sampled any other, naming the missing and the
   extra keys; it counts bounded and both, and takes N, over the theorems
-  the baseline sampled, and the ladder's baseline point is the reached
-  fraction of the solved theorems. A baseline without a list is read on
-  every RL-test theorem as before. H3 also climbs `n2-long`, the
-  plan's ladder, nesting first and length second (see Compounding), with a
-  baseline per chain, since each chain starts from its own fine-tuned
-  model, and one for a round's chains that start from the init.
+  the baseline sampled, heads that column `bounded of the solved` and says
+  so above the rung's tables in `h1.md`, and sets the rung's `of` to
+  `solved` in `figures.json`. Such a baseline has no ladder point, since
+  its reached fraction would be of the solved theorems, not of every
+  RL-test theorem as the RL curve is. A rung where no RL or RFT seed
+  solves an RL-test theorem at its last eval needs no baseline, since both
+  counts only solved theorems: `--solved` refuses to write its empty list,
+  the driver refuses an empty list, and the table counts both as 0 for
+  every seed of such a rung that has no baseline. A baseline without a
+  list is read on every RL-test theorem as before. H3 also climbs
+  `n2-long`, the plan's ladder, nesting first and length second (see
+  Compounding), with a baseline per chain, since each chain starts from
+  its own fine-tuned model, and one for a round's chains that start from
+  the init.
   `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints
@@ -971,8 +982,9 @@ sampled from the supervised model per theorem.
   applications themselves: a wrong rule step whose formula still follows
   from its dependencies passes it. A rung whose seeds are not exactly 0 to
   `SEEDS` − 1, fewer, more or others, or with a seed that has no baseline,
-  reports its count of seeds as not measured, not as zero, so that a
-  fraction of seeds is never taken over seeds chosen after the fact.
+  unless nothing on the rung is solved, reports its count of seeds as not
+  measured, not as zero, so that a fraction of seeds is never taken over
+  seeds chosen after the fact.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base

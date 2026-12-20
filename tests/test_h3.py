@@ -469,6 +469,27 @@ def test_control(tmp_path: Path):
     assert "| 2 | n2-long | 3 of 3 (1.00) | not run |" in h3.md(g)
     ret = h3.main([str(root), f"--out={tmp_path / 'o'}", "--control", str(a), str(b)])
     assert ret == f
+
+    def keyed(d: Path, ks: str) -> None:
+        # its baseline on listed keys alone, as the driver records one
+        def cut(r: dict[str, Any]) -> None:
+            t = r["evals"][0]["theorem"]
+            r["evals"][0]["theorem"] = {k: v for k, v in t.items() if k in ks}
+            r["config"]["eval_keys"] = "keys.json"
+            r["eval_keys"] = {"path": "keys.json", "sha256": sha("keys")}
+
+        for p in d.glob("base-*/run.json"):
+            edit(p, cut)
+
+    # the baselines on their rungs' solved keys, a and b, as configs/baseline.py has them: the
+    # same; one listing c too refused
+    la, lb, lw = (tmp_path / f"listed-{x}" for x in ("n2-long", "n3", "wrong"))
+    for src, dst, ks in ((a, la, "ab"), (b, lb, "ab"), (b, lw, "abc")):
+        shutil.copytree(src, dst)
+        keyed(dst, ks)
+    assert h3.h3(root, [la, lb]) == f
+    with pytest.raises(ValueError, match="other than the rung's solved: missing none, extra c"):
+        h3.h3(root, [a, lw])
     # two seeds: not measured
     shutil.rmtree(a / "rl-n2-long-2")
     assert "| 2 | n2-long | 3 of 3 (1.00) | not measured |" in h3.md(h3.h3(root, [a, b]))

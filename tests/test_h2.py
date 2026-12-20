@@ -80,10 +80,13 @@ def write(root: Path, name: str, r: dict[str, Any]) -> None:
 
 @pytest.fixture(autouse=True)
 def base(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    # the base run behind INIT, at the end of its schedule, from a directory of its own
+    # the base run behind INIT, at the end of its schedule, and its checkpoint, the one sup
+    # records, from a directory of its own
     monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
     cfg = {"max_epochs": 10, "max_iters": 100, "lr_decay_iters": 100}
-    write(Path(), str(Path(INIT).parent), {"config": cfg, "stopped": "max_iters", "epochs": 10.0})
+    r = {"config": cfg, "clean": True, "stopped": "max_iters", "epochs": 10.0}
+    write(Path(), str(Path(INIT).parent), r)
+    Path(INIT).write_bytes(b"sft-m")
 
 
 def sup(
@@ -392,10 +395,11 @@ def test_unfinished(tmp_path: Path):
             h2.h2(tmp_path)
     p.write_text(json.dumps(s), "utf-8")
     assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
-    # the base run behind the fine-tune unfinished, short or cut before its schedule's end
+    # the base run behind the fine-tune dirty, unfinished, short or cut before its schedule's end
     q = Path(INIT).parent / "run.json"
     b = json.loads(q.read_text(encoding="utf-8"))
     for bad, msg in (
+        ({"clean": False}, "is not from a clean tree"),
         ({"stopped": None}, "did not finish at max_iters"),
         ({"stopped": "early"}, "did not finish at max_iters"),
         ({"epochs": 1.0}, "has 1.0 epochs, max_epochs 10"),
@@ -405,6 +409,13 @@ def test_unfinished(tmp_path: Path):
         with pytest.raises(ValueError, match=f"h2-rl-0-n3: its base run .* {msg}"):
             h2.h2(tmp_path)
     q.write_text(json.dumps(b), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
+    # the base checkpoint retrained since the fine-tune
+    Path(INIT).write_bytes(b"retrained")
+    msg = f"h2-rl-0-n3: base checkpoint .* has sha256 {sha('retrained')}, the fine-tune"
+    with pytest.raises(ValueError, match=msg):
+        h2.h2(tmp_path)
+    Path(INIT).write_bytes(b"sft-m")
     assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]
 
 
@@ -480,14 +491,22 @@ def test_arm_file_mismatch(tmp_path: Path):
 
 
 def test_init_differs(tmp_path: Path):
-    # one arm fine-tuned from another checkpoint
+    # one arm fine-tuned from another checkpoint, at sft-m's path: not the checkpoint there
     tree(tmp_path, ("none", "rl"), 1)
     write(tmp_path, "h2-gen-0-n3", make(0, sup(tmp_path, "gen", 0, init="other")))
+    with pytest.raises(ValueError, match=r"h2-gen-0-n3: base checkpoint .* the fine-tune"):
+        h2.h2(tmp_path)
+    # at a path of its own, beside its base run
+    p = tmp_path / "h2-gen-0" / "run.json"
+    s = json.loads(p.read_text(encoding="utf-8"))
+    other = Path("runs/other/ckpt.pt")
+    other.parent.mkdir()
+    (other.parent / "run.json").write_bytes((Path(INIT).parent / "run.json").read_bytes())
+    other.write_bytes(b"other")
+    p.write_text(json.dumps({**s, "config": {**s["config"], "init": str(other)}}), "utf-8")
     with pytest.raises(ValueError, match="supervised runs from 2 init checkpoints"):
         h2.h2(tmp_path)
     # or trained fresh
-    p = tmp_path / "h2-gen-0" / "run.json"
-    s = json.loads(p.read_text(encoding="utf-8"))
     p.write_text(json.dumps({**s, "init": None}), "utf-8")
     with pytest.raises(ValueError, match="h2-gen-0-n3: its supervised run is not fine-tuned"):
         h2.h2(tmp_path)

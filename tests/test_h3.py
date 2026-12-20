@@ -490,6 +490,30 @@ def test_control(tmp_path: Path):
     assert h3.h3(root, [la, lb]) == f
     with pytest.raises(ValueError, match="other than the rung's solved: missing none, extra c"):
         h3.h3(root, [a, lw])
+    # no seed solving on n3, no baseline: 0, as the h1 table reads it; one seed solving, not
+    # measured
+    none = tmp_path / "none-n3"
+    shutil.copytree(b, none)
+    for p in none.glob("base-*"):
+        shutil.rmtree(p)
+    for p in none.glob("rl-*/run.json"):
+        edit(
+            p,
+            lambda r: [
+                v.update(c=0) for v in r["evals"][-1]["theorem"].values() if v["split"] == "rl-test"
+            ],
+        )
+    f = h3.h3(root, [a, none])
+    for x in f["h3"]:
+        assert x["round"][2]["control"] == {"seeds": 3, "found": 0, "fraction": 0.0}
+    text = h3.md(f)
+    assert "| 3 | n3 | 3 of 3 (1.00) | 0 of 3 (0.00) |" in text
+    assert "| 3 | n3 | 2 of 3 (0.67) | 0 of 3 (0.00) |" in text
+    shutil.copy(b / "rl-n3-0" / "run.json", none / "rl-n3-0" / "run.json")
+    f = h3.h3(root, [a, none])
+    for x in f["h3"]:
+        assert x["round"][2]["control"] == {"seeds": 3, "found": None, "fraction": None}
+    assert "| 3 | n3 | 3 of 3 (1.00) | not measured |" in h3.md(f)
     # two seeds: not measured
     shutil.rmtree(a / "rl-n2-long-2")
     assert "| 2 | n2-long | 3 of 3 (1.00) | not measured |" in h3.md(h3.h3(root, [a, b]))

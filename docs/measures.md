@@ -921,7 +921,22 @@ sampled from the supervised model per theorem.
   seed of an H1 rung starts from one supervised checkpoint and shares its
   one baseline, that checkpoint sampled N times per theorem on the same
   bucket file, on the RL-test theorems alone of the take the runs evaluate
-  (`eval_split` in `configs/baseline.py`). H3 also climbs `n2-long`, the
+  (`eval_split` in `configs/baseline.py`). A theorem enters H1 only when
+  the baseline bounds it and the RL run solves it, so the baseline samples
+  only the RL-test theorems that some RL or RFT seed of the rung solves at
+  its last eval. The list is written from the run files, after the rung's
+  RL and RFT runs finish and before the baseline runs, by
+  `python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket>
+  --init=<init path> --keys=<file>`, which records each run file's SHA-256
+  beside the keys, and passed as `--eval_keys=<file>`; the driver refuses
+  it with RL steps, on another split or bucket, or with a key listed twice
+  or not an RL-test theorem of the take, and records the file's path and
+  SHA-256. The H1 table recomputes the list from the rung's run files and
+  refuses a baseline that sampled any other, naming the missing and the
+  extra keys; it counts bounded and both, and takes N, over the theorems
+  the baseline sampled, and the ladder's baseline point is the reached
+  fraction of the solved theorems. A baseline without a list is read on
+  every RL-test theorem as before. H3 also climbs `n2-long`, the
   plan's ladder, nesting first and length second (see Compounding), with a
   baseline per chain, since each chain starts from its own fine-tuned
   model, and one for a round's chains that start from the init. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the

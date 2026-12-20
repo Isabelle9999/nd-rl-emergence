@@ -2,12 +2,12 @@
 sequent or with an invalid line, advantages centred on the group mean, a token sum over a constant,
 separate low and high clip ranges, the reference penalty off by default; what a step logs, first
 successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
-covers an rl-test theorem, rl-train and rl-test theorems or one split of them scored at fixed
-intervals, rl-train ones never prompted apart, a run file per run, a halt by the guard recorded in
-it with its proof, every accepted training proof of a frontier row in a proofs file beside it, the
-policy's weights kept at every eval; the run samples, scores and updates in float32; in mode rft
-the same prompts, rollouts and guard, the accepted rollouts of each step a completion-only loss,
-every rollout counted toward the budget
+covers an rl-test theorem, rl-train and rl-test theorems, one split of them or a baseline's listed
+rl-test theorems scored at fixed intervals, rl-train ones never prompted apart, a run file per run,
+a halt by the guard recorded in it with its proof, every accepted training proof of a frontier row
+in a proofs file beside it, the policy's weights kept at every eval; the run samples, scores and
+updates in float32; in mode rft the same prompts, rollouts and guard, the accepted rollouts of each
+step a completion-only loss, every rollout counted toward the budget
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -82,6 +82,8 @@ eval_interval = 128
 eval_take = 450
 # one split of the take, '' all
 eval_split = ""
+# a baseline's keys file from figures --solved, '' none
+eval_keys = ""
 p_samples = 200
 p_temperature = 1.0
 eval_chunk = 200
@@ -370,6 +372,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("std in mode rft")
     if c["std"] and c["group"] < 2:
         raise ValueError(f"std over a group of {c['group']}")
+    if c["eval_keys"] and (c["max_steps"], c["eval_split"]) != (0, "rl-test"):
+        raise ValueError(
+            f"eval_keys with max_steps {c['max_steps']} and eval_split {c['eval_split']!r},"
+            " a baseline on rl-test only"
+        )
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory, kept policies too
@@ -420,6 +427,22 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     ev = [keys[k] for k in order[: c["eval_take"] or None]]
     # the split's rows after the take, so the theorems are the rl runs' own
     ev = [r for r in ev if not c["eval_split"] or r["split"] == c["eval_split"]]
+    # a baseline on listed keys: those rows alone, each listed once
+    listed: dict[str, Any] = {}
+    if c["eval_keys"]:
+        p = Path(c["eval_keys"])
+        raw = p.read_bytes()
+        kf = json.loads(raw)
+        if kf["bucket"] != c["bucket"]:
+            raise ValueError(f"{p}: bucket {kf['bucket']}, the run's {c['bucket']}")
+        got = {r["key"] for r in ev}
+        for k, n in Counter(kf["keys"]).items():
+            if n > 1:
+                raise ValueError(f"{p}: {k} listed {n} times")
+            if k not in got:
+                raise ValueError(f"{p}: {k} not an rl-test theorem of {c['bucket']} in the take")
+        ev = [r for r in ev if r["key"] in kf["keys"]]
+        listed["eval_keys"] = {"path": c["eval_keys"], "sha256": hashlib.sha256(raw).hexdigest()}
     if not ev:
         raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
     env = sft.system(c["device"])
@@ -455,6 +478,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             "sha256": hashlib.sha256(Path(c["init"]).read_bytes()).hexdigest(),
         },
         "data": info,
+        **listed,
         "seed": c["seed"],
         "device": c["device"],
         "dtype": str(next(model.parameters()).dtype).removeprefix("torch."),

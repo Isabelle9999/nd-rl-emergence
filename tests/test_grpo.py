@@ -1437,6 +1437,48 @@ def test_eval_split(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     assert not (out / "run.json").exists()
 
 
+def test_eval_keys(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    card(data, monkeypatch)
+    rows = read(data / "n2.jsonl")
+    test = [r["key"] for r in rows if r["split"] == "rl-test"]
+    train = [r["key"] for r in rows if r["split"] == "rl-train"]
+    assert len(test) >= 3
+
+    def keys(name: str, ks: list[str], bucket: str = "n2") -> Path:
+        p = tmp_path / f"{name}.json"
+        x = {"bucket": bucket, "init": str(ck), "runs": [], "keys": ks}
+        p.write_bytes((json.dumps(x, indent=2) + "\n").encode())
+        return p
+
+    over = ("--max_steps=0", "--p_samples=1", "--eval_take=0", "--eval_split=rl-test")
+    two = keys("two", [test[2], test[0]])
+    run = grpo.train(config(data, ck, tmp_path / "a", *over, f"--eval_keys={two}"))
+    # the listed theorems alone, in the take's order
+    got = run["evals"][0]["theorem"]
+    want = sorted((test[0], test[2]), key=lambda k: hashlib.sha256(k.encode()).hexdigest())
+    assert list(got) == want
+    assert {v["split"] for v in got.values()} == {"rl-test"}
+    assert run["eval_keys"] == {"path": str(two), "sha256": sha(two)}
+    assert run["config"]["eval_keys"] == str(two)
+    # refused, no run file
+    for i, (extra, msg) in enumerate(
+        (
+            (("--max_steps=1",), "eval_keys with max_steps 1 and eval_split 'rl-test'"),
+            (("--eval_split=",), "eval_keys with max_steps 0 and eval_split ''"),
+            ((f"--eval_keys={keys('none', ['nope'])}",), "nope not an rl-test theorem of n2"),
+            ((f"--eval_keys={keys('train', [train[0]])}",), f"{train[0]} not an rl-test theorem"),
+            ((f"--eval_keys={keys('twice', [test[0], test[1], test[0]])}",), "listed 2 times"),
+            ((f"--eval_keys={keys('rule', [test[0]], 'rule')}",), "bucket rule, the run's n2"),
+        )
+    ):
+        out = tmp_path / f"refused-{i}"
+        args = (*over, f"--eval_keys={two}", *extra)
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            grpo.train(config(data, ck, out, *args))
+        assert not (out / "run.json").exists()
+
+
 def test_configs():
     cfg = grpo.CONFIG
     base = {r: sft.configure([str(CONFIGS / r)], cfg) for r in RUNGS}

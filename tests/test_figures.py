@@ -704,3 +704,115 @@ def test_main(tmp_path: Path):
     ]
     with pytest.raises(ValueError, match="not a directory"):
         figures.figures(tmp_path / "nope")
+
+
+def listed(keys: dict[str, int]) -> dict[str, Any]:
+    # a baseline on listed rl-test keys, accepted counts given
+    r = make(0, [(0, {k: ("rl-test", BUDGET, c) for k, c in keys.items()})])
+    r["eval_keys"] = {"path": "keys.json", "sha256": sha("keys")}
+    return r
+
+
+def test_solved_keys(tmp_path: Path):
+    # seed 1 solves c at its last eval and e only at an earlier one; rft seed 0 solves f
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    mid = {**RL, "a": ("rl-test", 200, 0), "e": ("rl-test", 200, 150)}
+    end = {**RL, "a": ("rl-test", 200, 0), "c": ("rl-test", 200, 100), "e": ("rl-test", 200, 99)}
+    f = rft()
+    f["evals"][-1]["theorem"]["f"] = {"split": "rl-test", "n": 200, "c": 200}
+    y = rft()
+    y["config"]["init"] = y["init"]["path"] = "y"
+    runs = {
+        "base": base(BUDGET),
+        "rl-0": rl(),
+        "rl-1": make(1, [(0, zero), (5000, mid), (BUDGET, end)]),
+        "rft-0": f,
+        # another bucket, another init, an rft rung alone
+        "rule-0": make(0, [(0, zero), (BUDGET, {**RL, "g": ("rl-test", 200, 200)})], "rule"),
+        "x-0": make(0, [(0, zero), (BUDGET, {**RL, "h": ("rl-test", 200, 200)})], init="x"),
+        "y-0": y,
+    }
+    root = tmp_path / "runs"
+    for name, r in runs.items():
+        write(root, name, r)
+    assert figures.solved_keys(root, "n2", INIT) == ["a", "b", "c", "f"]
+    assert figures.solved_keys(root, "rule", INIT) == ["a", "b", "g"]
+    assert figures.solved_keys(root, "n2", "x") == ["a", "b", "h"]
+    with pytest.raises(ValueError, match="bucket n2, init y: no rl run"):
+        figures.solved_keys(root, "n2", "y")
+    with pytest.raises(ValueError, match="bucket n3, init x: no rl run"):
+        figures.solved_keys(root, "n3", "x")
+    # the file: bucket, init, each run with its run file's digest, the keys; no figures
+    out = tmp_path / "keys" / "n2.json"
+    out.parent.mkdir()
+    got = figures.main([str(root), "--solved=n2", f"--init={INIT}", f"--keys={out}"])
+    names = ["rft-0", "rl-0", "rl-1"]
+    sums = [hashlib.sha256((root / n / "run.json").read_bytes()).hexdigest() for n in names]
+    pairs = [[n, d] for n, d in zip(names, sums, strict=True)]
+    assert got == {"bucket": "n2", "init": INIT, "runs": pairs, "keys": ["a", "b", "c", "f"]}
+    assert out.read_bytes() == (json.dumps(got, indent=2) + "\n").encode()
+    assert [p.name for p in out.parent.iterdir()] == ["n2.json"]
+    for args in (
+        [str(root)],
+        [str(root), "--solved=n2", f"--init={INIT}"],
+        [str(root), "--solved=n2", f"--keys={out}"],
+        [str(root), "--solved=n2", f"--init={INIT}", f"--keys={out}", f"--out={tmp_path}"],
+    ):
+        with pytest.raises(SystemExit):
+            figures.main(args)
+    # an unfinished run of the rung
+    write(tmp_path / "half", "rl-0", {**rl(), "evals": rl()["evals"][:1]})
+    with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
+        figures.solved_keys(tmp_path / "half", "n2", INIT)
+
+
+def test_baseline_solved_only(tmp_path: Path):
+    # every seed solves a and b; c bounded and unsolved, sampled by the full baseline alone
+    for d, b in (("full", base(BUDGET)), ("solved", listed({"a": 0, "b": 1}))):
+        write(tmp_path / d, "base", b)
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+            write(tmp_path / d, f"rft-{s}", rft(s))
+    full, part = figures.figures(tmp_path / "full"), figures.figures(tmp_path / "solved")
+    cols = ("seed", "B", "N", "evaluated", "solved", "both")
+    for t in ("h1", "rft"):
+        (x,), (y,) = full[t], part[t]
+        for a, b in ((x, y), (x["uncovered"], y["uncovered"])):
+            assert [[r[k] for k in cols] for r in a["rows"]] == [
+                [r[k] for k in cols] for r in b["rows"]
+            ]
+            assert (a["found"], a["fraction"]) == (b["found"], b["fraction"]) == (3, 1.0)
+    # bounded over the theorems the baseline sampled
+    assert [r["bounded"] for r in full["h1"][0]["rows"]] == [2, 2, 2]
+    assert [r["bounded"] for r in part["h1"][0]["rows"]] == [1, 1, 1]
+    # the ladder's point of the solved, said so
+    assert full["ladder"][0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
+    assert "of" not in full["ladder"][0]
+    assert part["ladder"][0]["baseline"] == [BUDGET, 0.5]
+    assert part["ladder"][0]["of"] == "solved"
+    assert "n2 baseline reached, of the solved" in figures.draw(part)[0]
+    assert "of the solved" not in figures.draw(full)[0]
+
+
+def test_baseline_keys_refused(tmp_path: Path):
+    for d, keys, msg in (
+        ("short", {"a": 0}, "missing b, extra none"),
+        ("more", {"a": 0, "b": 1, "c": 0}, "missing none, extra c"),
+        ("both", {"a": 0, "c": 0}, "missing b, extra c"),
+    ):
+        write(tmp_path / d, "base", listed(keys))
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+        with pytest.raises(ValueError, match=f"baseline keys other than the rung's solved: {msg}"):
+            figures.figures(tmp_path / d)
+    # without the rung's keys, then a seed's solved theorem the list leaves out
+    with pytest.raises(ValueError, match="a baseline on listed keys, no solved keys of its rung"):
+        figures.h1(rl(), listed({"a": 0, "b": 1}))
+    with pytest.raises(ValueError, match="not in the baseline: b"):
+        figures.h1(rl(), listed({"a": 0}), False, ["a"])
+    # n over the theorems sampled
+    odd = listed({"a": 0, "b": 1})
+    odd["evals"][0]["theorem"]["a"]["n"] = BUDGET - 1
+    msg = rf"samples per theorem differ: \[{BUDGET - 1}, {BUDGET}\]"
+    with pytest.raises(ValueError, match=msg):
+        figures.h1(rl(), odd, False, ["a", "b"])

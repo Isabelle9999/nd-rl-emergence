@@ -30,6 +30,7 @@ MUT_READS = (
 SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
+URL = re.compile(r"https?://")
 PY = sys.executable
 BIN = Path(sysconfig.get_path("scripts"))
 ENV = dict(os.environ, PYTHONUTF8="1")
@@ -202,6 +203,15 @@ def policy() -> Result:
     )
     if rc or out:
         bad.append(f"whitespace errors:\n{out}")
+    long = []
+    for f in (f for f in files if f.endswith(".md")):
+        fence = False
+        for i, line in enumerate(text(f).splitlines(), 1):
+            fence ^= line.startswith("```")
+            if len(line) > 80 and not fence and line[:1] != "|" and not URL.search(line):
+                long.append(f"{f}:{i}: {len(line)}")
+    if long:
+        bad.append("markdown lines over 80 characters:\n" + "\n".join(long))
     rc, _ = sh("git", "rev-parse", "--verify", "-q", "origin/main")
     if rc == 0:
         _, subjects = sh("git", "log", "--no-merges", "--format=%s", "origin/main..HEAD")

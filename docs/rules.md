@@ -14,7 +14,8 @@ that discharges it.
 
 ## Formulas
 
-- Atoms: `p`, `q`, `r`, `s` (the count is a frozen bound, `nd_sandbox/bounds.py`).
+- Atoms: `p`, `q`, `r`, `s` (the count is a frozen bound,
+  `nd_sandbox/bounds.py`).
 - Connectives: ¬ (prefix token `N`), ∧ (`A`), ∨ (`O`), → (`I`), ↔ (`B`).
 - Every connective is written in prefix form, one token per symbol:
   ¬p is `N p`; p∧q is `A p q`; p→(q→p) is `I p I q p`.

@@ -214,14 +214,16 @@ batch size) augmentation rows, the rest training rows drawn as in
 supervised training. The augmentation rows are taken in a shuffled order,
 one per pass, so every row is used exactly `AUG_PASSES` times; the run
 takes ⌈`AUG_PASSES` × K / (k × `gradient_accumulation_steps`)⌉ steps for
-K augmentation rows, and its last batch may hold fewer. The arms `rl`, `oracle` and `gen` each train on their
+K augmentation rows, and its last batch may hold fewer. The arms `rl`,
+`oracle` and `gen` each train on their
 augmentation of `data.md`; the arm `none` trains on training rows alone
 for the steps of an arm whose K is the row count the card lists for
 `h2-rl.jsonl`, with the same learning-rate decay. The arms are equal in
 rows, and their tokens are reported. The `gen` arm holds generator proofs
 of other theorems at nesting up to 2, not of S, because the generator
 cannot target a sequent and the split rows keep no generator text; it
-differs from the other arms in its theorems as well as its proofs. Each arm runs seeds 0, 1 and 2, and
+differs from the other arms in its theorems as well as its proofs. Each arm
+runs seeds 0, 1 and 2, and
 the next rung's RL starts from each.
 
 `python -m nd_sandbox.eval.h2 runs/h2 --out <dir>` builds the H2 table
@@ -262,7 +264,8 @@ The command refuses a supervised run that is unfinished or from a dirty
 tree, not fine-tuned, tuned from a base run short of the end of its
 schedule, or off the contract's share and passes; supervised
 runs fine-tuned from more than one checkpoint, at more than one commit, or
-on more than one training or validation file by SHA-256; a checkpoint changed since
+on more than one training or validation file by SHA-256; a checkpoint
+changed since
 the RL run read it; an arm not in the table or on another file than its
 own, `none` on any; augmentations of unequal size, an arm on two digests or
 two arms on one, and an augmentation the current card does not list at its
@@ -437,7 +440,8 @@ and kind.
 ## Detection
 
 `python -m nd_sandbox.eval.scope <ckpt> <rows.jsonl> --out_dir=<dir>
-[--take= --split= --seed= --controls= --held= --steps= --lr=]` asks whether a model's
+[--take= --split= --seed= --controls= --held= --steps= --lr=]` asks whether
+a model's
 states hold the scope of a proof (`nd_sandbox/eval/scope.py`). The
 checkpoint is a supervised one or a policy an RL run keeps at an eval
 (`ckpt-<step>.pt`); the rows file must be in `data.md`, and `--take` and
@@ -470,7 +474,8 @@ held-out class is scored one against the rest by balanced accuracy: the
 mean of its recall and of the rate at which the other held-out lines are
 not given it, so a probe that never predicts a rare class scores a half on
 it, not 0; with no other held-out line it is none. A class training lacks
-is never predicted and scores a half. The shuffled controls are the same fit on the
+is never predicted and scores a half. The shuffled controls are the same
+fit on the
 training labels permuted `--controls` times (default 19), with seeds
 `--seed` onwards, the same permutations for every layer and both labels,
 scored against the true held-out labels. A probe above them reads its
@@ -593,9 +598,11 @@ every eval of the RL run has a scope run placed whose training lines
 include depth 2 and whose held-out lines do too, so that the depth-2 probe
 was measured at each; then a run with no onset counts as not leading. Else
 it is not measured, since a depth training lacks is never predicted and
-scores a half, as its controls do; the last eval at or before the first nested proof and the
+scores a half, as its controls do; the last eval at or before the first
+nested proof and the
 first after it are listed. The seeds that lead are a count and a fraction
-only at the contract's seeds with every lead measured, else not measured. Per placed scope run and depth
+only at the contract's seeds with every lead measured, else not measured.
+Per placed scope run and depth
 the head table gives the layer and head with the largest mass over uniform.
 The command writes `detection.md`, `detection.json` and, per rung from 1,
 `detection-probe-<j>.svg` and `detection-llc-<j>.svg`.
@@ -615,7 +622,8 @@ last layer's depth-2 balanced accuracy minus the largest of a half, the
 largest shuffled control and the largest untrained control, so a margin
 above 0 at a window of 1 is the onset's test at one eval. The attention is
 the head table's depth-2 entry: the largest mass over uniform of any head,
-from a scope rule's reference to the open assumption it discharges. The coefficient's change is λ̂ at the eval
+from a scope rule's reference to the open assumption it discharges. The
+coefficient's change is λ̂ at the eval
 minus λ̂ at the run's step-0 eval, so rungs from other starting models
 share a scale. A signal is none at an eval with no scope or coefficient
 run placed, no depth-2 held-out line or no depth-2 pair.
@@ -659,7 +667,8 @@ so m counts their conformal runs together. With fewer, the rule table
 gives q as unbounded, every evaluation run's interval is none and the
 coverage counts no run. An evaluation run's interval is its forecast ±
 q. With q bounded and the signal measured at every eval, the run covers
-when it has an alarm and a first nested proof at step n with |n − forecast| ≤ q, the
+when it has an alarm and a first nested proof at step n with |n − forecast|
+≤ q, the
 inequality the conformal scores are held to, so a run with no alarm or no
 nested proof, infinite in calibration, does not cover; the coverage counts
 the covering runs over the positive evaluation runs with a bounded q and
@@ -687,7 +696,8 @@ an evaluation seed is read. score refuses a `rule.json` whose digest is not
 its rule's, a rule fitted on a dirty tree, a dirty tree of its own, a
 HEAD other than the commit the rule was fitted at, so the scoring code is
 the code that fitted the rule, and a runs directory that does not exist;
-then, before it reads any run file, it writes the digest and the commit to `read.json` in the rule's directory and to
+then, before it reads any run file, it writes the digest and the commit to
+`read.json` in the rule's directory and to
 `forecast-read.json` in the runs directory. From then on fit refuses to
 run in that rule directory, and score refuses a rule whose digest differs
 from the one recorded in `read.json` or in a `forecast-read.json` in the
@@ -717,7 +727,8 @@ seeds with a first nested proof are a count and a fraction only at the
 contract's seeds with every outcome measured, else not measured, and
 beside them, under the same condition, the count of alarms on seeds with
 no first nested proof. The capability-blocked rungs are the rule-split
-rung, whose model never saw the rule its theorems need, and the long rung, whose prompts hold no
+rung, whose model never saw the rule its theorems need, and the long rung,
+whose prompts hold no
 depth-2 theorem. On them any alarm is a false alarm, whatever the run's own
 first successes, its first nested proof listed beside it. The false-alarm
 rate a of n carries the two-sided exact interval at `CONFIDENCE`, [1 −
@@ -734,7 +745,8 @@ positive runs only in what its prompts ask; score holds every
 capability-blocked run to the calibration rung of its own bucket and init,
 its config, init and data file SHA-256, so a rule run from a model that
 saw the rule or a long run on another data file is refused, not counted.
-Neither rung's prompts need a second nested subproof: the build names a theorem `rule` or `long` only at
+Neither rung's prompts need a second nested subproof: the build names a
+theorem `rule` or `long` only at
 N\* of at most 1 (`nd_sandbox/data/splits.py`, `label`), and their base
 pools, `rule-train.jsonl` and `train.jsonl`, are training streams, each
 theorem generated with a proof of nesting at most `N_TRAIN`. N\* is an
@@ -755,7 +767,8 @@ then the calibration rungs with no evaluation run, and the unaligned and
 skipped run files. It writes `forecast.json`, every
 number with, per RL run scored, its name, rung, seed and the SHA-256 of
 its run file, and the commit it was scored at, and per signal with a rule
-`forecast-<signal>.svg`: each run's trailing means against RL step, its alarm a ring and its first nested
+`forecast-<signal>.svg`: each run's trailing means against RL step, its
+alarm a ring and its first nested
 proof a line across the figure, a color per rung, and the threshold across
 the plotted steps. fit writes only `rule.json`.
 
@@ -943,7 +956,8 @@ sampled from the supervised model per theorem.
   every RL-test theorem as before. H3 also climbs `n2-long`, the
   plan's ladder, nesting first and length second (see Compounding), with a
   baseline per chain, since each chain starts from its own fine-tuned
-  model, and one for a round's chains that start from the init. `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
+  model, and one for a round's chains that start from the init.
+  `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints
   or run with another config, run files from more than one commit, a

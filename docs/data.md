@@ -23,7 +23,8 @@ A sample is dropped when it uses more than `n_premises` premises. Then
 `n_distractors` random premises within the bounds, which no line cites,
 are added and the premises are shuffled; the sample is dropped when the
 goal or a premise is deeper than `max_depth`, or when the proof, its
-distractor lines counted, has more than `max_lines` lines. `generate` passes every proof
+distractor lines counted, has more than `max_lines` lines. `generate`
+passes every proof
 to `check` and to the truth table and stops with an error if either
 rejects one; each proof carries its canonical key, its line count and its
 nesting.
@@ -156,15 +157,18 @@ follows for every training size, and results are reported both ways.
 the round-one RL runs of one bucket. The RL driver writes every accepted
 training proof of a frontier theorem to `proofs.jsonl` beside `run.json`,
 once per theorem and text; the round-one runs must come from a commit whose
-driver writes `proofs.jsonl`, and a run without the file is refused. S is the set of theorems the runs discovered,
+driver writes `proofs.jsonl`, and a run without the file is refused. S is
+the set of theorems the runs discovered,
 pooled across seeds: every run must be finished, run on a clean tree, from
 one commit and one init checkpoint by SHA-256, with equal configs except
-seed and output directory, distinct seeds, and the bucket files the runs recorded by SHA-256. A theorem solved
+seed and output directory, distinct seeds, and the bucket files the runs
+recorded by SHA-256. A theorem solved
 at step 0 in any run, before any update, is the supervised model's, not a
 discovery: one first solved by a step-0 rollout, or an RL-train theorem
 (prompted or not) with at least one accepted sample in the step-0 eval. It
 and all its proofs are left out of S and counted on the card; each run's
-first eval must be at step 0. Every collected proof must be of an RL-train theorem,
+first eval must be at step 0. Every collected proof must be of an RL-train
+theorem,
 accepted by `check` for that theorem's sequent and valid by truth table
 with every derived line, at or after its theorem's first success; an
 accepted proof of an invalid sequent stops the build. Each run's frontier
@@ -213,7 +217,8 @@ theorems solved at step 0, the theorems of S with no step-0 evidence
 each augmentation's rows before the cut, drops
 (a repeat of a theorem and skeleton counted as a duplicate, after the leak
 rule; none for the oracle, whose file holds one proof per skeleton of each
-theorem as found) and tokens, K, the generator seed, and the SHA-256 of every file.
+theorem as found) and tokens, K, the generator seed, and the SHA-256 of
+every file.
 
 ## Round discoveries
 
@@ -419,7 +424,10 @@ processes, so a rebuild on any machine prints them unchanged.
 
 ### Exercises
 
-`data/halbach/exercises.jsonl`, SHA-256 `fcdc0885ee77453daa7c1c76477a78ce3ae77a3639fd790a4540c21a2bd4d138`: 98 statements; 94 within the bounds, 88 distinct theorems; 6 exercises with L\* `unknown`.
+`data/halbach/exercises.jsonl`, SHA-256
+`fcdc0885ee77453daa7c1c76477a78ce3ae77a3639fd790a4540c21a2bd4d138`: 98
+statements; 94 within the bounds, 88 distinct theorems; 6 exercises with
+L\* `unknown`.
 
 | item | source | L* | N* | needs_negelim | first covering line |
 |---|---|---|---|---|---|

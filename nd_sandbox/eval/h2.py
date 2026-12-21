@@ -4,7 +4,7 @@ arm and augmentation, at the contract's share and passes, the none arm first and
 augmentation, one size of augmentation for every other arm and one digest per arm, each in the
 current card; each rl run read with the supervised run file
 beside its checkpoint and the base run behind that, its checkpoint the one the fine-tune
-recorded, from a clean tree and at the end of its schedule;
+recorded and the one the base run file left, from a clean tree and at the end of its schedule;
 per seed the rl-test fraction solved at the last eval, with every theorem
 and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
@@ -132,6 +132,12 @@ def h2(root: Path) -> Run:
             raise ValueError(f"{name}: base checkpoint {bk} has sha256 {h}, the fine-tune {rec}")
         p = bk.parent / "run.json"
         bs = json.loads(p.read_text(encoding="utf-8"))
+        # the run file of that checkpoint
+        if bs.get("checkpoint_sha256") != rec:
+            raise ValueError(
+                f"{name}: its base run {p} left checkpoint sha256 {bs.get('checkpoint_sha256')}, "
+                f"the fine-tune {rec}"
+            )
         ep, top = bs["epochs"], bs["config"]["max_epochs"]
         ld, mx = bs["config"]["lr_decay_iters"], bs["config"]["max_iters"]
         if bs.get("clean") is not True:

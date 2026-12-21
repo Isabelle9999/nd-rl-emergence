@@ -1,9 +1,11 @@
 """the h3 round driver: round t climbs rung t of the ladder, each seed k an independent chain: from
 round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
 (accumulate) or of the last one (replace), collected as s is, or with none starts from the size m
-model as in round 1; then samples its start as the rung's baseline, runs rl at seed k and samples
-the next rung from its final policy; the discoveries written and carded before the round trains,
-a round file per round naming each chain's runs and the runs it read; rounds 1 and 2 shared
+model as in round 1; then runs rl at seed k; after every chain's rl, each start once as the
+rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
+solve none; then each chain's final policy samples the next rung; the discoveries written and
+carded before the round trains, a round file per round naming each chain's runs and the runs it
+read; rounds 1 and 2 shared
 
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
@@ -18,6 +20,7 @@ from typing import Any
 
 from nd_sandbox.data import augment
 from nd_sandbox.data.splits import Index, Row, seq
+from nd_sandbox.eval import figures
 from nd_sandbox.model import sft
 from nd_sandbox.model.sft import git, save
 from nd_sandbox.rl import grpo
@@ -269,8 +272,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     }
     d.mkdir(parents=True, exist_ok=True)
     save(d / "round.json", run)
-    # baseline run by start sha256
-    bases: dict[str, str] = {}
+    # each chain's policy kept at its last eval
+    pols: list[Path] = []
     for k, x in enumerate(chains):
         start = Path(c["init"])
         # a seed with no discoveries runs from the init, as in round 1
@@ -284,25 +287,37 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             x["sft"], start = str(o), o / "ckpt.pt"
         x["start"] = {"path": str(start), "sha256": sha(start)}
         save(d / "round.json", run)
-        # the start sampled on the rung's rl-test theorems with no update, so reach is per chain;
-        # one start sampled once, round 1's and the init of the chains without discoveries
-        sh = x["start"]["sha256"]
-        if sh not in bases:
-            o = d / f"base-{bucket}-{k}"
-            args = [rl, c["baseline"], f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
-            grpo.train(sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG))
-            bases[sh] = str(o)
-        x["base"] = bases[sh]
-        save(d / "round.json", run)
         # the rung's config but for these keys, so b is the same in every chain
         o = d / f"rl-{k}"
         args = [rl, f"--init={start}", f"--seed={k}", f"--out_dir={o}"]
         rc = sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG)
         grpo.train(rc)
         x["rl"] = str(o)
+        pols.append(o / f"ckpt-{rc['max_steps']}.pt")
         save(d / "round.json", run)
-        # the policy kept at the last eval, sampled on the next rung with no update
-        pol = o / f"ckpt-{rc['max_steps']}.pt"
+    # after rl, each start sampled with no update on the rl-test theorems its chains solve, at
+    # seed 0 and n each, as h1 reads one, so reach is per chain; one start sampled once, round 1's
+    # and the init of the chains without discoveries, at the first such chain's name; none solved,
+    # no baseline; before the probes, so two chains' equal last policies are not read as two
+    # baselines of one checkpoint
+    starts: dict[str, list[dict[str, Any]]] = {}
+    for x in chains:
+        starts.setdefault(x["start"]["sha256"], []).append(x)
+    for xs in starts.values():
+        k, p = xs[0]["seed"], xs[0]["start"]["path"]
+        f = d / f"keys-{bucket}-{k}.json"
+        kf = figures.keys(d, bucket, p, f, [x["seed"] for x in xs])
+        o = None
+        if kf is not None:
+            o = d / f"base-{bucket}-{k}"
+            args = [rl, c["baseline"], f"--init={p}", "--seed=0", f"--eval_keys={f}"]
+            args += [f"--p_samples={kf['n']}", f"--out_dir={o}", f"--data_dir={dd}"]
+            grpo.train(sft.configure([*args, f"--device={dev}"], grpo.CONFIG))
+        for x in xs:
+            x["base"] = None if o is None else str(o)
+        save(d / "round.json", run)
+    # each chain's last policy sampled on the next rung with no update
+    for (k, x), pol in zip(enumerate(chains), pols, strict=True):
         for n in nxt:
             args = [n, c["baseline"], f"--p_samples={c['p_next']}", f"--init={pol}"]
             pc = sft.configure(

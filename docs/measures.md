@@ -196,7 +196,9 @@ A base run (`nd_sandbox/model/sft.py` with `configs/sft_s.py`, `sft_m.py`
 or `sft_l.py`) trains for `max_epochs` times its training rows, drawn with
 replacement, to the end of the cosine schedule, with no early stopping, and
 keeps the checkpoint at the lowest validation loss, so that a run on more
-data is not cut short of its schedule. A base run that stopped short of
+data is not cut short of its schedule; its run file records the SHA-256
+of the checkpoint it leaves (`checkpoint_sha256`), as does a fine-tune's.
+A base run that stopped short of
 that schedule, early or with `epochs` below its config's `max_epochs`, or
 with its schedule's end past its last iteration, is refused by the
 boundary table and as the init of a fine-tune, or of an RL run whose
@@ -262,7 +264,9 @@ and baselines, are skipped and listed as skipped.
 
 The command refuses a supervised run that is unfinished or from a dirty
 tree, not fine-tuned, tuned from a base run short of the end of its
-schedule, or off the contract's share and passes; supervised
+schedule or whose run file's `checkpoint_sha256`, the SHA-256 of the
+checkpoint it left, is not the one the fine-tune recorded, naming the
+file and both values, or off the contract's share and passes; supervised
 runs fine-tuned from more than one checkpoint, at more than one commit, or
 on more than one training or validation file by SHA-256; a checkpoint
 changed since
@@ -322,22 +326,28 @@ other than round 1's, a file other than the collection or not in the card,
 a file for a seed whose collection has no rows, and a commit that changes
 any file but `docs/data.md` since round t − 1's.
 
-Before RL, each chain's start checkpoint is sampled on the rung's RL-test
-theorems with the rung's config and the baseline's settings
-(`baseline.py`), as the H1 baseline of a rung is, so each chain's reach is
-bounded by its own start; chains of one start share one baseline, at the
-first such chain's seed: in round 1 every chain starts from the one init,
-so its one baseline, at seed 0, is every chain's, and from round 2 so do
-the chains without discoveries. After RL, each chain's
-policy kept at its last eval is sampled `p_next` times per RL-test theorem
-on the next rung, rung t + 1, with no update and the baseline's settings;
-the last round probes none. `round.json` in the round's directory names
-the init checkpoint with its SHA-256, the files changed since the previous
-round, whether the round finished, and per chain its seed, the runs it
-read with the SHA-256 of their run and proof files, its discoveries file
-with its rows and SHA-256, its supervised run, its start checkpoint with
-its SHA-256, its baseline, its RL run and its probes; a round directory is
-never reused.
+After every chain's RL, each start checkpoint is sampled with the rung's
+config and the baseline's settings (`baseline.py`) as the H1 baseline of
+a rung is, so each chain's reach is bounded by its own start: once per
+start, at seed 0, on the RL-test theorems the chains from that start
+solve at their last eval, listed by `figures.keys` over the round's
+directory for those chains' seeds into `keys-<bucket>-<k>.json` and
+passed as `--eval_keys=<file> --p_samples=<the file's n>`, k the first
+such chain's seed, which also names the baseline. Chains of one start
+share it: in round 1 every chain starts from the one init, and from round
+2 so do the chains without discoveries. A start whose chains solve none
+has no keys file and no baseline, and its chains record none. The
+baselines run before the probes, so two chains whose last policies are
+the same bytes are never read as two baselines of one checkpoint. Then
+each chain's policy kept at its last eval is sampled `p_next` times per
+RL-test theorem on the next rung, rung t + 1, with no update and the
+baseline's settings; the last round probes none. `round.json` in the
+round's directory names the init checkpoint with its SHA-256, the files
+changed since the previous round, whether the round finished, and per
+chain its seed, the runs it read with the SHA-256 of their run and proof
+files, its discoveries file with its rows and SHA-256, its supervised
+run, its start checkpoint with its SHA-256, its baseline or none, its RL
+run and its probes; a round directory is never reused.
 
 `python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
 1; for each later t, the same command with `--t=t --collect=True` writes
@@ -353,16 +363,26 @@ is missing; a round file unfinished, from a dirty tree, of another round
 or variant than its directory, of a round past the ladder's last rung,
 with a change since the previous round to any file but `docs/data.md`,
 or with chains whose seeds are not their places 0, 1, …; a chain without
-its RL run or baseline; a run of the round refused as the H1 table
+its RL run; a run of the round refused as the H1 table
 refuses one, at another commit than the round file, or other runs than
 the RL, baseline and probe runs its chains name; an RL run of another
 seed than its chain's, on another bucket than the round's rung, or not
 started from its chain's start checkpoint; a baseline on another bucket
-than the rung or not of its chain's start; a chain probing other buckets
+than the rung, not of its chain's start, or on no list of keys; a
+baseline drawn at a seed other than 0, in chunks other than
+`configs/baseline.py`'s, with a config other than its chains' RL runs'
+but in the keys that file and the command line set and the checkpoint's
+path, or on another device, GPU, determinism or library versions, as the
+H1 table refuses one; chains of one start naming more than one baseline,
+none when they solve an RL-test theorem at their last eval, or one when
+they solve none; a baseline whose keys are not those its start's chains
+solve, as the H1 table checks a list; a chain probing other buckets
 than the next rung, or a probe whose start is not the last policy of its
 chain's RL run; an RL, baseline or probe run with another config than the
 variant's other runs of its kind but for its seed, output, start, bucket
-and `eval_take`, so B is one, another `eval_take` than the variant's other
+and `eval_take`, and for a baseline the keys that `configs/baseline.py`
+and the command line set, which differ per start and round, so B is one,
+another `eval_take` than the variant's other
 runs on its bucket, so a probe samples the theorems the next round trains
 on, or other data digests than the variant's other runs; a probe sampled
 other than the round's `p_next` times; a round file with another config
@@ -386,8 +406,11 @@ the last eval) and start over the rung's RL-test theorems, as the H2 table
 does, with their mean and 95% interval, not measured unless the seeds are
 exactly 0 to `SEEDS` − 1. A chain reaches the round's rung as the H1 table
 has reach, against its own start's baseline: of the RL-test theorems that
-baseline bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none accepted,
-refused when N is below, at least one solved. A chain plateaus at round t
+baseline lists and bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none
+accepted, refused when N is below, bounded only at N_m or more for its m
+listed theorems, at least one solved; a chain whose start has no
+baseline, since its chains solve none, counts 0, as the H1 table counts a
+rung where none is solved. A chain plateaus at round t
 when it does not reach rung t. Per round the table gives the chains that
 reached and those that plateaued, as fractions of chains, not measured
 unless the seeds are exactly 0 to `SEEDS` − 1. A chain compounds when it
@@ -413,10 +436,12 @@ second control of one bucket, and a control RL run or baseline started
 from another checkpoint than round 1's init, or with another config than
 the round's runs of its kind but for seed, output and start, another
 `eval_take`, or other data digests, so the control and the chains differ
-only in the fine-tune on the discoveries. A control baseline on a list, as
-`configs/baseline.py` prescribes, is not compared on `eval_keys`; its list
-is checked against the solved keys of its directory's rung, as the H1
-table checks one.
+only in the fine-tune on the discoveries. A control baseline is not
+compared on the keys `configs/baseline.py` and the command line set, its
+list and samples among them; its list is checked against the solved keys
+of its directory's rung, as the H1 table checks one. Before the variant
+has a round baseline, a control baseline is checked for its start,
+`eval_take` and data digests alone.
 
 Each chain's probe of rung t + 1 pools its RL-test theorems: n samples, c
 accepted, p = c / n and the exact one-sided upper bound on p at
@@ -439,6 +464,21 @@ both bounded and solved, and the fraction of chains reaching;
 `h3-next.svg` plots log10 of each chain's bound on rung t + 1 at round
 t + 1, with log10(`SATURATION` / B); both mark each round with its rung
 and kind.
+
+Collapse is measured as a rise in loss on the original data over rounds,
+which data that replace the original drive and data that accumulate do
+not, so the two variants test it. From round 2, per chain, collapse is
+its fine-tune's last validation loss on the original validation file
+(the last eval's `val` in its run file) less round 1's start's: the run
+file beside round 1's init path, refused unless its `checkpoint_sha256`
+is round 1's init SHA-256 and each fine-tune's validation file is its
+own by SHA-256, read at its best eval (`best_iter`). A chain without a
+fine-tune counts 0, since its start is round 1's. Per round the table
+gives the mean over chains with its 95% interval, not measured unless the
+seeds are exactly 0 to `SEEDS` − 1 and none at round 1, and collapsed
+when the interval lies wholly above 0 and the mean exceeds the round
+before's, 0 at round 2, not measured when either is. The two losses are
+each an estimate on their run's own batches of the validation file.
 
 ## Detection
 
@@ -994,8 +1034,10 @@ sampled from the supervised model per theorem.
   Compounding), with a baseline per chain, since each chain starts from
   its own fine-tuned model, and one for a round's chains that start from
   the init. The H3 round driver (`nd_sandbox/rl/rounds.py`) runs the same
-  `configs/baseline.py` before RL instead: it samples each chain's start
-  on every RL-test theorem of the rung, with no keys file.
+  `configs/baseline.py` the same way after each round's RL, once per
+  start: at seed 0, on the keys file of the RL-test theorems that start's
+  chains solve, at the file's n, and none for a start whose chains solve
+  none.
   `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints

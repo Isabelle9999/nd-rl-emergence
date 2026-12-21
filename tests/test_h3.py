@@ -5,6 +5,7 @@ labels, the next rung, the compute, the chain refused, the command"""
 
 import hashlib
 import json
+import math
 import re
 import shutil
 from pathlib import Path
@@ -16,6 +17,7 @@ from nd_sandbox.eval import figures, h2, h3
 from nd_sandbox.eval.contract import (
     AUG_PASSES,
     AUG_SHARE,
+    CONFIDENCE,
     P_SAMPLES,
     P_TEMPERATURE,
     ROUNDS,
@@ -40,8 +42,10 @@ ORDER = (("accumulate", 1), ("accumulate", 2), ("accumulate", 3), ("replace", 3)
 BUCKETS = [b for b, _ in rounds.RUNGS]
 TAKE = {"n2": 450, "n2-long": 0, "n3": 0}
 P_NEXT = 1000
-# samples per theorem of each baseline, at least b
+# samples per theorem of each baseline, at least b family-wise over its keys
 BASE_N = 400
+# round 1's start's validation loss at its best eval, and each fine-tune's last by default
+VAL = 1.0
 
 
 def sha(s: str) -> str:
@@ -160,8 +164,21 @@ def probe(
     write(out, r)
 
 
-def sup(d: Path, k: int, f: str, init: Path, commit: str) -> Path:
-    # seed k's fine-tune of sft-m on its discoveries, in sft's run file shape
+def baseline(out: Path, b: str, start: Path, commit: str, ks: str, acc: dict[str, int]) -> None:
+    # the start on its chains' solved keys at seed 0, after rl, as the driver runs it
+    probe(out, 0, b, start, commit, {x: acc.get(x, 0) for x in ks}, BASE_N)
+    kf = str(out.parent / f"keys-{out.name.removeprefix('base-')}.json")
+
+    def keyed(r: dict[str, Any]) -> None:
+        r["config"]["eval_keys"] = kf
+        r["eval_keys"] = {"path": kf, "sha256": sha(kf)}
+
+    edit(out / "run.json", keyed)
+
+
+def sup(d: Path, k: int, f: str, init: Path, commit: str, val: float = VAL) -> Path:
+    # seed k's fine-tune of sft-m on its discoveries, in sft's run file shape, its validation
+    # loss at its start and its end
     o = d / f"sft-{k}"
     cfg = {
         "seed": k,
@@ -187,6 +204,7 @@ def sup(d: Path, k: int, f: str, init: Path, commit: str) -> Path:
         "seed": k,
         "init": {"path": str(init), "sha256": digest(init)},
         "data": {"train": entry("train.jsonl", 100), "val": entry("val.jsonl", 10), "aug": aug},
+        "evals": [{"iter": 0, "val": VAL}, {"iter": ITERS[d.name], "val": val}],
     }
     write(o, r)
     ck = o / "ckpt.pt"
@@ -200,31 +218,44 @@ def tree(
     hits: dict[tuple[str, int], int] | None = None,
     base: dict[tuple[str, int], dict[str, int]] | None = None,
     empty: set[tuple[str, int]] | None = None,
+    loss: dict[str, tuple[float, ...]] | None = None,
 ) -> None:
     # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, each chain's policy
-    # probed on the next rung, hits accepted of each of its theorems; each chain's baseline
-    # accepting a, or base's; the chains of empty with no discoveries, so from the init
+    # probed on the next rung, hits accepted of each of its theorems; each start's baseline on its
+    # chains' solved keys accepting a, or base's, none when they solve none; the chains of empty
+    # with no discoveries, so from the init; each fine-tune's last validation loss VAL or loss's,
+    # beside the init the run file of sft-m with VAL at its best eval
     ks_all = {**SOLVED, **(solved or {})}
-    hits, base, empty = hits or {}, base or {}, empty or set()
+    hits, base, empty, loss = hits or {}, base or {}, empty or set(), loss or {}
     init = root.with_name(f"{root.name}-sft-m.pt")
     init.write_bytes(b"sft-m")
+    evals = [{"iter": 0, "val": 3.0}, {"iter": 10, "val": VAL}]
+    sm = {"checkpoint_sha256": digest(init), "best_iter": 10, "evals": evals}
+    write(init.parent, {**sm, "data": {"val": entry("val.jsonl", 10)}})
     for v, t in ORDER:
         d = rounds.where(root, v, t)
         commit = str(t) * 40
         rung = rounds.RUNGS[t - 1][0]
         chains: list[dict[str, Any]] = []
-        bases: dict[Path, Path] = {}
-        for k, n in enumerate(ks_all[d.name]):
+        bases: dict[Path, Path | None] = {}
+        sol = ks_all[d.name]
+        own = [t >= 2 and (d.name, k) not in empty for k in range(len(sol))]
+        # the init's chains' solved: the first of a, b and c
+        top = max((n for k, n in enumerate(sol) if not own[k]), default=0)
+        for k, n in enumerate(sol):
             f = rounds.seeded(v, t, k)
-            tuned = t >= 2 and (d.name, k) not in empty
-            start = sup(d, k, f, init, commit) if tuned else init
+            tuned = own[k]
+            val = loss.get(d.name, (VAL,) * len(sol))[k]
+            start = sup(d, k, f, init, commit, val) if tuned else init
             p = d / f"rl-{k}"
             rl(p, k, n, rung, start, commit)
             # one start sampled once: round 1's, and the init of a round's chains without any
             if start not in bases:
-                bases[start] = d / f"base-{rung}-{k}"
-                cs = {x: base.get((d.name, k), {"a": 1}).get(x, 0) for x in "abc"}
-                probe(bases[start], k, rung, start, commit, cs, BASE_N)
+                m = n if tuned else top
+                bases[start] = d / f"base-{rung}-{k}" if m else None
+                if m:
+                    acc = base.get((d.name, k), {"a": 1})
+                    baseline(d / f"base-{rung}-{k}", rung, start, commit, "abc"[:m], acc)
             bp = bases[start]
             ns: list[Path] = []
             for b, _ in rounds.RUNGS[t : t + 1]:
@@ -248,7 +279,7 @@ def tree(
                     "data": None if t == 1 else entry(f, AUG[d.name] + k) if tuned else rounds.NONE,
                     "sft": str(d / f"sft-{k}") if tuned else None,
                     "start": {"path": str(start), "sha256": digest(start)},
-                    "base": str(bp),
+                    "base": None if bp is None else str(bp),
                     "rl": str(p),
                     "next": [str(q) for q in ns],
                 }
@@ -310,7 +341,8 @@ def test_reach(tmp_path: Path):
     # the shared rounds alike in both
     assert acc["round"][:2] == rep["round"][:2]
     assert f["skipped"] == []
-    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 2 | 1 |" in h3.md(f)
+    # its start's baseline on a and b, which it solves, accepting a
+    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 1 | 1 |" in h3.md(f)
 
 
 def test_rung_reach_per_chain(tmp_path: Path):
@@ -324,16 +356,17 @@ def test_rung_reach_per_chain(tmp_path: Path):
         ("round-2", "n2-long"),
         ("accumulate-3", "n3"),
     ]
-    # per chain, by hand: solved, both bounded by its own start and solved, bounded
+    # per chain, by hand: solved, both bounded by its own start and solved, bounded of the keys
+    # its start's baseline lists, its start's chains' solved, m of them
     want = {
-        "round-1": ([2, 1, 2], [1, 0, 1], [2, 2, 2]),
-        "round-2": ([2, 2, 3], [1, 0, 2], [2, 1, 2]),
-        "accumulate-3": ([3, 3, 3], [2, 2, 2], [2, 2, 2]),
-        "replace-3": ([1, 2, 2], [0, 1, 1], [2, 2, 2]),
+        "round-1": ([2, 1, 2], [1, 0, 1], [1, 1, 1], [2, 2, 2]),
+        "round-2": ([2, 2, 3], [1, 0, 2], [1, 0, 2], [2, 2, 3]),
+        "accumulate-3": ([3, 3, 3], [2, 2, 2], [2, 2, 2], [3, 3, 3]),
+        "replace-3": ([1, 2, 2], [0, 1, 1], [0, 1, 1], [1, 2, 2]),
     }
     for x in (acc, rep):
         for r in x["round"]:
-            solved, bs, bounded = want[r["dir"]]
+            solved, bs, bounded, m = want[r["dir"]]
             n = sum(b >= 1 for b in bs)
             assert r["reach"] == {
                 "rows": [
@@ -345,6 +378,8 @@ def test_rung_reach_per_chain(tmp_path: Path):
                         "bounded": bounded[s],
                         "solved": solved[s],
                         "both": bs[s],
+                        "need": figures.need(m[s], 100),
+                        "bound": math.log(m[s] / (1 - CONFIDENCE)) / BASE_N,
                     }
                     for s in range(3)
                 ],
@@ -356,7 +391,7 @@ def test_rung_reach_per_chain(tmp_path: Path):
     text = h3.md(f)
     row = r"^\| 2 \| n2-long \| length \| 3 of 3 \| 33 \|( [^|]+ \|){3} 2 of 3 \(0\.67\) \|"
     assert re.search(row, text, re.M)
-    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 1 | 0 |" in text
+    assert "| 2 | 1 | 11 | 100 | 0.667 | 1.000 | 0.333 | 400 | 0 | 0 |" in text
     # a baseline of fewer samples than b refused
     root = tmp_path / "short"
     tree(root)
@@ -431,8 +466,9 @@ def test_chain_without_discoveries(tmp_path: Path):
     assert [m["rows"] for m in r3["runs"]] == [0, 21, 0]
     assert [z["N"] for z in r3["reach"]["rows"]] == [BASE_N] * 3
     full = h3.h3(tmp_path / "full")["h3"][1]["round"][2]
-    # the shared baseline's samples counted once
-    assert r3["cost"]["base"] == full["cost"]["base"] * 2 // 3
+    # the shared baseline's samples counted once: a and b for seeds 0 and 2, a and b for seed 1,
+    # against a, a and b, a and b
+    assert (r3["cost"]["base"], full["cost"]["base"]) == (4 * BASE_N, 5 * BASE_N)
 
 
 def ctl(d: Path, init: Path, ks: dict[str, tuple[int, ...]]) -> None:
@@ -529,10 +565,12 @@ def test_control(tmp_path: Path):
         edit(p, lambda r: r["config"].update(group=8))
     ctl(t, init, {"n3": (2, 2, 2)})
     edit(t / "base-n3" / "run.json", lambda r: r["config"].update(eval_take=4))
-    # samples, which the overlay sets, off the round's baseline's
+    # samples, which the overlay sets per start, left to h1; other data than the round's refused
     s = tmp_path / "samples"
     ctl(s, init, {"n3": (2, 2, 2)})
     edit(s / "base-n3" / "run.json", lambda r: r["config"].update(p_samples=2 * BASE_N))
+    assert h3.h3(root, [s])["h3"][0]["round"][2]["control"]["found"] == 3
+    edit(s / "base-n3" / "run.json", lambda r: r["data"].update(n2=entry("n3.jsonl")))
     for dirs, msg in (
         ([b, b], f"{b}: a second control of n3"),
         ([c], f"control rl on n3 at seed 0: init sha256 {digest(other)}, round 1's {digest(init)}"),
@@ -542,19 +580,30 @@ def test_control(tmp_path: Path):
     ):
         with pytest.raises(ValueError, match=re.escape(msg)):
             h3.h3(root, dirs)
+    # no round baseline yet in the variant, round 1 solving none: a control baseline read for
+    # its take, data and init alone
+    root = tmp_path / "bare"
+    tree(root, {"round-1": (0, 0, 0)})
+    init = tmp_path / "bare-sft-m.pt"
+    n2 = tmp_path / "rl-n2"
+    ctl(n2, init, {"n2": (2, 2, 2)})
+    for x in h3.h3(root, [n2])["h3"]:
+        assert x["round"][0]["control"] == {"seeds": 3, "found": 3, "fraction": 1.0}
+    edit(n2 / "base-n2" / "run.json", lambda r: r["data"].update(n3=entry("n2.jsonl")))
+    msg = "control base on n2 at seed 0: other config, take or data than the round's"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root, [n2])
 
 
 def test_control_listed_baseline(tmp_path: Path):
-    # the round's baselines with eval_keys empty in their config, as the driver writes it, the
-    # control's on the keys file figures --solved writes: no config mismatch; the rl runs left
-    # unchanged, since later rounds hold their digests
+    # the round's baselines on their starts' keys files, as the driver writes them, the
+    # control's on the keys file figures --solved writes, of other keys and samples: no config
+    # mismatch; the rl runs left unchanged, since later rounds hold their digests
     root = tmp_path / "h3"
     tree(root)
     init = tmp_path / "h3-sft-m.pt"
     a = tmp_path / "rl-n3"
     ctl(a, init, {"n3": (2, 2, 2)})
-    for p in root.glob("*/base-*/run.json"):
-        edit(p, lambda r: r["config"].update(eval_keys=""))
     kf = tmp_path / "keys-n3.json"
     keys = figures.main([str(a), "--solved=n3", f"--init={init}", f"--keys={kf}"])["keys"]
     assert keys == ["a", "b"]
@@ -755,23 +804,25 @@ def test_cost(tmp_path: Path):
     root = tmp_path / "h3"
     tree(root)
     acc, rep = h3.h3(root)["h3"]
-    # 3 chains of b 100; 2 evals of 4 theorems at 200 a chain; round 1's one baseline of 3
-    # theorems at 400, a baseline a chain after; 3 chains by one next rung by 3 theorems at 1000,
-    # none in the last round; fine-tune iterations by 4 rows by 2 accumulation steps a chain
+    # 3 chains of b 100; 2 evals of 4 theorems at 200 a chain; round 1's one baseline of the 2
+    # theorems its chains solve at 400, a baseline a chain after on the 2, 2 and 3 or 3, 3 and 3
+    # or 1, 2 and 2 its chain solves; 3 chains by one next rung by 3 theorems at 1000, none in the
+    # last round; fine-tune iterations by 4 rows by 2 accumulation steps a chain
     one = [
-        {"rl": 300, "evals": 4800, "base": 1200, "probes": 9000, "calls": 15300},
-        {"rl": 300, "evals": 4800, "base": 3600, "probes": 9000, "calls": 17700},
-        {"rl": 300, "evals": 4800, "base": 3600, "probes": 0, "calls": 8700},
+        {"rl": 300, "evals": 4800, "base": 800, "probes": 9000, "calls": 14900},
+        {"rl": 300, "evals": 4800, "base": 2800, "probes": 9000, "calls": 16900},
     ]
-    for x, rows in ((acc, [0, 120, 168]), (rep, [0, 120, 144])):
+    last = {"rl": 300, "evals": 4800, "probes": 0}
+    for x, rows, b in ((acc, [0, 120, 168], 3600), (rep, [0, 120, 144], 2000)):
         assert [r["cost"]["rows"] for r in x["round"]] == rows
-        assert [{k: r["cost"][k] for k in one[0]} for r in x["round"]] == one
+        three = {**last, "base": b, "calls": 5100 + b}
+        assert [{k: r["cost"][k] for k in one[0]} for r in x["round"]] == [*one, three]
         cum = [r["cost"]["cumulative"] for r in x["round"]]
-        assert [c["calls"] for c in cum] == [15300, 33000, 41700]
+        assert [c["calls"] for c in cum] == [14900, 31800, 31800 + 5100 + b]
         assert [c["rows"] for c in cum] == [0, 120, 120 + rows[2]]
     text = h3.md(h3.h3(root))
-    assert "| 100 | 4800 | 3600 | 0 | 168 | 8700 | 41700 | 288 |" in text
-    assert "| 100 | 4800 | 3600 | 0 | 144 | 8700 | 41700 | 264 |" in text
+    assert "| 100 | 4800 | 3600 | 0 | 168 | 8700 | 40500 | 288 |" in text
+    assert "| 100 | 4800 | 2000 | 0 | 144 | 7100 | 38900 | 264 |" in text
 
 
 def test_chain_refuses(tmp_path: Path):
@@ -832,6 +883,22 @@ def test_chain_refuses(tmp_path: Path):
         shutil.rmtree(root / "replace-3" / "sft-1")
         edit(root / "replace-3" / "round.json", ch(1, sft=None, data=rounds.NONE))
 
+    def regroup(root: Path) -> None:
+        # seed 2's rl run and its own start's baseline alike, so the draw holds
+        for n in ("rl-2", "base-n3-2"):
+            edit(root / "accumulate-3" / n / "run.json", lambda r: r["config"].update(group=8))
+
+    def unbased(root: Path) -> None:
+        shutil.rmtree(root / "round-2" / "base-n2-long-0")
+        edit(root / "round-2" / "round.json", ch(0, base=None))
+
+    def unsolved(root: Path) -> None:
+        # seed 0 of replace-3, its own start's one chain, solving none at its last eval
+        edit(
+            root / "replace-3" / "rl-0" / "run.json",
+            lambda r: r["evals"][-1]["theorem"]["a"].update(c=0),
+        )
+
     def share(root: Path) -> None:
         # rl-1's last policy rl-0's
         d = root / "round-1"
@@ -879,9 +946,14 @@ def test_chain_refuses(tmp_path: Path):
         ),
         (uncard, RuntimeError, "h3-replace-3-0.jsonl: 20 rows, sha256 "),
         (
-            rw(at("accumulate-3", "rl-2", "run.json"), lambda r: r["config"].update(group=8)),
+            regroup,
             ValueError,
             "accumulate-3/rl-2: other config than its variant's",
+        ),
+        (
+            rw(at("accumulate-3", "rl-2", "run.json"), lambda r: r["config"].update(group=8)),
+            ValueError,
+            "accumulate-3/rl-2: its baseline of other config: group",
         ),
         (rename, ValueError, "accumulate-4 without accumulate-3"),
         (fourth, ValueError, "accumulate-4: round 4, the ladder has 3 rungs"),
@@ -937,9 +1009,17 @@ def test_chain_refuses(tmp_path: Path):
         ),
         (share, ValueError, ", not the last policy of seed 1's rl run"),
         (
-            rw(at("round-2", "round.json"), ch(0, base=None)),
+            rw(at("round-2", "round.json"), ch(0, rl=None)),
             ValueError,
-            "round-2: seed 0 without its rl run or baseline",
+            "round-2: seed 0 without its rl run",
+        ),
+        # a start's chains solving with no baseline, or solving none with one, or one off a list
+        (unbased, ValueError, "round-2: seeds [0] solve a, b, no baseline"),
+        (unsolved, ValueError, "replace-3/base-n3-0: a baseline, seeds [0] solve none"),
+        (
+            rw(at("round-1", "base-n2-0", "run.json"), lambda r: r.pop("eval_keys")),
+            ValueError,
+            "round-1/base-n2-0: a baseline on no listed keys",
         ),
         (
             rw(
@@ -958,19 +1038,25 @@ def test_chain_refuses(tmp_path: Path):
             f"round-2/base-n2-long-0: bucket n2-long, init sha256 {'1' * 64}, not the rung from "
             "seed 0's start",
         ),
+        # a baseline's config its chain's rl run's, as figures draws it
         (
             rw(at("accumulate-3", "base-n3-0", "run.json"), lambda r: r["config"].update(group=8)),
             ValueError,
-            "accumulate-3/base-n3-0: other config than its variant's",
+            "accumulate-3/rl-0: its baseline of other config: group",
         ),
-        # one take per bucket: the n3 probes of round 2 sample the theorems round 3 trains on
         (
             rw(
                 at("accumulate-3", "base-n3-1", "run.json"),
                 lambda r: r["config"].update(eval_take=4),
             ),
             ValueError,
-            "accumulate-3/base-n3-1: eval take 4 on n3, its variant's 0",
+            "accumulate-3/rl-1: its baseline of other config: eval_take",
+        ),
+        # one take per bucket: the n3 probes of round 2 sample the theorems round 3 trains on
+        (
+            rw(at("round-2", "next-n3-1", "run.json"), lambda r: r["config"].update(eval_take=4)),
+            ValueError,
+            "round-2/next-n3-1: eval take 4 on n3, its variant's 0",
         ),
         (
             rw(at("round-2", "next-n3-2", "run.json"), lambda r: r["config"].update(p_samples=999)),
@@ -1067,6 +1153,95 @@ def test_chain_refuses(tmp_path: Path):
         f(root)
         with pytest.raises(err, match=re.escape(msg)):
             h3.h3(root)
+
+
+def test_h3_baseline_draw(tmp_path: Path):
+    # a baseline drawn at another seed, in another chunk or on another gpu than its chains' rl
+    # runs refused, as figures refuses an h1 one
+    p = Path("round-1", "base-n2-0", "run.json")
+    for i, (f, msg) in enumerate(
+        (
+            (lambda r: r.update(seed=7), "round-1/rl-0: its baseline at seed 7, not 0"),
+            (
+                lambda r: r["config"].update(eval_chunk=1024),
+                "round-1/rl-0: its baseline in chunks of 1024, not 200",
+            ),
+            (lambda r: r.update(gpu="other"), "round-1/rl-0: gpu None, its baseline's other"),
+        )
+    ):
+        root = tmp_path / str(i) / "h3"
+        root.parent.mkdir()
+        tree(root)
+        edit(root / p, f)
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.h3(root)
+    # the chains of one start name its one baseline
+    root = tmp_path / "both"
+    tree(root, empty={("replace-3", 0), ("replace-3", 2)})
+    edit(root / "replace-3" / "round.json", lambda r: r["chains"][2].update(base=None))
+    b = str(root / "replace-3" / "base-n3-0")
+    msg = f"replace-3: seeds [0, 2] of one start name baselines {sorted(['None', b])}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root)
+    # round 1 solving none: no baseline, each chain 0 as figures counts it, missing cells
+    root = tmp_path / "none"
+    tree(root, {"round-1": (0, 0, 0)})
+    assert not list((root / "round-1").glob("base-*"))
+    r1 = h3.h3(root)["h3"][0]["round"][0]
+    assert [(z["N"], z["bounded"], z["both"]) for z in r1["reach"]["rows"]] == [(None, None, 0)] * 3
+    assert (r1["reach"]["found"], r1["cost"]["base"]) == (0, 0)
+    row = "| 1 | 0 | 0 | 100 | 0.000 | 0.333 | 0.000 | missing | missing | 0 |"
+    assert row in h3.md(h3.h3(root))
+
+
+def test_collapse(tmp_path: Path):
+    # each fine-tune's last validation loss against round 1's start's at its best eval: rising
+    # over rounds flags collapse, flat does not, nor a rise below the round before's
+    root = tmp_path / "flat"
+    tree(root)
+    for x in h3.h3(root)["h3"]:
+        r1, r2, r3 = x["round"]
+        assert (r1["collapse"], r1["collapsed"]) == (None, None)
+        for r in (r2, r3):
+            assert r["collapse"] == {"mean": 0.0, "low": 0.0, "high": 0.0}
+            assert r["collapsed"] is False
+    rise = {"round-2": (1.19, 1.2, 1.21), "accumulate-3": (1.49, 1.5, 1.51)}
+    rise["replace-3"] = (1.09, 1.1, 1.11)
+    root = tmp_path / "rise"
+    tree(root, loss=rise)
+    acc, rep = h3.h3(root)["h3"]
+    for x in (acc, rep):
+        for r in x["round"][1:]:
+            assert r["collapse"] == h2.interval([v - VAL for v in rise[r["dir"]]])
+    assert [r["collapsed"] for r in acc["round"]] == [None, True, True]
+    # above 0, below round 2's
+    assert [r["collapsed"] for r in rep["round"]] == [None, True, False]
+    text = h3.md(h3.h3(root))
+    assert "| not measured | not measured | 100 |" in text
+    assert "| 0.200 [0.175, 0.225] | yes | 100 |" in text
+    assert "| 0.100 [0.075, 0.125] | no | 100 |" in text
+    # a chain without a fine-tune counts 0
+    root = tmp_path / "empty"
+    tree(root, loss=rise, empty={("replace-3", 1)})
+    r3 = h3.h3(root)["h3"][1]["round"][2]
+    a, _, c = rise["replace-3"]
+    assert r3["collapse"] == h2.interval([a - VAL, 0.0, c - VAL])
+    # two chains: not measured, nor the round after
+    root = tmp_path / "two"
+    tree(root, TWO, loss=rise)
+    for x in h3.h3(root)["h3"]:
+        assert [(r["collapse"], r["collapsed"]) for r in x["round"]] == [(None, None)] * 3
+    # round 1's start's run file of another checkpoint or validation file refused
+    p = tmp_path / "run.json"
+    init = tmp_path / "rise-sft-m.pt"
+    edit(p, lambda r: r["data"]["val"].update(sha256=sha("other")))
+    msg = f"round-2/sft-0: validation sha256 {sha('val.jsonl')}, round 1's start's {sha('other')}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(tmp_path / "rise")
+    edit(p, lambda r: r.update(checkpoint_sha256=sha("x")))
+    msg = f"{p}: checkpoint sha256 {sha('x')}, round 1's init {digest(init)}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(tmp_path / "rise")
 
 
 def test_main(tmp_path: Path):

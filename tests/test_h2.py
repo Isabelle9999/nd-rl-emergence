@@ -6,6 +6,7 @@ data"""
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -81,10 +82,11 @@ def write(root: Path, name: str, r: dict[str, Any]) -> None:
 @pytest.fixture(autouse=True)
 def base(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     # the base run behind INIT, at the end of its schedule, and its checkpoint, the one sup
-    # records, from a directory of its own
+    # records and the one the run file left, from a directory of its own
     monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
     cfg = {"max_epochs": 10, "max_iters": 100, "lr_decay_iters": 100}
     r = {"config": cfg, "clean": True, "stopped": "max_iters", "epochs": 10.0}
+    r["checkpoint_sha256"] = sha("sft-m")
     write(Path(), str(Path(INIT).parent), r)
     Path(INIT).write_bytes(b"sft-m")
 
@@ -501,7 +503,8 @@ def test_init_differs(tmp_path: Path):
     s = json.loads(p.read_text(encoding="utf-8"))
     other = Path("runs/other/ckpt.pt")
     other.parent.mkdir()
-    (other.parent / "run.json").write_bytes((Path(INIT).parent / "run.json").read_bytes())
+    b = json.loads((Path(INIT).parent / "run.json").read_text(encoding="utf-8"))
+    (other.parent / "run.json").write_text(json.dumps({**b, "checkpoint_sha256": sha("other")}))
     other.write_bytes(b"other")
     p.write_text(json.dumps({**s, "config": {**s["config"], "init": str(other)}}), "utf-8")
     with pytest.raises(ValueError, match="supervised runs from 2 init checkpoints"):
@@ -541,3 +544,19 @@ def test_other_train_data(tmp_path: Path):
             h2.h2(tmp_path)
         p.write_text(json.dumps(s), "utf-8")
     assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["none", "rl"]
+
+
+def test_base_run_digest(tmp_path: Path):
+    # the base run file beside the checkpoint, retrained since or of another checkpoint: its
+    # recorded digest not the one the fine-tune started from
+    tree(tmp_path, ("rl",), 1)
+    q = Path(INIT).parent / "run.json"
+    b = json.loads(q.read_text(encoding="utf-8"))
+    for got in (sha("retrained"), None):
+        q.write_text(json.dumps({**b, "checkpoint_sha256": got}), "utf-8")
+        msg = f"h2-rl-0-n3: its base run {q} left checkpoint sha256 {got}, the fine-tune "
+        msg += sha("sft-m")
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h2.h2(tmp_path)
+    q.write_text(json.dumps(b), "utf-8")
+    assert [x["arm"] for x in h2.h2(tmp_path)["h2"]] == ["rl"]

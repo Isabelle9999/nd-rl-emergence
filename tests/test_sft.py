@@ -256,6 +256,7 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "deterministic",
         "versions",
         "checkpoint",
+        "checkpoint_sha256",
         "train_loss",
         "val_loss",
         "best_iter",
@@ -308,6 +309,8 @@ def test_run_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["best_iter"] == best["iter"]
     assert run["best_val_loss"] == best["val"]
     assert run["checkpoint"] == str(out / "ckpt.pt")
+    # the digest of the checkpoint it leaves
+    assert run["checkpoint_sha256"] == hashlib.sha256((out / "ckpt.pt").read_bytes()).hexdigest()
     ck = torch.load(run["checkpoint"])
     assert ck["iter_num"] == run["best_iter"]
     assert ck["best_val_loss"] == run["best_val_loss"]

@@ -114,6 +114,24 @@ def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
     return runs, skipped
 
 
+def draw_ok(name: str, base: Run, rl: Run, mode: str = "rl") -> None:
+    # its draw fixed before rl results: seed 0, the overlay's chunk, the rl rung's config but the
+    # overlay and the init path, paired by content, pair tying rft's to it, and the rung's system
+    if base["seed"] != 0:
+        raise ValueError(f"{name}: its baseline at seed {base['seed']}, not 0")
+    ch, want = base["config"].get("eval_chunk"), chunk()
+    if ch != want:
+        raise ValueError(f"{name}: its baseline in chunks of {ch}, not {want}")
+    free = (*OVER, "init")
+    xc, rc = ({y: v for y, v in z["config"].items() if y not in free} for z in (base, rl))
+    if mode == "rl" and xc != rc:
+        ks = sorted(y for y in xc.keys() | rc.keys() if xc.get(y) != rc.get(y))
+        raise ValueError(f"{name}: its baseline of other config: {', '.join(ks)}")
+    for y in SYSTEM:
+        if base.get(y) != rl.get(y):
+            raise ValueError(f"{name}: {y} {rl.get(y)}, its baseline's {base.get(y)}")
+
+
 def rungs(
     runs: Sequence[tuple[str, Run]], mode: str = "rl"
 ) -> list[tuple[str, str, list[tuple[Run, Run | None]]]]:
@@ -153,22 +171,7 @@ def rungs(
         if x is not None and x["data"][b]["sha256"] != d:
             raise ValueError(f"{name}: {b} sha256 {d}, its baseline's {x['data'][b]['sha256']}")
         if x is not None:
-            # its draw fixed before rl results: seed 0, the overlay's chunk, the rl rung's config
-            # but the overlay and the init path, paired by content, pair tying rft's to it, and
-            # the rung's system
-            if x["seed"] != 0:
-                raise ValueError(f"{name}: its baseline at seed {x['seed']}, not 0")
-            ch, want = x["config"].get("eval_chunk"), chunk()
-            if ch != want:
-                raise ValueError(f"{name}: its baseline in chunks of {ch}, not {want}")
-            free = (*OVER, "init")
-            xc, rc = ({y: v for y, v in z["config"].items() if y not in free} for z in (x, r))
-            if mode == "rl" and xc != rc:
-                ks = sorted(y for y in xc.keys() | rc.keys() if xc.get(y) != rc.get(y))
-                raise ValueError(f"{name}: its baseline of other config: {', '.join(ks)}")
-            for y in SYSTEM:
-                if x.get(y) != r.get(y):
-                    raise ValueError(f"{name}: {y} {r.get(y)}, its baseline's {x.get(y)}")
+            draw_ok(name, x, r, mode)
         groups.setdefault((b, k[1]), []).append((r, x))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]
@@ -222,10 +225,12 @@ def union(runs: Sequence[tuple[str, Run]], bucket: str, init: str) -> tuple[list
     return [n for n, _ in rs], sorted(ks)
 
 
-def solved_keys(root: Path, bucket: str, init: str) -> Run:
+def solved_keys(
+    root: Path, bucket: str, init: str, seeds: Sequence[int] = tuple(range(SEEDS))
+) -> Run:
     # the keys file, after the checks the h1 table runs: load, so an unfinished run is refused,
-    # rungs, pair on the rung's rft rung, the contract's seeds; n the samples per theorem
-    # family-wise over the keys at the rung's largest budget
+    # rungs, pair on the rung's rft rung, the seeds given, the contract's by default; n the
+    # samples per theorem family-wise over the keys at the rung's largest budget
     runs = load(root)[0]
     # a rung with no rl run refused here
     names, keys = union(runs, bucket, init)
@@ -234,8 +239,8 @@ def solved_keys(root: Path, bucket: str, init: str) -> Run:
     pair(rl, [x for x in rungs(runs, "rft") if (x[2][0][0]["config"]["bucket"], x[1]) == k])
     ((label, _, g),) = rl
     got = sorted(r["seed"] for r, _ in g)
-    if got != list(range(SEEDS)):
-        raise ValueError(f"{label}: seeds {got}, the contract's {list(range(SEEDS))}")
+    if got != list(seeds):
+        raise ValueError(f"{label}: seeds {got}, the contract's {list(seeds)}")
     if not keys:
         raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
     b = max(SAMPLES_PER_CALL * r["B"] for r, _ in g)
@@ -250,6 +255,18 @@ def solved_keys(root: Path, bucket: str, init: str) -> Run:
         "keys": keys,
         "n": need(len(keys), b),
     }
+
+
+def keys(
+    root: Path, bucket: str, init: str, out: Path, seeds: Sequence[int] = tuple(range(SEEDS))
+) -> Run | None:
+    # the keys file written; none solved, none and no file
+    if not union(load(root)[0], bucket, init)[1]:
+        return None
+    x = solved_keys(root, bucket, init, seeds)
+    # bytes, so line ends do not depend on the platform
+    out.write_bytes((json.dumps(x, indent=2) + "\n").encode())
+    return x
 
 
 def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None = None) -> Run:
@@ -577,9 +594,9 @@ def main(argv: Sequence[str] | None = None) -> Run:
     if args.solved is not None:
         if args.init is None or args.keys is None or args.out is not None:
             a.error("--solved takes --init and --keys, not --out")
-        x = solved_keys(args.runs, args.solved, args.init)
-        # bytes, so line ends do not depend on the platform
-        args.keys.write_bytes((json.dumps(x, indent=2) + "\n").encode())
+        x = keys(args.runs, args.solved, args.init, args.keys)
+        if x is None:
+            raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
         return x
     if args.out is None:
         a.error("the following arguments are required: --out")

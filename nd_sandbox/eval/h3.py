@@ -1,10 +1,12 @@
 """the h3 table, figure and saturation analysis from the run files of the round driver: per variant
 its rounds from 1 in order, round t on rung t, each seed an independent chain, each round checked
 before any number: its round file finished and clean, nothing changed but the card, its runs at its
-commit and exactly the ones its chains name, each chain's rl run and baseline from its start on the
-round's rung and its probe from its rl run's last policy on the next, one config per role in every
-round but seed, output, init, bucket and take, one take per bucket, the probes at the round's
-p_next, one set of data digests, the runs each chain read unchanged, each chain's supervised run
+commit and exactly the ones its chains name, each chain's rl run from its start on the round's rung
+and its probe from its rl run's last policy on the next, per start one baseline on the rung after
+rl, its draw as h1's, on the rl-test theorems its chains solve, or none when they solve none, one
+config per role in every round but seed, output, init, bucket and take, a baseline's keys and
+samples too, one take per bucket, the probes at the round's p_next, one set of data digests, the
+runs each chain read unchanged, each chain's supervised run
 fine-tuned from round 1's init at its seed and the contract's share and passes on its carded
 discoveries, of one config and one training and validation file in every round, or with no
 discoveries none and its start round 1's init; the h1 rung runs of any control directory from
@@ -14,9 +16,11 @@ rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% 
 contract's seeds, the chains that reached the round's rung as h1 has it against their own start's
 baseline and those that plateaued, each as a fraction of chains, and the plateaued chains whose
 policy of the round before has p on the rung below SATURATION / B, with the exact upper bound
-beside it; per variant the chains that compounded, reaching their rung at every round to ROUNDS
-with discoveries at every round from 2, and their rungs per round; the checker calls and fine-tune
-rows per round and cumulative
+beside it; from round 2 collapse, each chain's fine-tune's last validation loss less round 1's
+start's at its best eval with a 95% t interval, and collapsed when that lies above 0 and its mean
+above the round before's; per variant the chains that compounded, reaching their rung at every
+round to ROUNDS with discoveries at every round from 2, and their rungs per round; the checker
+calls and fine-tune rows per round and cumulative
 
 python -m nd_sandbox.eval.h3 <runs dir> --out=<dir> [--control <h1 runs dir> ...]"""
 
@@ -62,6 +66,8 @@ COLUMNS = (
     "plateaued",
     "saturated",
     "bound below",
+    "collapse",
+    "collapsed",
     "B",
     "eval samples",
     "baseline samples",
@@ -124,8 +130,8 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
     if seeds != list(range(len(chs))):
         raise ValueError(f"{d.name}: chains of seeds {seeds}, not their places")
     for x in chs:
-        if not (x["rl"] and x["base"]):
-            raise ValueError(f"{d.name}: seed {x['seed']} without its rl run or baseline")
+        if not x["rl"]:
+            raise ValueError(f"{d.name}: seed {x['seed']} without its rl run")
     try:
         runs, skip = figures.load(d)
     except ValueError as e:
@@ -134,7 +140,7 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
     sub = sorted(Path(x["sft"]).name for x in chs if x["sft"])
     if skip != sub:
         raise ValueError(f"{d.name}: run files without first events {skip}, not {sub}")
-    bn = {Path(x["base"]).name for x in chs}
+    bn = {Path(x["base"]).name for x in chs if x["base"]}
     got = {
         "rl": [n for n, x in runs if x["config"]["max_steps"] > 0],
         "base": [n for n, x in runs if x["config"]["max_steps"] == 0 and n in bn],
@@ -158,8 +164,8 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
     first = rounds.state(where(root, v, 1))["init"]["sha256"]
     out: list[Run] = []
     for k, x in enumerate(chs):
-        n, bs = Path(x["rl"]).name, Path(x["base"]).name
-        y, b, h = by[n], by[bs], x["start"]["sha256"]
+        n, h = Path(x["rl"]).name, x["start"]["sha256"]
+        y = by[n]
         if y["seed"] != k:
             raise ValueError(f"{d.name}/{n}: seed {y['seed']}, its chain's {k}")
         if y["config"]["bucket"] != rung:
@@ -170,12 +176,20 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
             raise ValueError(
                 f"{d.name}/{n}: init sha256 {y['init']['sha256']}, seed {k}'s start {h}"
             )
-        # the start itself on the rung
-        if (b["config"]["bucket"], b["init"]["sha256"]) != (rung, h):
-            raise ValueError(
-                f"{d.name}/{bs}: bucket {b['config']['bucket']}, init sha256 "
-                f"{b['init']['sha256']}, not the rung from seed {k}'s start"
-            )
+        # the start itself on the rung, on listed keys
+        base: tuple[str, Run] | None = None
+        if x["base"]:
+            bs = Path(x["base"]).name
+            base = (bs, by[bs])
+            b = base[1]
+            if (b["config"]["bucket"], b["init"]["sha256"]) != (rung, h):
+                raise ValueError(
+                    f"{d.name}/{bs}: bucket {b['config']['bucket']}, init sha256 "
+                    f"{b['init']['sha256']}, not the rung from seed {k}'s start"
+                )
+            if "eval_keys" not in b:
+                raise ValueError(f"{d.name}/{bs}: a baseline on no listed keys")
+            figures.draw_ok(f"{d.name}/{n}", b, y)
         ps = [(Path(p).name, by[Path(p).name]) for p in x["next"]]
         if [z["config"]["bucket"] for _, z in ps] != nxt:
             got_b = [z["config"]["bucket"] for _, z in ps]
@@ -202,7 +216,7 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                     raise ValueError(
                         f"{d.name}: {p.parent.name}/{p.name}/{f} changed since it was read"
                     )
-        c = {"seed": k, "rl": (n, y), "base": (bs, b), "next": ps, "sft": None, "rows": 0}
+        c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "sft": None, "rows": 0}
         out.append(c)
         if t == 1:
             if x["sft"] is not None or x["data"] is not None or h != r["init"]["sha256"]:
@@ -241,6 +255,24 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
             )
         sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
         c.update(sft=(sn, s), rows=w["rows"])
+    # per start one baseline or none, none only when its chains solve no rl-test theorem at
+    # their last eval; each chain's want those keys, as h1 reads them
+    starts: dict[str, list[int]] = {}
+    for x in chs:
+        starts.setdefault(x["start"]["sha256"], []).append(x["seed"])
+    for ks in starts.values():
+        names = sorted({str(chs[k]["base"]) for k in ks})
+        if len(names) > 1:
+            raise ValueError(f"{d.name}: seeds {ks} of one start name baselines {names}")
+        # the init path the first chain's rl run was given, as the driver lists the keys
+        want = figures.union(runs, rung, out[ks[0]]["rl"][1]["config"]["init"])[1]
+        b = out[ks[0]]["base"]
+        if b is None and want:
+            raise ValueError(f"{d.name}: seeds {ks} solve {', '.join(want)}, no baseline")
+        if b is not None and not want:
+            raise ValueError(f"{d.name}/{b[0]}: a baseline, seeds {ks} solve none")
+        for k in ks:
+            out[k]["want"] = want
     return r, out
 
 
@@ -312,10 +344,11 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                 raise ValueError(f"{d.name}: other round config than its variant's")
             # every run once, round 1's one baseline too
             role = {
-                m: (k, x)
+                p[0]: (k, p[1])
                 for ch in chs
-                for k, (m, x) in [("rl", ch["rl"]), ("base", ch["base"])]
-                + [("next", p) for p in ch["next"]]
+                for k, p in [("rl", ch["rl"]), ("base", ch["base"])]
+                + [("next", q) for q in ch["next"]]
+                if p is not None
             }
             for m, (k, x) in role.items():
                 c = x["config"]
@@ -324,7 +357,9 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                         f"{d.name}/{m}: {c['p_samples']} samples, the round's p_next "
                         f"{r['config']['p_next']}"
                     )
-                same = {a: y for a, y in c.items() if a not in (*FREE, *RUNG)}
+                # a baseline's keys and samples per start, left to draw_ok and h1
+                free = (*FREE, *RUNG, *(figures.OVER if k == "base" else ()))
+                same = {a: y for a, y in c.items() if a not in free}
                 if cfg.setdefault(k, same) != same:
                     raise ValueError(f"{d.name}/{m}: other config than its variant's")
                 b, e = c["bucket"], c["eval_take"]
@@ -354,8 +389,14 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
             ks = ("solved", "start", "accepted any")
             iv = {k: h2.interval([m[k] for m in ms]) if ok else None for k in ks}
             # reached: the rung's rl-test theorems bounded by the chain's own start's baseline at
-            # n of at least b, then solved; a plateau where none is
-            hs = [figures.h1(ch["rl"][1], ch["base"][1]) for ch in chs]
+            # n of at least b, its keys its start's chains' solved, then solved; a plateau where
+            # none is; a start's chains solving none 0 without a baseline, as figures.rows has it
+            hs = [
+                figures.h1(ch["rl"][1], ch["base"][1], want=ch["want"])
+                if ch["base"]
+                else {**figures.h1(ch["rl"][1], None), "both": 0}
+                for ch in chs
+            ]
             reach = figures.found(hs)
             flat = None if reach["found"] is None else [z["seed"] for z in hs if z["both"] == 0]
             plateau = {
@@ -385,7 +426,7 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                 good = good and all(y["point"] is not None for y in g)
                 nx = {"rung": nxt[0], "kind": kind(nxt[0]), "runs": g, "measured": good}
             # one checker call per rollout and per eval, baseline or probe sample
-            bases = list({ch["base"][0]: ch["base"] for ch in chs}.values())
+            bases = list({ch["base"][0]: ch["base"] for ch in chs if ch["base"]}.values())
             cost: Run = {
                 "rl": sum(ch["rl"][1]["B"] for ch in chs),
                 "evals": samples([ch["rl"] for ch in chs]),
@@ -408,8 +449,11 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                     k = "rl" if y["config"]["max_steps"] > 0 else "base"
                     yn = f"control {k} on {rung} at seed {y['seed']}"
                     c = y["config"]
-                    same = {a: w for a, w in c.items() if a not in (*FREE, *RUNG, "eval_keys")}
-                    ref = {a: w for a, w in cfg[k].items() if a != "eval_keys"}
+                    # a baseline's keys and samples left to h1; with no round baseline, take,
+                    # data and init alone
+                    free = (*FREE, *RUNG, *(figures.OVER if k == "base" else ("eval_keys",)))
+                    same = {a: w for a, w in c.items() if a not in free}
+                    ref = {a: w for a, w in cfg.get(k, same).items() if a not in free}
                     data = {a: w["sha256"] for a, w in y["data"].items()}
                     if (same, c["eval_take"], data) != (ref, take[rung], cfg["data"]):
                         raise ValueError(f"{yn}: other config, take or data than the round's")
@@ -418,6 +462,34 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                         raise ValueError(f"{yn}: init sha256 {h}, round 1's {first}")
                 g = figures.found(figures.rows(gs, want))
                 ctrl = {"seeds": len(gs), "found": g["found"], "fraction": g["fraction"]}
+            # collapse: each chain's fine-tune's last validation loss less round 1's start's at
+            # its best eval, on one validation file, 0 without a fine-tune; collapsed when wholly
+            # above 0 and above the round before's, 0 at round 2; none at round 1
+            col = up = None
+            if t >= 2:
+                i = rounds.state(where(root, v, 1))["init"]
+                p = Path(i["path"]).parent / "run.json"
+                s0 = json.loads(p.read_text(encoding="utf-8"))
+                if s0.get("checkpoint_sha256") != i["sha256"]:
+                    raise ValueError(
+                        f"{p}: checkpoint sha256 {s0.get('checkpoint_sha256')}, round 1's init "
+                        f"{i['sha256']}"
+                    )
+                v0 = next(e["val"] for e in s0["evals"] if e["iter"] == s0["best_iter"])
+                ds: list[float] = []
+                for ch in chs:
+                    if ch["sft"] is None:
+                        ds.append(0.0)
+                        continue
+                    sn, s = ch["sft"]
+                    a, w = s["data"]["val"]["sha256"], s0["data"]["val"]["sha256"]
+                    if a != w:
+                        raise ValueError(f"{sn}: validation sha256 {a}, round 1's start's {w}")
+                    ds.append(s["evals"][-1]["val"] - v0)
+                col = h2.interval(ds) if ok else None
+                last = rs[-1]["collapse"] if t > 2 else {"mean": 0.0}
+                if col is not None and last is not None:
+                    up = col["low"] > 0 and col["mean"] > last["mean"]
             rs.append(
                 {
                     "t": t,
@@ -433,6 +505,8 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                     "reach": reach,
                     "plateau": plateau,
                     "saturation": sat,
+                    "collapse": col,
+                    "collapsed": up,
                     "cost": cost,
                     "next": nx,
                     "control": ctrl,
@@ -498,8 +572,9 @@ def md(f: Run) -> str:
                 f"{r['rows']} | {h2.cell(r['solved'], 3)} | {h2.cell(r['accepted any'], 3)} | "
                 f"{h2.cell(r['start'], 3)} | {part(r['reach']['found'], r['seeds'])} | "
                 f"{part(r['plateau']['found'], r['seeds'])} | {sat} | {bnd} | "
-                f"{r['runs'][0]['B']} | {c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | "
-                f"{c['calls']} | {c['cumulative']['calls']} | {c['cumulative']['rows']} |"
+                f"{h2.cell(r['collapse'], 3)} | {flag(r['collapsed'])} | {r['runs'][0]['B']} | "
+                f"{c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | {c['calls']} | "
+                f"{c['cumulative']['calls']} | {c['cumulative']['rows']} |"
             )
         # beside each round's reach, the h1 runs' on its rung
         out += ["", *head(CONTROL)]
@@ -513,8 +588,9 @@ def md(f: Run) -> str:
         for r in x["round"]:
             out += [
                 f"| {r['t']} | {m['seed']} | {m['rows']} | {m['B']} | {m['solved']:.3f} | "
-                f"{m['accepted any']:.3f} | {m['start']:.3f} | {z['N']} | {z['bounded']} | "
-                f"{z['both']} |"
+                f"{m['accepted any']:.3f} | {m['start']:.3f} | "
+                + " | ".join("missing" if z[k] is None else str(z[k]) for k in PER[-3:])
+                + " |"
                 for m, z in zip(r["runs"], r["reach"]["rows"], strict=True)
             ]
         out += ["", *head(NEXT)]

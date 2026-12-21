@@ -362,6 +362,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "dtype": dt,
         **env,
         "checkpoint": str(ckpt),
+        "checkpoint_sha256": None,
         "train_loss": None,
         "val_loss": None,
         "best_iter": None,
@@ -404,6 +405,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                     },
                     ckpt,
                 )
+                run["checkpoint_sha256"] = hashlib.sha256(ckpt.read_bytes()).hexdigest()
         if it == c["max_iters"]:
             run["epochs"] = it * per / c["train_size"]
             run["stopped"] = "max_iters"

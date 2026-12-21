@@ -1046,3 +1046,25 @@ def test_chunk_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     p.write_text("eval_chunk = 7\n", encoding="utf-8")
     monkeypatch.setattr(figures, "CONFIG", p)
     assert figures.chunk() == 7
+
+
+def test_keys_per_start(tmp_path: Path):
+    # one chain's start: its rung of seed 1 alone, the seeds given; none solved, no file
+    write(tmp_path / "one", "rl-1", rl(1))
+    out = tmp_path / "keys.json"
+    with pytest.raises(ValueError, match=re.escape("n2: seeds [1], the contract's [0, 1, 2]")):
+        figures.keys(tmp_path / "one", "n2", INIT, out)
+    assert not out.exists()
+    got = figures.keys(tmp_path / "one", "n2", INIT, out, (1,))
+    assert got == figures.solved_keys(tmp_path / "one", "n2", INIT, [1])
+    assert got is not None
+    assert got["keys"] == ["a", "b"]
+    assert out.read_bytes() == (json.dumps(got, indent=2) + "\n").encode()
+    none = {**RL, "a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0)}
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    write(tmp_path / "none", "rl-1", make(1, [(0, zero), (BUDGET, none)]))
+    other = tmp_path / "other.json"
+    assert figures.keys(tmp_path / "none", "n2", INIT, other, (1,)) is None
+    assert not other.exists()
+    with pytest.raises(ValueError, match="no rl-test theorem solved, h1 is 0 without a baseline"):
+        figures.solved_keys(tmp_path / "none", "n2", INIT, (1,))

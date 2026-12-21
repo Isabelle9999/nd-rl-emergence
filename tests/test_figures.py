@@ -3,6 +3,7 @@ driver's shape: the counts, the points, the classes and medians, the svg, the co
 
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,9 @@ from nd_sandbox.eval import contract, figures
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
 from nd_sandbox.eval.passk import estimate
 from nd_sandbox.model import sft
+from nd_sandbox.rl import grpo
 
+CONFIGS = Path(__file__).parent.parent / "configs"
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
 BUDGET = 10_000
@@ -38,8 +41,10 @@ def make(
     init: str = INIT,
     first: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # one eval per step; a single eval is a baseline; digests of the init path and bucket name
+    # one eval per step; a single eval is a baseline, in configs/baseline.py's chunk; digests of
+    # the init path and bucket name
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
+    c |= {"eval_chunk": figures.CHUNK} if len(evals) == 1 else {}
     return {
         "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
@@ -212,7 +217,10 @@ def test_one_config_per_rung(tmp_path: Path):
     r0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/a"}
     ablated = rl(1)
     ablated["config"] |= {"kl": 0.01, "rho": 1.0, "temperature": 1.2, "out_dir": "runs/b"}
-    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+    # the rung's config under the overlay
+    b0 = base(BUDGET)
+    b0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
+    for name, r in (("base", b0), ("rl-0", r0), ("rl-1", ablated)):
         write(tmp_path / "ablated", name, r)
     with pytest.raises(ValueError, match="rl-1: other config than its rung's"):
         figures.figures(tmp_path / "ablated")
@@ -220,7 +228,7 @@ def test_one_config_per_rung(tmp_path: Path):
     ablated["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
     r2 = rl(2)
     r2["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/c"}
-    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
+    for name, r in (("base", b0), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
         write(tmp_path / "same", name, r)
     (x,) = figures.figures(tmp_path / "same")["h1"]
     assert (x["seeds"], x["found"]) == (3, 3)
@@ -500,6 +508,62 @@ def test_baseline_digest_mismatch(tmp_path: Path):
         figures.figures(tmp_path / "bad")
 
 
+def test_baseline_draw_fixed(tmp_path: Path):
+    # the review's probe: a baseline rerun after rl at seed 7, b drawn with none accepted, read
+    # as found at every seed; another chunk, config or system refused too
+    def rung(d: str, b: dict[str, Any], *extra: tuple[str, dict[str, Any]]) -> Path:
+        write(tmp_path / d, "base", b)
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+        for name, r in extra:
+            write(tmp_path / d, name, r)
+        return tmp_path / d
+
+    def drawn(seed: int, reached: str) -> dict[str, Any]:
+        b = base(BUDGET, seed)
+        for k, v in b["evals"][0]["theorem"].items():
+            v["c"] = int(k in reached)
+        return b
+
+    (x,) = figures.figures(rung("valid", drawn(0, "ab")))["h1"]
+    assert (x["found"], [r["both"] for r in x["rows"]]) == (0, [0, 0, 0])
+    # the overlay's keys and output free
+    ok = drawn(0, "ab")
+    ok["config"] |= {"eval_split": "rl-test", "out_dir": "runs/base-n2"}
+    assert figures.figures(rung("free", ok))["h1"] == [x]
+    with pytest.raises(ValueError, match="rl-0: its baseline at seed 7, not 0"):
+        figures.figures(rung("seed", drawn(7, "a")))
+    for d, ch in (("chunk", 200), ("nochunk", None)):
+        b = drawn(0, "a")
+        b["config"]["eval_chunk"] = ch
+        with pytest.raises(ValueError, match=f"rl-0: its baseline in chunks of {ch}, not 1024"):
+            figures.figures(rung(d, b))
+    # temperature in the config alone, as each eval records the contract's
+    for k, v in (("p_temperature", 0.5), ("eval_take", 50)):
+        b = drawn(0, "a")
+        b["config"][k] = v
+        with pytest.raises(ValueError, match=f"rl-0: its baseline of other config: {k}"):
+            figures.figures(rung(k, b))
+    for k, v in (("device", "cuda"), ("gpu", "other"), ("versions", {"torch": "0"})):
+        b = drawn(0, "a")
+        b[k] = v
+        with pytest.raises(ValueError, match=re.escape(f"rl-0: {k} {rl()[k]}, its baseline's {v}")):
+            figures.figures(rung(k, b))
+    # an rft rung's system against the same baseline
+    other = [rft(s) for s in range(SEEDS)]
+    for r in other:
+        r["gpu"] = "other"
+    d = rung("rft", drawn(0, "ab"), *((f"rft-{s}", r) for s, r in enumerate(other)))
+    with pytest.raises(ValueError, match="rft-0: gpu other, its baseline's None"):
+        figures.figures(d)
+    # the overlay over every rung's config: its keys within those free, at seed 0, its chunk
+    for c in ("rl_n2.py", "rl_n3.py", "rl_rule.py"):
+        r = sft.configure([str(CONFIGS / c)], grpo.CONFIG)
+        n = sft.configure([str(CONFIGS / c), str(CONFIGS / "baseline.py")], grpo.CONFIG)
+        assert {k for k in n if n[k] != r[k]} <= set(figures.OVER)
+        assert (n["seed"], n["eval_chunk"]) == (0, figures.CHUNK)
+
+
 def test_one_init_per_rung(tmp_path: Path):
     # two seeds from one path, the checkpoint changed between them
     write(tmp_path, "base", base(BUDGET))
@@ -704,3 +768,167 @@ def test_main(tmp_path: Path):
     ]
     with pytest.raises(ValueError, match="not a directory"):
         figures.figures(tmp_path / "nope")
+
+
+def listed(keys: dict[str, int]) -> dict[str, Any]:
+    # a baseline on listed rl-test keys, accepted counts given
+    r = make(0, [(0, {k: ("rl-test", BUDGET, c) for k, c in keys.items()})])
+    r["eval_keys"] = {"path": "keys.json", "sha256": sha("keys")}
+    return r
+
+
+def test_solved_keys(tmp_path: Path):
+    # seed 1 solves c at its last eval and e only at an earlier one; rft seed 0 solves f
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    mid = {**RL, "a": ("rl-test", 200, 0), "e": ("rl-test", 200, 150)}
+    end = {**RL, "a": ("rl-test", 200, 0), "c": ("rl-test", 200, 100), "e": ("rl-test", 200, 99)}
+    f = rft()
+    f["evals"][-1]["theorem"]["f"] = {"split": "rl-test", "n": 200, "c": 200}
+    y = rft()
+    y["config"]["init"] = y["init"]["path"] = "y"
+    runs = {
+        "base": base(BUDGET),
+        "rl-0": rl(),
+        "rl-1": make(1, [(0, zero), (5000, mid), (BUDGET, end)]),
+        "rft-0": f,
+        # another bucket, another init, an rft rung alone
+        "rule-0": make(0, [(0, zero), (BUDGET, {**RL, "g": ("rl-test", 200, 200)})], "rule"),
+        "x-0": make(0, [(0, zero), (BUDGET, {**RL, "h": ("rl-test", 200, 200)})], init="x"),
+        "y-0": y,
+    }
+    root = tmp_path / "runs"
+    for name, r in runs.items():
+        write(root, name, r)
+    assert figures.solved_keys(root, "n2", INIT) == ["a", "b", "c", "f"]
+    assert figures.solved_keys(root, "rule", INIT) == ["a", "b", "g"]
+    assert figures.solved_keys(root, "n2", "x") == ["a", "b", "h"]
+    with pytest.raises(ValueError, match="bucket n2, init y: no rl run"):
+        figures.solved_keys(root, "n2", "y")
+    with pytest.raises(ValueError, match="bucket n3, init x: no rl run"):
+        figures.solved_keys(root, "n3", "x")
+    # the file: bucket, init, each run with its run file's digest, the keys; no figures
+    out = tmp_path / "keys" / "n2.json"
+    out.parent.mkdir()
+    got = figures.main([str(root), "--solved=n2", f"--init={INIT}", f"--keys={out}"])
+    names = ["rft-0", "rl-0", "rl-1"]
+    sums = [hashlib.sha256((root / n / "run.json").read_bytes()).hexdigest() for n in names]
+    pairs = [[n, d] for n, d in zip(names, sums, strict=True)]
+    assert got == {"bucket": "n2", "init": INIT, "runs": pairs, "keys": ["a", "b", "c", "f"]}
+    assert out.read_bytes() == (json.dumps(got, indent=2) + "\n").encode()
+    assert [p.name for p in out.parent.iterdir()] == ["n2.json"]
+    for args in (
+        [str(root)],
+        [str(root), "--solved=n2", f"--init={INIT}"],
+        [str(root), "--solved=n2", f"--keys={out}"],
+        [str(root), "--solved=n2", f"--init={INIT}", f"--keys={out}", f"--out={tmp_path}"],
+    ):
+        with pytest.raises(SystemExit):
+            figures.main(args)
+    # an unfinished run of the rung
+    write(tmp_path / "half", "rl-0", {**rl(), "evals": rl()["evals"][:1]})
+    with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
+        figures.solved_keys(tmp_path / "half", "n2", INIT)
+
+
+def test_baseline_solved_only(tmp_path: Path):
+    # every seed solves a and b; c bounded and unsolved, sampled by the full baseline alone
+    for d, b in (("full", base(BUDGET)), ("solved", listed({"a": 0, "b": 1}))):
+        write(tmp_path / d, "base", b)
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+            write(tmp_path / d, f"rft-{s}", rft(s))
+    full, part = figures.figures(tmp_path / "full"), figures.figures(tmp_path / "solved")
+    cols = ("seed", "B", "N", "evaluated", "solved", "both")
+    for t in ("h1", "rft"):
+        (x,), (y,) = full[t], part[t]
+        for a, b in ((x, y), (x["uncovered"], y["uncovered"])):
+            assert [[r[k] for k in cols] for r in a["rows"]] == [
+                [r[k] for k in cols] for r in b["rows"]
+            ]
+            assert (a["found"], a["fraction"]) == (b["found"], b["fraction"]) == (3, 1.0)
+    # bounded over the theorems the baseline sampled, said so
+    assert [r["bounded"] for r in full["h1"][0]["rows"]] == [2, 2, 2]
+    assert [r["bounded"] for r in part["h1"][0]["rows"]] == [1, 1, 1]
+    assert [x.get("of") for t in ("h1", "rft") for x in full[t]] == [None, None]
+    assert [x.get("of") for t in ("h1", "rft") for x in part[t]] == ["solved", "solved"]
+    head = "| seed | B | N | evaluated | bounded of the solved | solved | both |"
+    note = "baseline on the rl-test theorems some seed of the rung solved"
+    a, b = figures.md(full), figures.md(part)
+    assert head not in a
+    assert note not in a
+    # both tables of both rows
+    assert b.count(head) == 4
+    assert b.count(note) == 2
+    assert "| 0 | 10000 | 10000 | 3 | 1 | 2 | 1 |" in b
+    # no ladder point: a fraction of the solved, not of every rl-test theorem
+    assert full["ladder"][0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
+    assert [x["baseline"] for x in part["ladder"]] == [None] * SEEDS
+    assert "n2 baseline reached" in figures.draw(full)[0]
+    assert "baseline reached" not in figures.draw(part)[0]
+
+
+def test_baseline_none_solved(tmp_path: Path):
+    # no seed solves an rl-test theorem: both 0 without a baseline, and no keys file
+    none = {**RL, "a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0)}
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    for s in range(SEEDS):
+        write(tmp_path, f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    f = figures.figures(tmp_path)
+    bare = {"B": BUDGET, "N": None, "evaluated": 3, "bounded": None, "solved": 0, "both": 0}
+    got = {"rows": [{"seed": s, **bare} for s in range(SEEDS)], "found": 0, "fraction": 0.0}
+    (x,) = f["h1"]
+    assert {k: x[k] for k in ("rows", "found", "fraction")} == got
+    assert x["uncovered"] == got
+    assert "both bounded and solved: 0 of 3 (0.00)" in figures.md(f)
+    out = tmp_path / "keys.json"
+    with pytest.raises(ValueError, match="no rl-test theorem solved, h1 is 0 without a baseline"):
+        figures.main([str(tmp_path), "--solved=n2", f"--init={INIT}", f"--keys={out}"])
+    assert not out.exists()
+    # one seed solving one: unmeasured without a baseline
+    write(tmp_path / "one", "rl-0", rl())
+    for s in (1, 2):
+        write(tmp_path / "one", f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    (y,) = figures.figures(tmp_path / "one")["h1"]
+    assert (y["found"], [r["both"] for r in y["rows"]]) == (None, [None] * SEEDS)
+
+
+def test_none_solved_with_baseline(tmp_path: Path):
+    # no seed solves an rl-test theorem, a full baseline present: read through it, not as 0
+    # without one
+    none = {**RL, "a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0)}
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    write(tmp_path, "base", base(BUDGET))
+    for s in range(SEEDS):
+        write(tmp_path, f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    f = figures.figures(tmp_path)
+    row = {"B": BUDGET, "N": BUDGET, "evaluated": 3, "bounded": 2, "solved": 0, "both": 0}
+    got = {"rows": [{"seed": s, **row} for s in range(SEEDS)], "found": 0, "fraction": 0.0}
+    (x,) = f["h1"]
+    assert {k: x[k] for k in ("rows", "found", "fraction")} == got
+    assert x["uncovered"] == got
+    assert "of" not in x
+    assert "| 0 | 10000 | 10000 | 3 | 2 | 0 | 0 |" in figures.md(f)
+
+
+def test_baseline_keys_refused(tmp_path: Path):
+    for d, keys, msg in (
+        ("short", {"a": 0}, "missing b, extra none"),
+        ("more", {"a": 0, "b": 1, "c": 0}, "missing none, extra c"),
+        ("both", {"a": 0, "c": 0}, "missing b, extra c"),
+    ):
+        write(tmp_path / d, "base", listed(keys))
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+        with pytest.raises(ValueError, match=f"baseline keys other than the rung's solved: {msg}"):
+            figures.figures(tmp_path / d)
+    # without the rung's keys, then a seed's solved theorem the list leaves out
+    with pytest.raises(ValueError, match="a baseline on listed keys, no solved keys of its rung"):
+        figures.h1(rl(), listed({"a": 0, "b": 1}))
+    with pytest.raises(ValueError, match="not in the baseline: b"):
+        figures.h1(rl(), listed({"a": 0}), False, ["a"])
+    # n over the theorems sampled
+    odd = listed({"a": 0, "b": 1})
+    odd["evals"][0]["theorem"]["a"]["n"] = BUDGET - 1
+    msg = rf"samples per theorem differ: \[{BUDGET - 1}, {BUDGET}\]"
+    with pytest.raises(ValueError, match=msg):
+        figures.h1(rl(), odd, False, ["a", "b"])

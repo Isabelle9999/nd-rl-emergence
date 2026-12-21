@@ -234,6 +234,11 @@ def test_refused(runs: list[Path], tmp_path: Path):
     q, tr = copy(tmp_path, p1, "short")
     put(tr, lambda r: r.update(epochs=1.0))
     refused([q], re.escape(f"{tr.parent}: 1.0 epochs, its config's max_epochs 2"))
+    # a schedule ending past its last step
+    q, tr = copy(tmp_path, p1, "decay")
+    put(tr, lambda r: r["config"].update(lr_decay_iters=100))
+    mx = json.loads(tr.read_text(encoding="utf-8"))["config"]["max_iters"]
+    refused([q], re.escape(f"{tr.parent}: lr_decay_iters 100, its max_iters {mx}"))
     # other training data in one condition
     q, tr = copy(tmp_path, p1, "data")
     put(tr, lambda r: r["data"]["val"].update(sha256="0" * 64))
@@ -326,6 +331,15 @@ def test_other_gpu(runs: list[Path], tmp_path: Path):
         q, _ = copy(tmp_path, p1, name)
         put(q, f)
         with pytest.raises(ValueError, match=re.escape(f"{q}: {match}")):
+            table.table([p0, q], 4)
+    # or trained on another gpu or library
+    for name, f, match in (
+        ("tgpu", lambda r: r.update(gpu="other"), "gpu other, its condition's other seeds None"),
+        ("tcudnn", lambda r: r["versions"].pop("cudnn"), "cudnn absent, "),
+    ):
+        q, tr = copy(tmp_path, p1, name)
+        put(tr, f)
+        with pytest.raises(ValueError, match=re.escape(f"{tr.parent}: {match}")):
             table.table([p0, q], 4)
     # alone, or every seed alike
     q, _ = copy(tmp_path, p1, "gpu1")

@@ -38,6 +38,7 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
     dirs: dict[tuple[int, ...], dict[int, Path]] = {}
     devs: dict[tuple[int, ...], str] = {}
     envs: dict[tuple[int, ...], dict[str, Any]] = {}
+    tenvs: dict[tuple[int, ...], dict[str, Any]] = {}
     # per scored file and split: its digest, samples and take
     specs: dict[tuple[str, str], tuple[str, int, int]] = {}
     cells: dict[tuple[Any, ...], dict[int, dict[str, Any]]] = {}
@@ -68,6 +69,10 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         same = {k: v for k, v in c.items() if k not in ("seed", "out_dir")}
         if cfgs.setdefault(cond, same) != same:
             raise ValueError(f"{ck.parent}: other training config than its condition's")
+        # a schedule ending at its last step
+        ld, mx = c["lr_decay_iters"], c["max_iters"]
+        if ld != mx:
+            raise ValueError(f"{ck.parent}: lr_decay_iters {ld}, its max_iters {mx}")
         seed = t["seed"]
         # distinct seeds
         if dirs.setdefault(cond, {}).setdefault(seed, ck.parent) != ck.parent:
@@ -85,13 +90,14 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
         dv = s["device"]
         if devs.setdefault(cond, dv) != dv:
             raise ValueError(f"{p}: sampled on {dv}, its condition's other seeds on {devs[cond]}")
-        # and the gpu and versions
-        ev = {"gpu": s["gpu"], "deterministic": s["deterministic"], **s["versions"]}
-        e = envs.setdefault(cond, ev)
-        for k in sorted(e.keys() | ev.keys()):
-            x, y = ev.get(k, "absent"), e.get(k, "absent")
-            if x != y:
-                raise ValueError(f"{p}: {k} {x}, its condition's other seeds {y}")
+        # and the gpu and versions, of sampling and of training
+        for w, r, got in ((p, s, envs), (ck.parent, t, tenvs)):
+            ev = {"gpu": r["gpu"], "deterministic": r["deterministic"], **r["versions"]}
+            e = got.setdefault(cond, ev)
+            for k in sorted(e.keys() | ev.keys()):
+                x, y = ev.get(k, "absent"), e.get(k, "absent")
+                if x != y:
+                    raise ValueError(f"{w}: {k} {x}, its condition's other seeds {y}")
         # the fewest samples of any theorem
         n = min(v["n"] for v in res["theorem"].values())
         for name, v in res["bucket"].items():

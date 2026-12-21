@@ -133,8 +133,10 @@ def rl(out: Path, seed: int, k: int, b: str, start: Path, commit: str) -> None:
 def probe(
     out: Path, seed: int, b: str, pol: Path, commit: str, cs: dict[str, int], n: int = P_NEXT
 ) -> None:
-    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each
+    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each;
+    # the rl config with configs/baseline.py's chunk
     cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
+    cfg |= {"group": 4, "eval_chunk": figures.CHUNK}
     r = {
         "config": {**cfg, "eval_take": TAKE[b], "p_samples": n, "p_temperature": P_TEMPERATURE},
         "commit": commit,
@@ -469,6 +471,51 @@ def test_control(tmp_path: Path):
     assert "| 2 | n2-long | 3 of 3 (1.00) | not run |" in h3.md(g)
     ret = h3.main([str(root), f"--out={tmp_path / 'o'}", "--control", str(a), str(b)])
     assert ret == f
+
+    def keyed(d: Path, ks: str) -> None:
+        # its baseline on listed keys alone, as the driver records one
+        def cut(r: dict[str, Any]) -> None:
+            t = r["evals"][0]["theorem"]
+            r["evals"][0]["theorem"] = {k: v for k, v in t.items() if k in ks}
+            r["config"]["eval_keys"] = "keys.json"
+            r["eval_keys"] = {"path": "keys.json", "sha256": sha("keys")}
+
+        for p in d.glob("base-*/run.json"):
+            edit(p, cut)
+
+    # the baselines on their rungs' solved keys, a and b, as configs/baseline.py has them: the
+    # same; one listing c too refused
+    la, lb, lw = (tmp_path / f"listed-{x}" for x in ("n2-long", "n3", "wrong"))
+    for src, dst, ks in ((a, la, "ab"), (b, lb, "ab"), (b, lw, "abc")):
+        shutil.copytree(src, dst)
+        keyed(dst, ks)
+    assert h3.h3(root, [la, lb]) == f
+    with pytest.raises(ValueError, match="other than the rung's solved: missing none, extra c"):
+        h3.h3(root, [a, lw])
+    # no seed solving on n3, no baseline: 0, as the h1 table reads it; one seed solving, not
+    # measured
+    none = tmp_path / "none-n3"
+    shutil.copytree(b, none)
+    for p in none.glob("base-*"):
+        shutil.rmtree(p)
+    for p in none.glob("rl-*/run.json"):
+        edit(
+            p,
+            lambda r: [
+                v.update(c=0) for v in r["evals"][-1]["theorem"].values() if v["split"] == "rl-test"
+            ],
+        )
+    f = h3.h3(root, [a, none])
+    for x in f["h3"]:
+        assert x["round"][2]["control"] == {"seeds": 3, "found": 0, "fraction": 0.0}
+    text = h3.md(f)
+    assert "| 3 | n3 | 3 of 3 (1.00) | 0 of 3 (0.00) |" in text
+    assert "| 3 | n3 | 2 of 3 (0.67) | 0 of 3 (0.00) |" in text
+    shutil.copy(b / "rl-n3-0" / "run.json", none / "rl-n3-0" / "run.json")
+    f = h3.h3(root, [a, none])
+    for x in f["h3"]:
+        assert x["round"][2]["control"] == {"seeds": 3, "found": None, "fraction": None}
+    assert "| 3 | n3 | 3 of 3 (1.00) | not measured |" in h3.md(f)
     # two seeds: not measured
     shutil.rmtree(a / "rl-n2-long-2")
     assert "| 2 | n2-long | 3 of 3 (1.00) | not measured |" in h3.md(h3.h3(root, [a, b]))
@@ -477,18 +524,54 @@ def test_control(tmp_path: Path):
     c, e, t = tmp_path / "from-other", tmp_path / "config", tmp_path / "take"
     ctl(c, other, {"n3": (2, 2, 2)})
     ctl(e, init, {"n3": (2, 2, 2)})
-    for p in e.glob("rl-*/run.json"):
+    # its baseline with it, as figures refuses a baseline off its rung's config
+    for p in e.glob("*/run.json"):
         edit(p, lambda r: r["config"].update(group=8))
     ctl(t, init, {"n3": (2, 2, 2)})
     edit(t / "base-n3" / "run.json", lambda r: r["config"].update(eval_take=4))
+    # samples, which the overlay sets, off the round's baseline's
+    s = tmp_path / "samples"
+    ctl(s, init, {"n3": (2, 2, 2)})
+    edit(s / "base-n3" / "run.json", lambda r: r["config"].update(p_samples=2 * BASE_N))
     for dirs, msg in (
         ([b, b], f"{b}: a second control of n3"),
         ([c], f"control rl on n3 at seed 0: init sha256 {digest(other)}, round 1's {digest(init)}"),
         ([e], "control rl on n3 at seed 0: other config, take or data than the round's"),
-        ([t], "control base on n3 at seed 0: other config, take or data than the round's"),
+        ([t], "rl-n3-0: its baseline of other config: eval_take"),
+        ([s], "control base on n3 at seed 0: other config, take or data than the round's"),
     ):
         with pytest.raises(ValueError, match=re.escape(msg)):
             h3.h3(root, dirs)
+
+
+def test_control_listed_baseline(tmp_path: Path):
+    # the round's baselines with eval_keys empty in their config, as the driver writes it, the
+    # control's on the keys file figures --solved writes: no config mismatch; the rl runs left
+    # unchanged, since later rounds hold their digests
+    root = tmp_path / "h3"
+    tree(root)
+    init = tmp_path / "h3-sft-m.pt"
+    a = tmp_path / "rl-n3"
+    ctl(a, init, {"n3": (2, 2, 2)})
+    for p in root.glob("*/base-*/run.json"):
+        edit(p, lambda r: r["config"].update(eval_keys=""))
+    kf = tmp_path / "keys-n3.json"
+    keys = figures.main([str(a), "--solved=n3", f"--init={init}", f"--keys={kf}"])["keys"]
+    assert keys == ["a", "b"]
+
+    def cut(r: dict[str, Any]) -> None:
+        t = r["evals"][0]["theorem"]
+        r["evals"][0]["theorem"] = {k: v for k, v in t.items() if k in keys}
+        r["config"]["eval_keys"] = str(kf)
+        r["eval_keys"] = {"path": str(kf), "sha256": digest(kf)}
+
+    edit(a / "base-n3" / "run.json", cut)
+    for x in h3.h3(root, [a])["h3"]:
+        assert [r["control"] for r in x["round"]] == [
+            None,
+            None,
+            {"seeds": 3, "found": 3, "fraction": 1.0},
+        ]
 
 
 def test_plateau(tmp_path: Path):

@@ -1,16 +1,22 @@
 """the h1 table, the ladder and the discovery order, from the run files of the rl driver: every rl
 seed of a rung starts from one sft checkpoint and shares its one baseline, paired by the
-checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
-bounds below the rule of three at the run's budget and the run solves at its last eval, with every
-rl-test theorem and without those a rewarded rollout covered, a count of seeds only from the
-contract's seeds; the solved fraction and pass@k per split against budget, rl-train without the
-theorems never prompted; the median rollouts on a theorem until its first success per class of the
-discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against the
-rl rung's baseline, at the same budget and seeds
+checkpoint's and the bucket file's sha-256, at seed 0, in configs/baseline.py's chunk, of the
+rung's config but the overlay's keys and on its system; per rung and seed, rl-test theorems the
+baseline bounds below the rule of three at the run's budget and the run solves at its last eval,
+with every rl-test theorem and without those a rewarded rollout covered, a count of seeds only from
+the contract's seeds; the solved fraction and pass@k per split against budget, rl-train without
+the theorems never prompted; the median rollouts on a theorem until its first success per class of
+the discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against
+the rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
+theorems some rl or rft seed of its rung solves at its last eval, listed from the run files, its
+bounded marked as of the solved and no ladder point; a rung where none is solved both 0 without a
+baseline
 
-python -m nd_sandbox.eval.figures <runs dir> --out=<dir>"""
+python -m nd_sandbox.eval.figures <runs dir> --out=<dir>
+python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket> --init=<init path> --keys=<file>"""
 
 import argparse
+import hashlib
 import json
 import math
 from collections.abc import Sequence
@@ -43,6 +49,12 @@ NESTED = ORDER.index(("nested",))
 LOCAL = ORDER.index(("local",))
 COLUMNS = ("seed", "B", "N", "evaluated", "bounded", "solved", "both")
 SPLITS = ("rl-train", "rl-test")
+# the keys configs/baseline.py and the command line set on a rung's config for its baseline
+OVER = ("seed", "out_dir", "eval_keys", "max_steps", "eval_split", "p_samples", "eval_chunk")
+# configs/baseline.py's chunk
+CHUNK = 1024
+# what a draw at a seed and chunk runs on
+SYSTEM = ("device", "gpu", "deterministic", "versions")
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
@@ -126,6 +138,23 @@ def rungs(
         d = r["data"][b]["sha256"]
         if x is not None and x["data"][b]["sha256"] != d:
             raise ValueError(f"{name}: {b} sha256 {d}, its baseline's {x['data'][b]['sha256']}")
+        if x is not None:
+            # its draw fixed before rl results: seed 0, the overlay's chunk, the rl rung's config
+            # but the overlay and the init path, paired by content, pair tying rft's to it, and
+            # the rung's system
+            if x["seed"] != 0:
+                raise ValueError(f"{name}: its baseline at seed {x['seed']}, not 0")
+            ch = x["config"].get("eval_chunk")
+            if ch != CHUNK:
+                raise ValueError(f"{name}: its baseline in chunks of {ch}, not {CHUNK}")
+            free = (*OVER, "init")
+            xc, rc = ({y: v for y, v in z["config"].items() if y not in free} for z in (x, r))
+            if mode == "rl" and xc != rc:
+                ks = sorted(y for y in xc.keys() | rc.keys() if xc.get(y) != rc.get(y))
+                raise ValueError(f"{name}: its baseline of other config: {', '.join(ks)}")
+            for y in SYSTEM:
+                if x.get(y) != r.get(y):
+                    raise ValueError(f"{name}: {y} {r.get(y)}, its baseline's {x.get(y)}")
         groups.setdefault((b, k[1]), []).append((r, x))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]
@@ -164,9 +193,30 @@ def solved(v: dict[str, Any]) -> bool:
     return v["c"] / v["n"] >= SOLVED
 
 
-def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
+def union(runs: Sequence[tuple[str, Run]], bucket: str, init: str) -> tuple[list[str], list[str]]:
+    # the rl and rft runs of a rung, by bucket and init path, and the rl-test theorems any of them
+    # solves at its last eval, sorted; a rung with no rl run refused
+    rs = [
+        (n, r)
+        for n, r in runs
+        if r["config"]["max_steps"] > 0
+        and (r["config"]["bucket"], r["config"]["init"]) == (bucket, init)
+    ]
+    if not any(r["config"].get("mode", "rl") == "rl" for _, r in rs):
+        raise ValueError(f"bucket {bucket}, init {init}: no rl run")
+    ks = {k for _, r in rs for k, v in tests(r["evals"][-1], "rl-test").items() if solved(v)}
+    return [n for n, _ in rs], sorted(ks)
+
+
+def solved_keys(root: Path, bucket: str, init: str) -> list[str]:
+    # as load reads them, so an unfinished run is refused
+    return union(load(root)[0], bucket, init)[1]
+
+
+def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None = None) -> Run:
     # at the run's final budget and last eval; no baseline, no bound; with drop, without the
-    # theorems a rewarded rollout covered, the minimum on every one evaluated
+    # theorems a rewarded rollout covered, the minimum on every one evaluated; a baseline on
+    # listed keys only on want, its rung's solved keys, and counted on the theorems it sampled
     last = tests(rl["evals"][-1], "rl-test")
     if len(last) < RL_TEST_MIN:
         raise ValueError(f"{len(last)} rl-test theorems evaluated, the contract asks {RL_TEST_MIN}")
@@ -184,14 +234,25 @@ def h1(rl: Run, base: Run | None, drop: bool = False) -> Run:
     if base is None:
         return row
     bt = base["evals"][-1]["theorem"]
-    miss = sorted(set(last) - set(bt))
+    listed = "eval_keys" in base
+    if listed:
+        if want is None:
+            raise ValueError("a baseline on listed keys, no solved keys of its rung to check")
+        miss, extra = sorted(set(want) - set(bt)), sorted(set(bt) - set(want))
+        if miss or extra:
+            raise ValueError(
+                "baseline keys other than the rung's solved: missing "
+                f"{', '.join(miss) or 'none'}, extra {', '.join(extra) or 'none'}"
+            )
+    on = set(bt) if listed else set(last)
+    miss = sorted((sol if listed else set(last)) - set(bt))
     if miss:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
-    n = samples({k: bt[k] for k in last})
+    n = samples({k: bt[k] for k in on})
     # at least the budget's samples, as the contract defines reach
     if n < SAMPLES_PER_CALL * rl["B"]:
         raise ValueError(f"baseline N {n} below the budget {SAMPLES_PER_CALL * rl['B']}")
-    bnd = {k for k in keep if bt[k]["c"] == 0}
+    bnd = {k for k in keep & on if bt[k]["c"] == 0}
     return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
 
 
@@ -204,17 +265,33 @@ def found(rows: Sequence[Run]) -> Run:
     return {"rows": list(rows), "found": n, "fraction": n / len(rows)}
 
 
-def table(groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]]) -> list[Run]:
+def rows(g: list[tuple[Run, Run | None]], want: Sequence[str], drop: bool = False) -> list[Run]:
+    # a rung's h1 rows against its solved keys; none solved, both 0 without a baseline, as both
+    # counts solved theorems only
+    if not want and g[0][1] is None:
+        return [{**h1(r, None, drop), "both": 0} for r, _ in g]
+    return [h1(r, b, drop, want) for r, b in g]
+
+
+def table(
+    groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]],
+    runs: Sequence[tuple[str, Run]],
+) -> list[Run]:
+    # one baseline per rung, against the rung's solved keys from runs
     out: list[Run] = []
     for label, init, g in groups:
+        x = g[0][1]
+        want = union(runs, g[0][0]["config"]["bucket"], init)[1]
         out.append(
             {
                 "rung": label,
                 "init": init,
-                **found([h1(r, b) for r, b in g]),
+                **found(rows(g, want)),
                 "seeds": len(g),
                 "required": SEEDS,
-                "uncovered": found([h1(r, b, True) for r, b in g]),
+                "uncovered": found(rows(g, want, True)),
+                # bounded of the solved alone
+                **({"of": "solved"} if x is not None and "eval_keys" in x else {}),
             }
         )
     return out
@@ -222,7 +299,7 @@ def table(groups: Sequence[tuple[str, str, list[tuple[Run, Run | None]]]]) -> li
 
 def ladder(rl: Run, base: Run | None) -> Run:
     # the solved fraction and pass@k per split at each eval; the baseline's reached fraction at
-    # its samples
+    # its samples, none on listed keys, a fraction of the solved alone
     pts: list[list[float]] = []
     pk: list[list[Any]] = []
     for e in rl["evals"]:
@@ -230,7 +307,7 @@ def ladder(rl: Run, base: Run | None) -> Run:
         pts.append([e["B"], sum(solved(v) for v in t.values()) / len(t)])
         pk.append([e["B"], {s: passes(tests(e, s)) for s in SPLITS}])
     out: Run = {"seed": rl["seed"], "points": pts, "passk": pk, "baseline": None}
-    if base is not None:
+    if base is not None and "eval_keys" not in base:
         t = tests(base["evals"][-1], "rl-test")
         out["baseline"] = [samples(t), sum(v["c"] > 0 for v in t.values()) / len(t)]
     return out
@@ -294,10 +371,10 @@ def figures(root: Path) -> Run:
     rft = pair(groups, rungs(runs, "rft"))
     return {
         "skipped": skipped,
-        "h1": table(groups),
+        "h1": table(groups, runs),
         "ladder": [{"rung": lab, **ladder(r, b)} for lab, _, g in groups for r, b in g],
         "order": [{"rung": lab, **order(r)} for lab, _, g in groups for r, _ in g],
-        "rft": table(rft),
+        "rft": table(rft, runs),
     }
 
 
@@ -413,11 +490,16 @@ def md(f: Run) -> str:
     # the rft rows after the h1 rows
     for x, tag in [*((x, "") for x in f["h1"]), *((x, " rft") for x in f["rft"])]:
         out += [f"## {x['rung']}{tag}", "", f"from `{x['init']}`", ""]
+        cols: list[str] = list(COLUMNS)
+        if "of" in x:
+            # the baseline on the solved alone
+            cols[COLUMNS.index("bounded")] = "bounded of the solved"
+            out += ["baseline on the rl-test theorems some seed of the rung solved", ""]
         for t, head in (
             (x, "every rl-test theorem"),
             (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),
         ):
-            out += [head, "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+            out += [head, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
             for r in t["rows"]:
                 cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
                 out.append("| " + " | ".join(cells) + " |")
@@ -439,8 +521,27 @@ def md(f: Run) -> str:
 def main(argv: Sequence[str] | None = None) -> Run:
     a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.figures")
     a.add_argument("runs", type=Path, help="a directory of run files")
-    a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--out", type=Path)
+    a.add_argument("--solved", help="a bucket: its rung's solved rl-test keys, no figures")
+    a.add_argument("--init", help="the rung's init path")
+    a.add_argument("--keys", type=Path, help="the keys file to write")
     args = a.parse_args(argv)
+    if args.solved is not None:
+        if args.init is None or args.keys is None or args.out is not None:
+            a.error("--solved takes --init and --keys, not --out")
+        names, keys = union(load(args.runs)[0], args.solved, args.init)
+        if not keys:
+            raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
+        runs = [
+            [n, hashlib.sha256((args.runs / n / "run.json").read_bytes()).hexdigest()]
+            for n in names
+        ]
+        x = {"bucket": args.solved, "init": args.init, "runs": runs, "keys": keys}
+        # bytes, so line ends do not depend on the platform
+        args.keys.write_bytes((json.dumps(x, indent=2) + "\n").encode())
+        return x
+    if args.out is None:
+        a.error("the following arguments are required: --out")
     f = figures(args.runs)
     lad, odr = draw(f)
     files = {"ladder.svg": lad, "order.svg": odr, "h1.md": md(f)}

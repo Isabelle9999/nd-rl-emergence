@@ -312,6 +312,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         ep, top = s["epochs"], s["config"]["max_epochs"]
         if ep < top:
             raise ValueError(f"{p}: {ep} epochs, its config's max_epochs {top}")
+        # a schedule ending at its last step
+        ld, mx = s["config"]["lr_decay_iters"], s["config"]["max_iters"]
+        if ld != mx:
+            raise ValueError(f"{p}: lr_decay_iters {ld}, its max_iters {mx}")
         lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
         sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}
         c = {**c, "learning_rate": lr, "max_iters": steps, **sched}

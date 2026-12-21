@@ -8,7 +8,8 @@ p_next, one set of data digests, the runs each chain read unchanged, each chain'
 fine-tuned from round 1's init at its seed and the contract's share and passes on its carded
 discoveries, of one config and one training and validation file in every round, or with no
 discoveries none and its start round 1's init; the h1 rung runs of any control directory from
-round 1's init at the round's configs, take and data, their reach beside the round's; per round the
+round 1's init at the round's configs, take and data, read as the h1 table reads them, a baseline
+on listed keys against its rung's solved keys, their reach beside the round's; per round the
 rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% t interval over the
 contract's seeds, the chains that reached the round's rung as h1 has it against their own start's
 baseline and those that plateaued, each as a fraction of chains, and the plateaued chains whose
@@ -243,16 +244,16 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
     return r, out
 
 
-def control(dirs: Sequence[Path]) -> dict[str, list[tuple[Run, Run | None]]]:
-    # the h1 rung runs as the h1 table reads them, by bucket, one rung each
-    out: dict[str, list[tuple[Run, Run | None]]] = {}
+def control(dirs: Sequence[Path]) -> dict[str, tuple[list[tuple[Run, Run | None]], list[str]]]:
+    # the h1 rung runs as the h1 table reads them, by bucket, one rung each, with its solved keys
+    out: dict[str, tuple[list[tuple[Run, Run | None]], list[str]]] = {}
     for p in dirs:
         runs, _ = figures.load(p)
-        for label, _, g in figures.rungs(runs):
+        for label, init, g in figures.rungs(runs):
             b = g[0][0]["config"]["bucket"]
             if label != b or b in out:
                 raise ValueError(f"{p}: a second control of {b}")
-            out[b] = g
+            out[b] = (g, figures.union(runs, b, init)[1])
     return out
 
 
@@ -397,23 +398,26 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
             cost["cumulative"] = {"calls": calls, "rows": rows}
             rung = RUNGS[t - 1][0]
             # the rung's h1 runs and baseline from round 1's init, of the round's configs, take and
-            # data, so they differ from the chains only in the discoveries; none unless given
+            # data, so they differ from the chains only in the discoveries; a baseline's key list
+            # checked against its rung's solved keys instead; none unless given
             ctrl = None
             if rung in cs:
+                gs, want = cs[rung]
                 first = rounds.state(where(root, v, 1))["init"]["sha256"]
-                for y in (z for p in cs[rung] for z in p if z is not None):
+                for y in (z for p in gs for z in p if z is not None):
                     k = "rl" if y["config"]["max_steps"] > 0 else "base"
                     yn = f"control {k} on {rung} at seed {y['seed']}"
                     c = y["config"]
-                    same = {a: w for a, w in c.items() if a not in (*FREE, *RUNG)}
+                    same = {a: w for a, w in c.items() if a not in (*FREE, *RUNG, "eval_keys")}
+                    ref = {a: w for a, w in cfg[k].items() if a != "eval_keys"}
                     data = {a: w["sha256"] for a, w in y["data"].items()}
-                    if (same, c["eval_take"], data) != (cfg[k], take[rung], cfg["data"]):
+                    if (same, c["eval_take"], data) != (ref, take[rung], cfg["data"]):
                         raise ValueError(f"{yn}: other config, take or data than the round's")
                     h = y["init"]["sha256"]
                     if h != first:
                         raise ValueError(f"{yn}: init sha256 {h}, round 1's {first}")
-                g = figures.found([figures.h1(a, b) for a, b in cs[rung]])
-                ctrl = {"seeds": len(cs[rung]), "found": g["found"], "fraction": g["fraction"]}
+                g = figures.found(figures.rows(gs, want))
+                ctrl = {"seeds": len(gs), "found": g["found"], "fraction": g["fraction"]}
             rs.append(
                 {
                     "t": t,

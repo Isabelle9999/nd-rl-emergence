@@ -141,6 +141,48 @@ def test_reads_pinned() -> None:
     }
 
 
+X = "x" * 81
+
+
+def policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, md: str) -> check.Result:
+    (tmp_path / "a.md").write_text(md, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def sh(*cmd: str, **_: object) -> tuple[int, str]:
+        if "--cached" in cmd:
+            return 0, "a.md\0"
+        return (1, "") if "rev-parse" in cmd else (0, "")
+
+    monkeypatch.setattr(check, "sh", sh)
+    return check.policy()
+
+
+@pytest.mark.parametrize(
+    ("md", "line"),
+    [(f"## T\n\n{X}\n", 3), (f"```\n{X}\n```\n{X}\n", 4), (f"text\n{X}\n| a |\n", 2)],
+)
+def test_md_long(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, md: str, line: int) -> None:
+    assert policy(tmp_path, monkeypatch, md) == (
+        "FAIL",
+        f"markdown lines over 80 characters:\na.md:{line}: 81",
+    )
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        f"```\n{X}\n```\n",
+        f"```text\n{X}\n```\n",
+        f"| {X} |\n",
+        f"see http://a.org {X}\n",
+        f"see https://a.org {X}\n",
+        "x" * 80 + "\n",
+    ],
+)
+def test_md_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, md: str) -> None:
+    assert policy(tmp_path, monkeypatch, md) == ("PASS", "")
+
+
 def test_reads_cover_mutmut() -> None:
     toml = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     cfg = tomllib.loads(toml)["tool"]["mutmut"]

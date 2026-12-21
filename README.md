@@ -104,8 +104,9 @@ than the middle one, setting each theorem's chance of discovery against the
 supervised model's chance of solving it before RL, the record of what each
 loop keeps of earlier levels and how varied its work is, and every part-two
 loop (proposed theorems, practice variants, a learned verifier, recipe
-changes, falling outside help, planted-flaw checkers, interventions). There
-are no results yet.
+changes, falling outside help, planted-flaw checkers, interventions). The
+first results, supervised training and the boundary before RL, are in
+`docs/results.md`.
 
 ## Repository
 
@@ -119,7 +120,8 @@ are no results yet.
 - `nd_sandbox/eval`: every reported measure, computed from run files that
   record each run's config, commit, seeds and data hashes.
 - `docs/`: the proof system (`rules.md`), the token format (`format.md`),
-  the measures (`measures.md`) and the dataset cards (`data.md`).
+  the measures (`measures.md`), the dataset cards (`data.md`) and the
+  results (`results.md`).
 - `configs/`: one file per kind of run; the training, RL and sweep files set
   their output directory, the seed is 0 unless overridden, the `h3_*.py`
   files refuse `--seed` and run each chain at its own seed, `abl_*.py` and

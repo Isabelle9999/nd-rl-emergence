@@ -434,8 +434,8 @@ processes, so a rebuild on any machine prints them unchanged.
 
 `data/halbach/exercises.jsonl`, SHA-256
 `fcdc0885ee77453daa7c1c76477a78ce3ae77a3639fd790a4540c21a2bd4d138`: 98
-statements; 94 within the bounds, 88 distinct theorems; 6 exercises with
-L\* `unknown`.
+statements; 94 within the bounds, 88 distinct theorems; 6 exercises with L\*
+`unknown`.
 
 | item | source | L* | N* | needs_negelim | first covering line |
 |---|---|---|---|---|---|

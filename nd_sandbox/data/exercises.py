@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import textwrap
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -156,9 +157,12 @@ def card(rs: list[Row], sizes: Sequence[int] = SIZES, path: Path = FILE) -> str:
     ls = [r for r in rs if "lines" in r]
     ks = [key(*seq(r)) for r in ls]
     out = [
-        f"`{path.as_posix()}`, SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`: "
-        f"{len(rs)} statements; {len(ls)} within the bounds, {len(set(ks))} distinct theorems; "
-        f"{sum(r['lines'] is None for r in ls)} exercises with L\\* `unknown`.",
+        textwrap.fill(
+            f"`{path.as_posix()}`, SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`: "
+            f"{len(rs)} statements; {len(ls)} within the bounds, {len(set(ks))} distinct theorems; "
+            f"{sum(r['lines'] is None for r in ls)} exercises with L\\* `unknown`.",
+            80,
+        ),
         "",
         "| item | source | L* | N* | needs_negelim | first covering line |",
         "|---|---|---|---|---|---|",

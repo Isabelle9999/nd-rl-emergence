@@ -104,7 +104,7 @@ def test_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert "covered" not in rs[-1]
     text = card(rs, sizes=(5, 30))
     digest = hashlib.sha256(exercises.FILE.read_bytes()).hexdigest()
-    assert text.startswith(
+    assert " ".join(text.split("\n\n")[0].splitlines()).startswith(
         f"`data/halbach/exercises.jsonl`, SHA-256 `{digest}`: 5 statements; 4 within the"
         f" bounds, 3 distinct theorems; {sum(r['lines'] is None for r in rs[:-1])} exercises"
     )
@@ -119,3 +119,21 @@ def test_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ]
     assert got[1] == want[1] - 1
     assert text.splitlines()[-1] == f"| theorems covered | {got[0]} | {got[1]} |"
+
+
+def test_card_width():
+    # the first paragraph wrapped at 80, the tables as they are
+    by = {r["item"]: r for r in rows()}
+    rs = [label(by[i]) for i in ("4.2.1", "4.2.2")] + [by["4.2.5"]]
+    for r in rs[:-1]:
+        r["covered"] = None
+    text = card(rs, sizes=(5, 30))
+    assert all(len(x) <= 80 for x in text.splitlines() if not x.startswith("|"))
+    digest = hashlib.sha256(exercises.FILE.read_bytes()).hexdigest()
+    unknown = sum(r["lines"] is None for r in rs[:-1])
+    para = text.split("\n\n")[0].splitlines()
+    assert len(para) > 1
+    assert " ".join(para) == (
+        f"`data/halbach/exercises.jsonl`, SHA-256 `{digest}`: 3 statements; 2 within the"
+        f" bounds, 2 distinct theorems; {unknown} exercises with L\\* `unknown`."
+    )

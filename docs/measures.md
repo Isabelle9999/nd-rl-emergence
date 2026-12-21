@@ -200,9 +200,9 @@ data is not cut short of its schedule; its run file records the SHA-256
 of the checkpoint it leaves (`checkpoint_sha256`), as does a fine-tune's.
 A base run that stopped short of
 that schedule, early or with `epochs` below its config's `max_epochs`, or
-with its schedule's end past its last iteration, is refused by the
-boundary table and as the init of a fine-tune, or of an RL run whose
-supervised run file is beside it.
+with an `lr_decay_iters` other than its `max_iters`, is refused by the
+boundary table, by the H2 table and as the init of a fine-tune, or of an
+RL run whose supervised run file is beside it.
 
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
@@ -302,10 +302,12 @@ by its augmentation. H2 needs no baseline. RL runs from a model of no arm,
 and baselines, are skipped and listed as skipped.
 
 The command refuses a supervised run that is unfinished or from a dirty
-tree, not fine-tuned, tuned from a base run short of the end of its
-schedule or whose run file's `checkpoint_sha256`, the SHA-256 of the
-checkpoint it left, is not the one the fine-tune recorded, naming the
-file and both values, off the contract's share and passes, or at another
+tree, not fine-tuned, tuned from a base checkpoint whose SHA-256 is not
+the one the fine-tune recorded, or from a base run from a dirty tree,
+short of the end of its schedule or whose run file's `checkpoint_sha256`,
+the SHA-256 of the checkpoint it left, is not the one the fine-tune
+recorded, naming the file and both values, off the contract's share and
+passes, or at another
 `ft_peak` than the choice file's; supervised runs fine-tuned from more
 than one checkpoint, at more than one commit or `ft_peak`, or
 on more than one training or validation file by SHA-256; a checkpoint
@@ -524,6 +526,29 @@ seeds are exactly 0 to `SEEDS` − 1 and none at round 1, and collapsed
 when the interval lies wholly above 0 and the mean exceeds the round
 before's, 0 at round 2, not measured when either is. The two losses are
 each an estimate on their run's own batches of the validation file.
+
+## Outcomes
+
+Whether self-improvement accelerates, saturates or collapses is read from
+three measures.
+
+- **Accelerate or decelerate**: by the sign of β, the slope of a log-log
+  fit of discovery cost, the checker calls RL spends to discover a rung's
+  theorems, against the rung's difficulty, over the rungs climbed; this β
+  is not the one of Detection. β > 0: each harder rung costs more, and
+  self-improvement decelerates; β < 0: each costs less, and it
+  accelerates. It is a definition that no command computes yet: it needs
+  more than one rung a round, part two's, and the difficulty measure the
+  fit uses is fixed with the command that computes it.
+- **Saturate**: a chain saturates at round t + 1 when it plateaus there
+  and p on rung t + 1 from its round t policy is below `SATURATION` / B,
+  as the H3 table counts it (Compounding); the contract defines saturation
+  on P, P on the next rung below `SATURATION` / B (The frozen contract),
+  and p is its estimate.
+- **Collapse**: a round collapses when the 95% interval of the chains'
+  rise in loss on the original validation file since round 1's start lies
+  wholly above 0 and its mean exceeds the round before's, as the H3 table
+  measures it (Compounding).
 
 ## Detection
 
@@ -1019,7 +1044,11 @@ sampled from the supervised model per theorem.
   chunk and device change the samples drawn at a seed, it refuses too a
   seed whose pass@k run records no chunk or one other than `P_SAMPLES`,
   pass@k's default, and a seed sampled on another device than the other
-  seeds of its condition.
+  seeds of its condition. It refuses as well a seed sampled or trained on
+  another GPU, determinism or library versions than its condition's other
+  seeds. It prints first the commit of the code that printed it and
+  whether that tree was clean, and gives each seed's checkpoint SHA-256 in
+  seed order.
 - RL rungs (`n2`, `n3` and `rule` for H1): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not H1 rungs and have no minimum. Every RL

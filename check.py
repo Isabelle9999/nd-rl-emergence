@@ -31,6 +31,8 @@ SUBJECT = re.compile(r"^[a-z][a-z0-9-]*: [a-z0-9].{0,70}$")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 PLAN_ID = re.compile(r"\bm\d{1,2}\b|plan_nd_rl", re.IGNORECASE)
 URL = re.compile(r"https?://")
+# a commonmark opening fence: its backticks, an info string without one
+FENCE = re.compile(r"(`{3,})[^`]*")
 PY = sys.executable
 BIN = Path(sysconfig.get_path("scripts"))
 ENV = dict(os.environ, PYTHONUTF8="1")
@@ -205,9 +207,14 @@ def policy() -> Result:
         bad.append(f"whitespace errors:\n{out}")
     long = []
     for f in (f for f in files if f.endswith(".md")):
-        fence = False
+        # the open fence's backticks, 0 outside one
+        fence = 0
         for i, line in enumerate(text(f).splitlines(), 1):
-            fence ^= line.startswith("```")
+            if not fence:
+                m = FENCE.fullmatch(line)
+                fence = len(m[1]) if m else 0
+            elif set(line) == {"`"} and len(line) >= fence:
+                fence = 0
             if len(line) > 80 and not fence and line[:1] != "|" and not URL.search(line):
                 long.append(f"{f}:{i}: {len(line)}")
     if long:

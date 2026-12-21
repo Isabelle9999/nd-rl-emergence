@@ -1,7 +1,8 @@
 """the boundary table and the training curves from run files: per model size, training rows,
-scored file and bucket, every seed's values and the fraction of seeds whose bucket is bounded,
-none unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in
-passk's chunk and on its condition's one device, gpu and library versions
+scored file and bucket, every seed's values and checkpoint sha256 and the fraction of seeds whose
+bucket is bounded, under the printing code's commit and clean flag, none unless the seeds are
+exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in passk's chunk and on its
+condition's one device, gpu and library versions
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -14,6 +15,7 @@ from typing import Any
 
 from nd_sandbox.eval.contract import P_SAMPLES, SEEDS
 from nd_sandbox.eval.reach import bounded
+from nd_sandbox.model import sft
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -111,6 +113,7 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
                 "bounded": v["reached"] == 0 and bounded(n, 0, b),
                 "pass@1": res["pass"]["pass@1"],
                 "val_loss": t["best_val_loss"],
+                "sha256": sums[ck],
             }
     if len(commits) != 1:
         raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
@@ -126,7 +129,10 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
                 "bucket": name,
                 "theorems": cell[ks[0]]["theorems"],
                 "seeds": ks,
-                **{x: [cell[k][x] for k in ks] for x in ("reached", "upper", "pass@1", "val_loss")},
+                **{
+                    x: [cell[k][x] for k in ks]
+                    for x in ("reached", "upper", "pass@1", "val_loss", "sha256")
+                },
                 "bounded": (
                     sum(cell[k]["bounded"] for k in ks) if ks == list(range(SEEDS)) else None
                 ),
@@ -139,8 +145,8 @@ def card(rows: list[dict[str, Any]]) -> str:
     # per seed values in seed order
     lines = [
         "| size | training rows | rows | split | bucket | theorems | seeds | reached |"
-        " largest upper | bounded seeds | pass@1 | val loss |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        " largest upper | bounded seeds | pass@1 | val loss | checkpoint sha256 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines += [
         f"| {r['size']} | {r['train_size']} | {r['rows']} | {r['split']} | {r['bucket']} |"
@@ -150,6 +156,7 @@ def card(rows: list[dict[str, Any]]) -> str:
         + (" not measured |" if r["bounded"] is None else f" {r['bounded']}/{len(r['seeds'])} |")
         + f" {' / '.join(f'{x:.3f}' for x in r['pass@1'])} |"
         f" {' / '.join(f'{x:.4f}' for x in r['val_loss'])} |"
+        f" {' / '.join(r['sha256'])} |"
         for r in rows
     ]
     return "\n".join(lines) + "\n"
@@ -161,6 +168,9 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     a.add_argument("--budget", type=int, required=True, help="checker calls rl spends, b")
     args = a.parse_args(argv)
     rows = table(args.runs, args.budget)
+    # the code that printed it
+    clean = sft.git("status", "--porcelain") == ""
+    print(f"commit {sft.git('rev-parse', 'HEAD')}, {'clean' if clean else 'dirty'} tree")
     print(card(rows), end="")
     return rows
 

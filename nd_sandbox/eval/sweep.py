@@ -3,22 +3,38 @@ learning rate and output directory, from one checkpoint, on n2 at seed 0 for the
 configs/lr_sweep.py, evaluated on the prompted rl-train theorems alone; per
 run the rl-train theorems solved at each eval and at the last, and p, the mean accepted fraction at
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
-smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0
+smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0; or
+the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py: per peak of PEAKS
+the mean over the contract's seeds of the last validation loss and the generator arm's held-out
+validation loss, averaged; the chosen peak has the lowest, ties to the smaller, none unless every
+peak ran at every seed
 
-python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>"""
+python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>
+python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>"""
 
 import argparse
+import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from statistics import mean
 from typing import Any
 
+from nd_sandbox.data.augment import FILES, GEN_VAL
+from nd_sandbox.eval.contract import SEEDS
 from nd_sandbox.eval.figures import Run, load, solved, tests
+from nd_sandbox.model import sft
 
 RATES = (3e-6, 1e-5, 3e-5, 1e-4)
 CONFIG = Path("configs/lr_sweep.py")
 # what a run may change
 FREE = ("learning_rate", "out_dir")
+# a fine-tune's peak lr as a multiple of its init run's
+PEAKS = (0.1, 0.5, 1.0, 2.0)
+# what a fine-tune of the peak sweep may change, its learning_rate checked against its peak
+FT_FREE = ("ft_peak", "seed", "out_dir", "learning_rate")
+FT_COLUMNS = ("peak", "seed", "steps", "val", "aug_val", "loss")
+FT_PEAK = ("peak", "seeds", "mean loss", "chosen")
 COLUMNS = (
     "rate",
     "seed",
@@ -113,13 +129,135 @@ def md(f: Run) -> str:
     return "\n".join([*out, "", note, ""])
 
 
+def ft(root: Path) -> Run:
+    # every supervised run file under root, by relative path, with its sha256; rl run files
+    # skipped
+    if not root.is_dir():
+        raise ValueError(f"{root}: not a directory")
+    cards = sft.card(sft.CARD)
+    runs: list[tuple[str, Run]] = []
+    skipped: list[str] = []
+    sums: dict[str, str] = {}
+    for p in sorted(root.rglob("run.json"), key=lambda p: p.relative_to(root).as_posix()):
+        name = p.parent.relative_to(root).as_posix()
+        raw = p.read_bytes()
+        r = json.loads(raw)
+        if "first" in r:
+            skipped.append(name)
+            continue
+        runs.append((name, r))
+        sums[p.as_posix()] = hashlib.sha256(raw).hexdigest()
+    rows: list[Run] = []
+    commits: set[str] = set()
+    for name, r in runs:
+        c = r["config"]
+        if r.get("clean") is not True or r.get("stopped") != "max_iters":
+            raise ValueError(f"{name}: unfinished or not from a clean tree")
+        commits.add(r["commit"])
+        if r["init"] is None:
+            raise ValueError(f"{name}: not a fine-tune")
+        # against the first run
+        n0, r0 = runs[0]
+        c0 = r0["config"]
+        for k in dict.fromkeys([*c0, *c]):
+            if k not in FT_FREE and c0.get(k) != c.get(k):
+                raise ValueError(f"{name}: {k} {c.get(k)!r}, {n0} has {c0.get(k)!r}")
+        got = (c.get("arm"), c.get("aug_file"), c.get("aug_val_file"))
+        if got != ("gen", FILES["gen"], GEN_VAL):
+            raise ValueError(f"{name}: arm, file and validation file {got}, not the generator's")
+        h, h0 = r["init"]["sha256"], r0["init"]["sha256"]
+        if h != h0:
+            raise ValueError(f"{name}: init sha256 {h}, {n0} has {h0}")
+        ds = {k: v["sha256"] for k, v in r["data"].items()}
+        if ds != {k: v["sha256"] for k, v in r0["data"].items()}:
+            raise ValueError(f"{name}: other data than {n0}")
+        for v in r["data"].values():
+            sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
+        # the peak against the base run file beside the init, that checkpoint's
+        bp = Path(c["init"]).parent / "run.json"
+        b = json.loads(bp.read_text(encoding="utf-8"))
+        if b.get("checkpoint_sha256") != h:
+            raise ValueError(f"{name}: {bp} left sha256 {b.get('checkpoint_sha256')}, the init {h}")
+        x, s, lr = c["ft_peak"], c["seed"], b["config"]["learning_rate"]
+        if c["learning_rate"] != x * lr:
+            raise ValueError(f"{name}: learning_rate {c['learning_rate']}, not {x} times {lr}")
+        if x not in PEAKS or s not in range(SEEDS):
+            raise ValueError(
+                f"{name}: peak {x}, seed {s}, not of {PEAKS} at seeds 0 to {SEEDS - 1}"
+            )
+        if any((y["peak"], y["seed"]) == (x, s) for y in rows):
+            raise ValueError(f"{name}: a second run at peak {x}, seed {s}")
+        e = r["evals"][-1]
+        rows.append(
+            {
+                "peak": x,
+                "seed": s,
+                "steps": c["max_iters"],
+                "val": e["val"],
+                "aug_val": e["aug_val"],
+                "loss": (e["val"] + e["aug_val"]) / 2,
+            }
+        )
+    if len(commits) > 1:
+        raise ValueError(f"run files from {len(commits)} commits: {', '.join(sorted(commits))}")
+    rows.sort(key=lambda y: (y["peak"], y["seed"]))
+    # a mean only over every seed
+    peaks: list[Run] = []
+    for x in PEAKS:
+        g = [y["loss"] for y in rows if y["peak"] == x]
+        peaks.append({"peak": x, "seeds": len(g), "mean": mean(g) if len(g) == SEEDS else None})
+    chosen = None
+    if all(y["mean"] is not None for y in peaks):
+        # the lowest, then the smaller peak
+        chosen = min(peaks, key=lambda y: (y["mean"], y["peak"]))["peak"]
+    return {"skipped": skipped, "runs": rows, "peaks": peaks, "chosen": chosen, "sha256": sums}
+
+
+def ft_md(f: Run) -> str:
+    out = ["| " + " | ".join(FT_COLUMNS) + " |", "|" + "---|" * len(FT_COLUMNS)]
+    out += [
+        f"| {y['peak']} | {y['seed']} | {y['steps']} | {y['val']:.4f} | {y['aug_val']:.4f} | "
+        f"{y['loss']:.4f} |"
+        for y in f["runs"]
+    ]
+    out += ["", "| " + " | ".join(FT_PEAK) + " |", "|" + "---|" * len(FT_PEAK)]
+    for y in f["peaks"]:
+        m = "not measured" if y["mean"] is None else f"{y['mean']:.4f}"
+        mark = "yes" if y["peak"] == f["chosen"] else ""
+        out.append(f"| {y['peak']} | {y['seeds']} of {SEEDS} | {m} | {mark} |")
+    want = ", ".join(map(str, PEAKS))
+    if f["chosen"] is not None:
+        note = f"chosen: {f['chosen']}, of {want}"
+    else:
+        note = f"no peak chosen: the sweep asks every peak of {want} at seeds 0 to {SEEDS - 1}"
+    return "\n".join([*out, "", note, ""])
+
+
+def peak(path: Path) -> float:
+    # a choice file's peak, its run files unchanged since
+    f = json.loads(path.read_text(encoding="utf-8"))
+    for p, h in f["sha256"].items():
+        q = Path(p)
+        got = hashlib.sha256(q.read_bytes()).hexdigest() if q.is_file() else None
+        if got != h:
+            raise ValueError(f"{path}: {p} has sha256 {got}, the choice {h}")
+    if f["chosen"] is None:
+        raise ValueError(f"{path}: no peak chosen")
+    return f["chosen"]
+
+
 def main(argv: Sequence[str] | None = None) -> Run:
     a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.sweep")
     a.add_argument("runs", type=Path, help="a directory of run files")
     a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--ft", action="store_true", help="the fine-tune peak sweep")
     args = a.parse_args(argv)
-    f = sweep(args.runs)
-    files = {"sweep.md": md(f), "sweep.json": json.dumps(f, indent=2) + "\n"}
+    if args.ft:
+        f = ft(args.runs)
+        files = {"ft.md": ft_md(f), "ft.json": json.dumps(f, indent=2) + "\n"}
+    else:
+        f = sweep(args.runs)
+        files = {"sweep.md": md(f), "sweep.json": json.dumps(f, indent=2) + "\n"}
     args.out.mkdir(parents=True, exist_ok=True)
     for k, v in files.items():
         # bytes, so line ends do not depend on the platform

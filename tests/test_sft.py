@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+from contextlib import nullcontext
 from itertools import pairwise, permutations
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from nd_sandbox.bounds import ATOMS, BLOCK_SIZE
 from nd_sandbox.data.splits import SIZES, VAL
 from nd_sandbox.data.tokenizer import IDS, PAD, encode
 from nd_sandbox.model import sft
-from nd_sandbox.model.gpt import GPT
+from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import CONFIG, batch, card, configure, get_lr, load, train
 
 # the real card, before a test points it at its own
@@ -721,7 +722,7 @@ def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     setup(tmp_path)
     ck = first(tmp_path)
     src = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))
-    lr = next(e["lr"] for e in src["evals"] if e["iter"] == src["best_iter"])
+    lr = src["config"]["learning_rate"]
     assert lr != configure([str(CONFIGS / "sft_s.py")])["learning_rate"]
     raw = aug(tmp_path)
     seen = drawn(monkeypatch)
@@ -737,10 +738,12 @@ def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # every row once a pass, the passes shuffled apart
     assert all(sorted(p) == list(range(6)) for p in passes)
     assert len({tuple(p) for p in passes}) > 1
-    # from the init run's best-iter lr linearly to 0, no warmup
-    assert [s["lr"] for s in steps] == [[lr * (1 - i / 12)] * 2 for i in range(12)]
-    assert [(e["iter"], e["lr"]) for e in run["evals"]] == [(0, lr), (12, 0.0)]
-    assert (run["config"]["warmup_iters"], run["config"]["min_lr"]) == (0, 0.0)
+    # re-warmed over 1 step to the init run's learning rate, ft_peak 1, then linearly to 0
+    want = [lr / 2] + [lr * (12 - i) / 11 for i in range(1, 12)]
+    assert [s["lr"] for s in steps] == [[x] * 2 for x in want]
+    assert [(e["iter"], e["lr"]) for e in run["evals"]] == [(0, lr / 2), (12, 0.0)]
+    got = (run["config"]["warmup_iters"], run["config"]["min_lr"], run["config"]["learning_rate"])
+    assert got == (1, 0.0, lr)
     # the init's weights at the start: its best eval's validation loss, and its training loss on
     # the training rows alone
     best = next(e for e in src["evals"] if e["iter"] == src["best_iter"])
@@ -771,6 +774,80 @@ def test_finetune_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     train(cfg(tmp_path, *over, "--seed=1", f"--out_dir={tmp_path / 'c'}"))
     assert len(seen) == 12
     assert seen != a
+
+
+def test_finetune_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # 5 augmentation rows, 1 of every batch of 8, 40 passes: 200 steps, a warm-up of 2
+    setup(tmp_path)
+    ck = first(tmp_path)
+    base = json.loads((ck.parent / "run.json").read_text(encoding="utf-8"))["config"]
+    aug(tmp_path, n=5)
+    steps, _ = record(monkeypatch)
+    over = (f"--init={ck}", "--aug_file=aug.jsonl", "--aug_share=0.125", "--aug_passes=40")
+    run = train(cfg(tmp_path, *over, "--ft_peak=0.5", f"--out_dir={tmp_path / 'a'}"))
+    c = run["config"]
+    peak = 0.5 * base["learning_rate"]
+    assert (c["max_iters"], c["lr_decay_iters"], c["warmup_iters"]) == (200, 200, 2)
+    assert (c["learning_rate"], c["min_lr"], c["ft_peak"]) == (peak, 0.0, 0.5)
+    assert all(len(set(s["lr"])) == 1 for s in steps)
+    lrs = [s["lr"][0] for s in steps]
+    assert len(lrs) == 200
+    # rising to the peak at the end of the warm-up
+    assert lrs[:2] == [peak / 3, peak * 2 / 3]
+    assert lrs[2] == pytest.approx(peak)
+    assert max(lrs) == pytest.approx(peak)
+    # then by equal steps to 0: half the peak midway, one step's share at the last
+    assert lrs[101] == pytest.approx(peak / 2)
+    assert lrs[199] == pytest.approx(peak / 198)
+    d = [a - b for a, b in pairwise(lrs[2:])]
+    assert min(d) > 0
+    assert max(d) == pytest.approx(min(d))
+    assert [(e["iter"], e["lr"]) for e in run["evals"]] == [(0, peak / 3), (200, 0.0)]
+    # the base schedule's warm-up and floor ignored
+    assert (base["warmup_iters"], base["min_lr"]) == (0, 0.002)
+
+
+def test_aug_val_recorded(tmp_path: Path):
+    # a held-out file's loss beside val at the start and the end, as estimate_loss gives it; the
+    # training and validation losses and the training unchanged
+    setup(tmp_path)
+    ck = first(tmp_path)
+    aug(tmp_path)
+    raw = aug(tmp_path, "held.jsonl", 4)
+    over = (f"--init={ck}", "--aug_file=aug.jsonl")
+    plain = train(cfg(tmp_path, *over, f"--out_dir={tmp_path / 'a'}"))
+    run = train(cfg(tmp_path, *over, "--aug_val_file=held.jsonl", f"--out_dir={tmp_path / 'b'}"))
+    assert [e["iter"] for e in run["evals"]] == [0, 12]
+    for e, p in zip(run["evals"], plain["evals"], strict=True):
+        assert {k: v for k, v in e.items() if k != "aug_val"} == p
+        assert e["aug_val"] > 0
+    assert all("aug_val" not in e for e in plain["evals"])
+    held = {"path": str(tmp_path / "held.jsonl"), "rows": 4, "sha256": sha(raw)}
+    assert run["data"]["aug_val"] == held
+    assert "aug_val" not in plain["data"]
+    disk = json.loads((tmp_path / "b" / "run.json").read_text(encoding="utf-8"))
+    assert (disk["data"], disk["evals"]) == (run["data"], run["evals"])
+    a, b = torch.load(plain["checkpoint"])["model"], torch.load(run["checkpoint"])["model"]
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    # the start, recomputed from the init
+    src = torch.load(ck)
+    model = GPT(GPTConfig(**src["model_args"]))
+    model.load_state_dict(src["model"])
+    rows = {
+        "train": load(tmp_path / "train.jsonl", 8)[0],
+        "val": load(tmp_path / "val.jsonl")[0],
+        "aug_val": load(tmp_path / "held.jsonl")[0],
+    }
+    got = sft.estimate_loss(model, rows, run["config"], nullcontext())
+    assert got == {k: run["evals"][0][k] for k in rows}
+    # without init, or off the card
+    out = tmp_path / "refused"
+    with pytest.raises(ValueError, match=r"aug_val_file held\.jsonl without init"):
+        train(cfg(tmp_path, "--aug_val_file=held.jsonl", f"--out_dir={out}"))
+    write(tmp_path / "other.jsonl", [proof(p) for p in POS[8:11]])
+    with pytest.raises(RuntimeError, match=r"other\.jsonl: 3 rows, sha256 [0-9a-f]{64}, not in"):
+        train(cfg(tmp_path, *over, "--aug_val_file=other.jsonl", f"--out_dir={out}"))
+    assert not (out / "run.json").exists()
 
 
 def test_finetune_optimizer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

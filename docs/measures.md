@@ -207,8 +207,10 @@ supervised run file is beside it.
 Every arm fine-tunes the trained size M model rather than training a fresh
 one (`nd_sandbox/model/sft.py` with `init` set, `configs/h2_*.py`). The
 model starts from the `sft_m.py` checkpoint and continues that run's
-optimizer state, at the learning rate that run recorded at its best eval,
-decayed linearly to 0 with no warmup and no early stopping; the training
+optimizer state. Its learning rate is re-warmed linearly over 1% of its
+steps, at least 1 (`warmup` in `sft.py`), to a peak of `ft_peak` times the
+base run's configured `learning_rate`, then decayed linearly to 0 at its
+last step, with no early stopping; the training
 and validation losses are recorded at the start and the end, the training
 loss on training rows alone so that every arm is scored on the same
 batches, and the last model is kept. Each batch holds k = round(`AUG_SHARE` ×
@@ -220,7 +222,7 @@ K augmentation rows, and its last batch may hold fewer. The arms `rl`,
 `oracle` and `gen` each train on their
 augmentation of `data.md`; the arm `none` trains on training rows alone
 for the steps of an arm whose K is the row count the card lists for
-`h2-rl.jsonl`, with the same learning-rate decay. The arms are equal in
+`h2-rl.jsonl`, with the same learning-rate schedule. The arms are equal in
 rows, and their tokens are reported. The `gen` arm holds generator proofs
 of other theorems at nesting up to 2, not of S, because the generator
 cannot target a sequent and the split rows keep no generator text; it
@@ -228,7 +230,44 @@ differs from the other arms in its theorems as well as its proofs. Each arm
 runs seeds 0, 1 and 2, and
 the next rung's RL starts from each.
 
-`python -m nd_sandbox.eval.h2 runs/h2 --out <dir>` builds the H2 table
+The schedule takes three findings as its specification. Re-warming and
+re-decaying the learning rate while replaying the original data, as every
+batch here does with its training rows, matches retraining from scratch,
+and the length of the warm-up matters little. A higher peak adapts more
+and forgets more, so the peak is tuned, not fixed. At a tuned peak, linear
+decay to 0 is the best schedule. One peak serves every arm and round,
+since data are compared under one fixed training recipe.
+
+The peak comes from a sweep (`configs/ft_sweep.py`): the generator arm
+fine-tuned at each multiple of `PEAKS` in `nd_sandbox/eval/sweep.py`, 0.1,
+0.5, 1 and 2, at seeds 0, 1 and 2, with `aug_val_file` set to
+`h2-gen-val.jsonl`, held-out generator proofs (`data.md`). Its loss on
+that file is recorded beside the validation loss as `aug_val` at the start
+and the end, estimated after the training and validation losses so that
+their batches are unchanged.
+`python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>` reads the
+supervised run files under the directory, skipping RL run files. It
+refuses a run unfinished or from a dirty tree, or not fine-tuned; runs at
+more than one commit; a config that differs from the first run's but for
+`ft_peak`, seed, output directory and learning rate, or that is off the
+generator arm, its file or its validation file; another init checkpoint
+or other data by SHA-256, or data the card does not list; a base run file
+beside the init that did not leave that checkpoint, or a learning rate
+other than `ft_peak` times that run file's; a peak outside `PEAKS`, a seed
+outside 0 to `SEEDS` − 1, and a peak and seed run twice. Each run scores
+the mean of its last validation loss and its last `aug_val`, and each
+peak the mean of that over its seeds, none unless every seed ran. The
+chosen peak has the lowest mean, a tie going to the smaller peak, and
+none is chosen unless every peak ran at every seed. It writes the table,
+`ft.md`, and the choice file, `ft.json`: the runs, the chosen peak and
+the SHA-256 of every run file it read. Every H2 and H3 fine-tune then runs
+at `--ft_peak=<the chosen peak>`, and the H2 and H3 tables take the
+choice file as `--ft_sweep` and refuse a fine-tune at another peak, a
+choice file whose run files changed or that chose none, and fine-tunes at
+more than one peak.
+
+`python -m nd_sandbox.eval.h2 runs/h2 --ft_sweep <ft.json> --out <dir>`
+builds the H2 table
 (`nd_sandbox/eval/h2.py`) from those supervised run files and the RL runs
 on the next rung that start from them, all under `runs/h2`, apart from
 the round-one runs, which are of an earlier commit whose driver writes
@@ -266,8 +305,9 @@ The command refuses a supervised run that is unfinished or from a dirty
 tree, not fine-tuned, tuned from a base run short of the end of its
 schedule or whose run file's `checkpoint_sha256`, the SHA-256 of the
 checkpoint it left, is not the one the fine-tune recorded, naming the
-file and both values, or off the contract's share and passes; supervised
-runs fine-tuned from more than one checkpoint, at more than one commit, or
+file and both values, off the contract's share and passes, or at another
+`ft_peak` than the choice file's; supervised runs fine-tuned from more
+than one checkpoint, at more than one commit or `ft_peak`, or
 on more than one training or validation file by SHA-256; a checkpoint
 changed since
 the RL run read it; an arm not in the table or on another file than its
@@ -276,8 +316,9 @@ two arms on one, and an augmentation the current card does not list at its
 rows and digest; a run of a rung with another config than the rung's but
 for its seed, output, start, arm and augmentation, so the arms' steps and
 learning rates are equal; and a second run of one rung, arm and seed.
-Supervised training refuses an augmentation without `init`, an
-augmentation the card does not list at its row count and digest, an init
+Supervised training refuses an augmentation or an `aug_val_file` without
+`init`, either of them when the card does not list it at its row count
+and digest, an init
 checkpoint of another size than the config's, an init without a finished
 run file with a best eval beside it, a share that rounds to no row of a
 batch, and for `none` a card without exactly one line for `h2-rl.jsonl`,
@@ -353,9 +394,11 @@ run and its probes; a round directory is never reused.
 1; for each later t, the same command with `--t=t --collect=True` writes
 every seed's discoveries and prints their cards, and with `--t=t` alone
 runs the round.
-`configs/h3_replace.py` runs the other variant.
+`configs/h3_replace.py` runs the other variant. Every round command takes
+`--ft_peak=<the chosen peak>`, which the driver passes to each fine-tune.
 
-`python -m nd_sandbox.eval.h3 runs/h3 --out=<dir>` builds the H3 table
+`python -m nd_sandbox.eval.h3 runs/h3 --ft_sweep=<ft.json> --out=<dir>`
+builds the H3 table
 and figures (`nd_sandbox/eval/h3.py`) from the round directories alone,
 each variant's rounds read from 1 in order, rounds 1 and 2 counted in
 both. Before any number it refuses a round directory whose earlier round
@@ -396,9 +439,11 @@ the round, fine-tuned from another checkpoint than round 1's init, at
 another seed than its chain's, off the contract's share and passes, on
 another file, rows or SHA-256 than its chain's discoveries, or on
 discoveries the current card does not list, with other iterations than
-the steps its discoveries set, or with another config, training or
-validation file than the variant's other fine-tunes but for its seed,
-output, discoveries and those steps.
+the steps its discoveries set, a warm-up other than 1% of those steps,
+at least 1, an `ft_peak` other than the choice file's, or with another
+config, training or validation file than the variant's other fine-tunes
+but for its seed, output, discoveries, those steps and that warm-up; and
+fine-tunes at more than one `ft_peak` across the variants.
 
 Per round it reports the rung and its kind, nesting for n2 and n3 and
 length for a bucket ending in `long`, and solved, accepted any (c > 0 at

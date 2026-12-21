@@ -47,6 +47,8 @@ collect = False
 data_dir = "data"
 init = "runs/sft-m/ckpt.pt"
 sft_config = "configs/sft_m.py"
+# every fine-tune's peak, the peak sweep's choice
+ft_peak = 1.0
 baseline = "configs/baseline.py"
 # samples per rl-test theorem on the next rung
 p_next = 16_384
@@ -279,10 +281,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         # a seed with no discoveries runs from the init, as in round 1
         if t >= 2 and x["data"]["rows"]:
             # h2's recipe at seed k: the init's optimizer, aug_share of every batch for aug_passes
-            # passes, the learning rate decayed to 0
+            # passes, the learning rate re-warmed to ft_peak and decayed to 0
             o = d / f"sft-{k}"
             args = [c["sft_config"], f"--init={c['init']}", f"--aug_file={seeded(v, t, k)}"]
             args += [f"--seed={k}", f"--data_dir={dd}", f"--out_dir={o}", f"--device={dev}"]
+            args.append(f"--ft_peak={c['ft_peak']}")
             sft.train(sft.configure(args))
             x["sft"], start = str(o), o / "ckpt.pt"
         x["start"] = {"path": str(start), "sha256": sha(start)}

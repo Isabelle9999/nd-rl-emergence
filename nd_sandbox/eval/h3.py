@@ -20,9 +20,11 @@ beside it; from round 2 collapse, each chain's fine-tune's last validation loss 
 start's at its best eval with a 95% t interval, and collapsed when that lies above 0 and its mean
 above the round before's; per variant the chains that compounded, reaching their rung at every
 round to ROUNDS with discoveries at every round from 2, and their rungs per round; the checker
-calls and fine-tune rows per round and cumulative
+calls and fine-tune rows per round and cumulative; every fine-tune at one ft_peak, the peak
+sweep's choice, re-warmed over 1% of its steps
 
-python -m nd_sandbox.eval.h3 <runs dir> --out=<dir> [--control <h1 runs dir> ...]"""
+python -m nd_sandbox.eval.h3 <runs dir> --ft_sweep <choice file> --out=<dir> [--control <h1 runs
+dir> ...]"""
 
 import argparse
 import json
@@ -31,7 +33,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from nd_sandbox.eval import figures, h2
+from nd_sandbox.eval import figures, h2, sweep
 from nd_sandbox.eval.contract import (
     AUG_PASSES,
     AUG_SHARE,
@@ -52,7 +54,7 @@ FREE = ("seed", "out_dir", "init")
 # and from the other rounds', which climb other rungs
 RUNG = ("bucket", "eval_take")
 # and a fine-tune from the other rounds' and chains' of its variant
-TUNED = ("seed", "out_dir", "aug_file", "max_iters", "lr_decay_iters")
+TUNED = ("seed", "out_dir", "aug_file", "max_iters", "lr_decay_iters", "warmup_iters")
 COLUMNS = (
     "round",
     "rung",
@@ -324,11 +326,13 @@ def part(k: int | None, n: int) -> str:
     return f"{k} of {n}" + (f" ({k / n:.2f})" if n else "")
 
 
-def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
+def h3(root: Path, ctl: Sequence[Path] = (), peak: float | None = None) -> Run:
+    # peak: the sweep's, every fine-tune's ft_peak when given
     n, skipped = found(root)
     cards = sft.card(sft.CARD)
     cs = control(ctl)
     out: list[Run] = []
+    peaks: set[float | None] = set()
     for v in VARIANTS:
         # one config per role and one take per bucket, so b is one; one data and one fine-tune
         cfg: dict[str, Run] = {}
@@ -378,6 +382,13 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                 steps, want = (c["max_iters"], c["lr_decay_iters"]), s["data"]["aug"]["steps"]
                 if steps != (want, want):
                     raise ValueError(f"{sn}: max and decay iters {steps}, its {want} steps")
+                w = c.get("warmup_iters")
+                if w != sft.warmup(want):
+                    raise ValueError(f"{sn}: warmup_iters {w}, 1% of its {want} steps")
+                fp = c.get("ft_peak")
+                if peak is not None and fp != peak:
+                    raise ValueError(f"{sn}: ft_peak {fp}, the sweep's {peak}")
+                peaks.add(fp)
                 tune = {a: y for a, y in c.items() if a not in TUNED}
                 tune |= {"train": s["data"]["train"]["sha256"], "val": s["data"]["val"]["sha256"]}
                 if cfg.setdefault("sft", tune) != tune:
@@ -536,6 +547,9 @@ def h3(root: Path, ctl: Sequence[Path] = ()) -> Run:
                 "round": rs,
             }
         )
+    # one peak in every variant
+    if len(peaks) > 1:
+        raise ValueError(f"fine-tunes at {len(peaks)} ft_peaks")
     return {"skipped": skipped, "h3": out}
 
 
@@ -654,8 +668,9 @@ def main(argv: Sequence[str] | None = None) -> Run:
     a.add_argument("runs", type=Path, help="a directory of round directories")
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--control", type=Path, nargs="+", default=[], help="h1 rung run directories")
+    a.add_argument("--ft_sweep", type=Path, required=True, help="the peak sweep's ft.json")
     args = a.parse_args(argv)
-    f = h3(args.runs, args.control)
+    f = h3(args.runs, args.control, sweep.peak(args.ft_sweep))
     reach, nxt = draw(f)
     files = {"h3.md": md(f), "h3.json": json.dumps(f, indent=2) + "\n"}
     files |= {"h3-reach.svg": reach, "h3-next.svg": nxt}

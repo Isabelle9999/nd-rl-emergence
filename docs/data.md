@@ -208,13 +208,21 @@ theorem's second, and the generator file is generated to exactly K, so the
 three are equal in rows. `h2-s.jsonl` holds every pooled proof of S with
 its seed and step, before the leak rule and deduplication. The build stops
 when two augmentations share a SHA-256.
+
+`h2-gen-val.jsonl` is the generator arm's held-out validation file, not
+an arm: K generator proofs drawn as `h2-gen.jsonl`'s are, with the same
+drops and leak rule, from another seed base the split build at seed 0 and
+the arm do not use, keeping no theorem of the arm or of `train.jsonl`
+(dropped as an arm or training key). Its key never hashes to validation,
+so it shares no theorem with `val.jsonl` either. The fine-tune peak sweep
+records its loss (`measures.md`).
 `python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
-writes the four files and prints their card: the runs pooled, the SHA-256
+writes the five files and prints their card: the runs pooled, the SHA-256
 of their init checkpoint, the size of
 S, its proofs before and after the leak rule and deduplication, the
 theorems solved at step 0, the theorems of S with no step-0 evidence
 (outside every step-0 eval, or solved on their first draw of one group),
-each augmentation's rows before the cut, drops
+each augmentation's and the validation file's rows before the cut, drops
 (a repeat of a theorem and skeleton counted as a duplicate, after the leak
 rule; none for the oracle, whose file holds one proof per skeleton of each
 theorem as found) and tokens, K, the generator seed, and the SHA-256 of

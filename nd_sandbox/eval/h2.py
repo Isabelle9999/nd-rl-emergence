@@ -8,9 +8,10 @@ recorded and the one the base run file left, from a clean tree and at the end of
 per seed the rl-test fraction solved at the last eval, with every theorem
 and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
-and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1
+and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1;
+every fine-tune at one ft_peak, the peak sweep's choice
 
-python -m nd_sandbox.eval.h2 <runs dir> --out=<dir>"""
+python -m nd_sandbox.eval.h2 <runs dir> --ft_sweep <choice file> --out=<dir>"""
 
 import argparse
 import hashlib
@@ -21,7 +22,7 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from nd_sandbox.data.augment import FILES
-from nd_sandbox.eval import figures
+from nd_sandbox.eval import figures, sweep
 from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, RL_TEST_MIN, SEEDS
 from nd_sandbox.eval.figures import Run
 from nd_sandbox.model import sft
@@ -91,10 +92,12 @@ def interval(xs: Sequence[float]) -> Run:
     return {"mean": m, "low": m - w, "high": m + w}
 
 
-def h2(root: Path) -> Run:
+def h2(root: Path, peak: float | None = None) -> Run:
+    # peak: the sweep's, every fine-tune's ft_peak when given
     runs, skipped = figures.load(root)
     rows: dict[tuple[str, str, int], Run] = {}
     sizes: set[int] = set()
+    peaks: set[float | None] = set()
     sums: dict[str, set[str]] = {}
     augs: dict[str, Run] = {}
     inits: set[str] = set()
@@ -125,6 +128,10 @@ def h2(root: Path) -> Run:
             raise ValueError(f"{name}: seed {r['seed']}, its supervised run's {s['seed']}")
         if s.get("init") is None:
             raise ValueError(f"{name}: its supervised run is not fine-tuned")
+        fp = s["config"].get("ft_peak")
+        if peak is not None and fp != peak:
+            raise ValueError(f"{name}: its supervised run at ft_peak {fp}, the sweep's {peak}")
+        peaks.add(fp)
         # the base run behind it, its checkpoint unchanged since, clean, its whole schedule
         bk = Path(s["config"]["init"])
         h, rec = hashlib.sha256(bk.read_bytes()).hexdigest(), s["init"]["sha256"]
@@ -174,6 +181,8 @@ def h2(root: Path) -> Run:
         rows[k] = {**keep, **measures(r)}
     if len(inits) > 1:
         raise ValueError(f"supervised runs from {len(inits)} init checkpoints")
+    if len(peaks) > 1:
+        raise ValueError(f"supervised runs at {len(peaks)} ft_peaks")
     # only the augmentation differs
     for what, xs in (("commits", commits), ("training files", trains), ("validation files", vals)):
         if len(xs) > 1:
@@ -262,8 +271,9 @@ def main(argv: Sequence[str] | None = None) -> Run:
     a = argparse.ArgumentParser(prog="python -m nd_sandbox.eval.h2")
     a.add_argument("runs", type=Path, help="a directory of run files")
     a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--ft_sweep", type=Path, required=True, help="the peak sweep's ft.json")
     args = a.parse_args(argv)
-    f = h2(args.runs)
+    f = h2(args.runs, sweep.peak(args.ft_sweep))
     files = {"h2.md": md(f), "h2.json": json.dumps(f, indent=2) + "\n"}
     args.out.mkdir(parents=True, exist_ok=True)
     for k, v in files.items():

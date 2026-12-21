@@ -22,6 +22,8 @@ CONFIGS = Path(__file__).parent.parent / "configs"
 AUG = 40
 TOKENS = 30 * AUG
 INIT = "runs/sft-m/ckpt.pt"
+# the peak sweep's choice
+PEAK = 1.0
 # rl-test a, b, c and rl-train d, e: samples and accepted, at steps 0, 1 and 2
 EVALS = (
     {"a": 0, "b": 5, "c": 0, "d": 0, "e": 0},
@@ -120,6 +122,9 @@ def sup(
         "aug_passes": AUG_PASSES,
         "n_layer": n_layer,
         "max_iters": 9,
+        "ft_peak": PEAK,
+        "learning_rate": PEAK * 1e-3,
+        "warmup_iters": 1,
     }
     r = {
         "config": cfg,
@@ -134,6 +139,17 @@ def sup(
     ck = root / name / "ckpt.pt"
     ck.write_bytes(name.encode())
     return ck
+
+
+def choice(tmp: Path, peak: float | None = PEAK) -> Path:
+    # the peak sweep's choice file over one run file of its own
+    p = tmp / "sweep" / "ft-0" / "run.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    f = tmp / "sweep" / "ft.json"
+    sums = {p.as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()}
+    f.write_text(json.dumps({"chosen": peak, "sha256": sums}), encoding="utf-8")
+    return f
 
 
 def tree(root: Path, arms: tuple[str, ...] = h2.ARMS, seeds: int = SEEDS) -> None:
@@ -313,8 +329,9 @@ def test_rft_refused(tmp_path: Path):
 def test_main(tmp_path: Path):
     root = tmp_path / "runs"
     tree(root)
-    ret = h2.main([str(root), f"--out={tmp_path / 'a'}"])
-    h2.main([str(root), f"--out={tmp_path / 'b'}"])
+    sw = f"--ft_sweep={choice(tmp_path)}"
+    ret = h2.main([str(root), f"--out={tmp_path / 'a'}", sw])
+    h2.main([str(root), f"--out={tmp_path / 'b'}", sw])
     for f in ("h2.json", "h2.md"):
         assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes()
     assert sorted(p.name for p in (tmp_path / "a").iterdir()) == ["h2.json", "h2.md"]
@@ -365,6 +382,52 @@ def test_main(tmp_path: Path):
     write(root, "h2-rl-0-n3b", make(0, root / "h2-rl-0" / "ckpt.pt"))
     with pytest.raises(ValueError, match="h2-rl-0-n3b: a second run of bucket n3, arm rl, seed 0"):
         h2.h2(root)
+
+
+def test_ft_peak_refused(tmp_path: Path):
+    root = tmp_path / "runs"
+    tree(root, ("rl", "gen"), 1)
+
+    def peak(name: str, x: float | None) -> None:
+        p = root / name / "run.json"
+        r = json.loads(p.read_text(encoding="utf-8"))
+        r["config"]["ft_peak"] = x
+        p.write_text(json.dumps(r), encoding="utf-8")
+
+    assert [x["arm"] for x in h2.h2(root, PEAK)["h2"]] == ["rl", "gen"]
+    # a fine-tune at another peak than the choice
+    msg = r"h2-gen-0-n3: its supervised run at ft_peak 1\.0, the sweep's 0\.5"
+    with pytest.raises(ValueError, match=msg):
+        h2.h2(root, 0.5)
+    # from before the key, none
+    peak("h2-gen-0", None)
+    with pytest.raises(ValueError, match="h2-gen-0-n3: its supervised run at ft_peak None, the"):
+        h2.h2(root, PEAK)
+    # arms at two peaks: in one rung, or across rungs, with or without a choice
+    peak("h2-gen-0", 0.5)
+    with pytest.raises(ValueError, match="h2-rl-0-n3: other config than its rung's"):
+        h2.h2(root)
+    p = root / "h2-gen-0-n3" / "run.json"
+    r = json.loads(p.read_text(encoding="utf-8"))
+    r["config"]["bucket"] = "n2"
+    p.write_text(json.dumps(r), encoding="utf-8")
+    with pytest.raises(ValueError, match="supervised runs at 2 ft_peaks"):
+        h2.h2(root)
+    # the command: the choice file required, its run files unchanged, a peak chosen
+    peak("h2-gen-0", PEAK)
+    out = f"--out={tmp_path / 'a'}"
+    with pytest.raises(SystemExit):
+        h2.main([str(root), out])
+    f = choice(tmp_path)
+    assert h2.main([str(root), out, f"--ft_sweep={f}"]) == h2.h2(root, PEAK)
+    with pytest.raises(ValueError, match=r"sweep.ft\.json: no peak chosen"):
+        h2.main([str(root), out, f"--ft_sweep={choice(tmp_path, None)}"])
+    (tmp_path / "sweep" / "ft-0" / "run.json").write_text("{ }", encoding="utf-8")
+    f.write_text(f.read_text(encoding="utf-8").replace("null", str(PEAK)), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"ft-0/run\.json has sha256 [0-9a-f]{64}, the choice"):
+        h2.main([str(root), out, f"--ft_sweep={f}"])
+    with pytest.raises(ValueError, match=r"h2-gen-0-n3: its supervised run at ft_peak 1\.0, the"):
+        h2.main([str(root), out, f"--ft_sweep={choice(tmp_path, 2.0)}"])
 
 
 def test_seeds(tmp_path: Path):

@@ -1,17 +1,20 @@
 """the learning-rate sweep from run files written by hand in the rl driver's shape: the counts, the
-rule and its ties, the rates, the refusals, the command"""
+rule and its ties, the rates, the refusals, the command; the fine-tune peak sweep from run files in
+sft's shape: the choice, its ties, missing runs, the refusals, the choice file, the command"""
 
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from nd_sandbox.data.augment import FILES, GEN_VAL
 from nd_sandbox.eval import sweep
-from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
-from nd_sandbox.eval.sweep import RATES
+from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
+from nd_sandbox.eval.sweep import PEAKS, RATES
 from nd_sandbox.model import sft
 
 INIT = "runs/sft-m/ckpt.pt"
@@ -213,3 +216,176 @@ def test_main(tmp_path: Path):
     sweep.main([str(root), f"--out={tmp_path / 'b'}"])
     for k in ("sweep.json", "sweep.md"):
         assert (tmp_path / "a" / k).read_bytes() == (tmp_path / "b" / k).read_bytes()
+
+
+# the base run's learning rate; each peak's last validation and held-out losses at seed 0, one
+# tenth more on the validation loss per seed
+BASE_LR = 1e-3
+LOSS = {0.1: (2.0, 3.0), 0.5: (1.5, 2.5), 1.0: (1.6, 2.6), 2.0: (2.5, 3.5)}
+DATA = {"train": "train.jsonl", "val": "val.jsonl", "aug": FILES["gen"], "aug_val": GEN_VAL}
+
+
+def digest(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def ft_base(tmp: Path) -> str:
+    # the base run file beside the init checkpoint, the data carded
+    init = tmp / "sft-m" / "ckpt.pt"
+    r = {"config": {"learning_rate": BASE_LR}, "checkpoint_sha256": sha("sft-m")}
+    write(tmp, "sft-m", r)
+    md = sft.CARD
+    lines = "".join(f"| {f} | 10 | `{sha(f)}` |\n" for f in DATA.values())
+    md.write_text(md.read_text(encoding="utf-8") + lines, "utf-8")
+    return str(init)
+
+
+def ft_make(init: str, peak: float, seed: int, val: float, held: float) -> dict[str, Any]:
+    # a finished fine-tune of the generator arm in sft's run file shape
+    c = {
+        "seed": seed,
+        "out_dir": f"runs/sweep/ft-{peak}-{seed}",
+        "init": init,
+        "arm": "gen",
+        "aug_file": FILES["gen"],
+        "aug_val_file": GEN_VAL,
+        "ft_peak": peak,
+        "learning_rate": peak * BASE_LR,
+        "max_iters": 9,
+    }
+    return {
+        "config": c,
+        "commit": "1" * 40,
+        "clean": True,
+        "stopped": "max_iters",
+        "seed": seed,
+        "init": {"path": init, "sha256": sha("sft-m")},
+        "data": {k: {"path": f"data/{f}", "rows": 10, "sha256": sha(f)} for k, f in DATA.items()},
+        "evals": [
+            {"iter": 0, "val": 9.0, "aug_val": 9.0},
+            {"iter": 9, "val": val, "aug_val": held},
+        ],
+    }
+
+
+def ft_runs(root: Path, init: str, losses: dict[float, tuple[float, float]] = LOSS) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    for x, (v, a) in losses.items():
+        for s in range(SEEDS):
+            write(root, f"ft-{x}-{s}", ft_make(init, x, s, v + s / 10, a))
+    return root
+
+
+def test_ft_choice(tmp_path: Path):
+    init = ft_base(tmp_path)
+    root = ft_runs(tmp_path / "a", init)
+    f = sweep.ft(root)
+    # means 2.55, 2.05, 2.15 and 3.05: the lowest
+    assert f["chosen"] == 0.5
+    assert [(y["peak"], y["seeds"]) for y in f["peaks"]] == [(x, SEEDS) for x in PEAKS]
+    assert [y["mean"] for y in f["peaks"]] == pytest.approx([2.55, 2.05, 2.15, 3.05])
+    assert len(f["runs"]) == len(PEAKS) * SEEDS
+    one = {"peak": 0.1, "seed": 1, "steps": 9, "val": 2.1, "aug_val": 3.0}
+    assert f["runs"][1] == {**one, "loss": (2.1 + 3.0) / 2}
+    assert f["sha256"] == {p.as_posix(): digest(p) for p in root.rglob("run.json")}
+    assert f["skipped"] == []
+    text = sweep.ft_md(f)
+    head = "| peak | seed | steps | val | aug_val | loss |\n"
+    assert text.startswith(head + "|---|---|---|---|---|---|\n")
+    assert "| 0.1 | 1 | 9 | 2.1000 | 3.0000 | 2.5500 |" in text
+    assert "| 0.5 | 3 of 3 | 2.0500 | yes |" in text
+    assert "| 2.0 | 3 of 3 | 3.0500 |  |" in text
+    assert text.endswith("\n\nchosen: 0.5, of 0.1, 0.5, 1.0, 2.0\n")
+    # a tie: the smaller peak
+    tie = {**LOSS, 0.1: LOSS[0.5]}
+    assert sweep.ft(ft_runs(tmp_path / "b", init, tie))["chosen"] == 0.1
+    # a run missing: that peak without a mean, none chosen
+    (root / "ft-2.0-1" / "run.json").unlink()
+    f = sweep.ft(root)
+    assert f["chosen"] is None
+    assert [(y["seeds"], y["mean"] is None) for y in f["peaks"]] == [(3, False)] * 3 + [(2, True)]
+    text = sweep.ft_md(f)
+    assert "| 2.0 | 2 of 3 | not measured |  |" in text
+    note = "\n\nno peak chosen: the sweep asks every peak of 0.1, 0.5, 1.0, 2.0 at seeds 0 to 2\n"
+    assert text.endswith(note)
+    # an rl run file skipped
+    write(root, "lr-0", make(1e-5, RUNS[1e-5]))
+    assert sweep.ft(root)["skipped"] == ["lr-0"]
+    assert sweep.ft(ft_runs(tmp_path / "c", init, {}))["chosen"] is None
+
+
+def test_ft_refuses(tmp_path: Path):
+    init = ft_base(tmp_path)
+    cases: list[tuple[Callable[[dict[str, Any]], None], str]] = [
+        (lambda r: r.update(clean=False), "unfinished or not from a clean tree"),
+        (lambda r: r.update(stopped=None), "unfinished or not from a clean tree"),
+        (lambda r: r.update(init=None), "not a fine-tune"),
+        (lambda r: r["config"].update(aug_share=0.5), "aug_share 0.5, ft-0.1-0 has None"),
+        (lambda r: r.update(commit="2" * 40), "run files from 2 commits"),
+        (lambda r: r["init"].update(sha256=sha("x")), f"init sha256 {sha('x')}, ft-0.1-0 has"),
+        (lambda r: r["data"]["aug_val"].update(sha256=sha("x")), "other data than ft-0.1-0"),
+        (lambda r: r["config"].update(learning_rate=1.0), "learning_rate 1.0, not 2.0 times"),
+        (lambda r: r["config"].update(seed=3), r"peak 2\.0, seed 3, not of"),
+        (lambda r: r["config"].update(seed=0), r"a second run at peak 2\.0, seed 0"),
+    ]
+    for i, (f, msg) in enumerate(cases):
+        root = ft_runs(tmp_path / f"r{i}", init)
+        p = root / "ft-2.0-1" / "run.json"
+        r = json.loads(p.read_text(encoding="utf-8"))
+        f(r)
+        p.write_text(json.dumps(r), encoding="utf-8")
+        with pytest.raises(ValueError, match=msg):
+            sweep.ft(root)
+    # every run off the generator arm, at a peak outside PEAKS, on uncarded data, or beside a base
+    # run file of another checkpoint
+    root = tmp_path / "rl"
+    for s in range(SEEDS):
+        r = ft_make(init, 0.1, s, 1.0, 1.0)
+        r["config"]["aug_val_file"] = ""
+        write(root, f"ft-{s}", r)
+    with pytest.raises(ValueError, match=r"ft-0: arm, file and validation file \('gen', 'h2-gen"):
+        sweep.ft(root)
+    root = tmp_path / "odd"
+    r = ft_make(init, 0.3, 0, 1.0, 1.0)
+    write(root, "ft-0", r)
+    with pytest.raises(ValueError, match=r"ft-0: peak 0\.3, seed 0, not of \(0\.1"):
+        sweep.ft(root)
+    root = tmp_path / "card"
+    r = ft_make(init, 0.1, 0, 1.0, 1.0)
+    r["data"]["train"]["rows"] = 11
+    write(root, "ft-0", r)
+    with pytest.raises(RuntimeError, match=r"train\.jsonl: 11 rows, sha256 .*, not in the card"):
+        sweep.ft(root)
+    root = ft_runs(tmp_path / "base", init)
+    write(tmp_path, "sft-m-2", {"config": {"learning_rate": 1.0}, "checkpoint_sha256": sha("y")})
+    for p in root.rglob("run.json"):
+        r = json.loads(p.read_text(encoding="utf-8"))
+        r["config"]["init"] = str(tmp_path / "sft-m-2" / "ckpt.pt")
+        p.write_text(json.dumps(r), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"sft-m-2.run.json left sha256 {sha('y')}, the init"):
+        sweep.ft(root)
+    with pytest.raises(ValueError, match="none: not a directory"):
+        sweep.ft(tmp_path / "none")
+
+
+def test_ft_main(tmp_path: Path):
+    init = ft_base(tmp_path)
+    root = ft_runs(tmp_path / "runs", init)
+    f = sweep.main([str(root), "--ft", f"--out={tmp_path / 'a'}"])
+    assert sorted(p.name for p in (tmp_path / "a").iterdir()) == ["ft.json", "ft.md"]
+    choice = tmp_path / "a" / "ft.json"
+    assert json.loads(choice.read_bytes()) == f == sweep.ft(root)
+    assert (tmp_path / "a" / "ft.md").read_bytes() == sweep.ft_md(f).encode()
+    # the choice file: its peak while its run files stand
+    assert sweep.peak(choice) == 0.5
+    p = root / "ft-1.0-2" / "run.json"
+    p.write_bytes(p.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match=f"{re.escape(p.as_posix())} has sha256 {digest(p)}, the"):
+        sweep.peak(choice)
+    p.unlink()
+    with pytest.raises(ValueError, match="has sha256 None, the choice"):
+        sweep.peak(choice)
+    # none chosen
+    sweep.main([str(root), "--ft", f"--out={tmp_path / 'b'}"])
+    with pytest.raises(ValueError, match=r"ft\.json: no peak chosen"):
+        sweep.peak(tmp_path / "b" / "ft.json")

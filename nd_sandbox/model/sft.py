@@ -1,7 +1,8 @@
 """supervised training on the proof streams: the loss on the proof lines only, to the end of the
 schedule, the checkpoint at the lowest validation loss kept, a run file per run; or fine-tuning
 from a trained checkpoint and its optimizer, an augmentation a fixed share of every batch for a
-fixed number of passes, the learning rate decayed linearly to 0
+fixed number of passes, the learning rate re-warmed over 1% of the steps to ft_peak times the base
+run's peak, then decayed linearly to 0
 
 python -m nd_sandbox.model.sft configs/sft_m.py [--key=value ...]"""
 
@@ -46,6 +47,10 @@ arm = ""
 aug_file = ""
 aug_share = 0.3
 aug_passes = 4
+# with init, the peak lr as a multiple of the init run's learning_rate
+ft_peak = 1.0
+# '' none; else with init, its loss recorded beside val as aug_val
+aug_val_file = ""
 train_size = 2_000_000
 val_file = "val.jsonl"
 batch_size = 64
@@ -177,13 +182,20 @@ def batch(rows: Rows, ix: Tensor, device: str = "cpu") -> tuple[Tensor, Tensor]:
     return x.to(device), y.to(device)
 
 
+def warmup(steps: int) -> int:
+    # a fine-tune's: 1% of its steps, at least 1
+    return max(1, -(-steps // 100))
+
+
 def get_lr(it: int, c: dict[str, Any]) -> float:
-    # fine-tuning: linear decay to 0, no warmup
-    if c["init"]:
-        return c["learning_rate"] * (1 - it / c["max_iters"])
-    # linear warmup, then cosine decay to min_lr
+    # linear warmup
     if it < c["warmup_iters"]:
         return c["learning_rate"] * (it + 1) / (c["warmup_iters"] + 1)
+    # fine-tuning: linear decay to 0
+    if c["init"]:
+        w = c["warmup_iters"]
+        return c["learning_rate"] * (c["max_iters"] - it) / max(1, c["max_iters"] - w)
+    # cosine decay to min_lr
     if it > c["lr_decay_iters"]:
         return c["min_lr"]
     decay_ratio = (it - c["warmup_iters"]) / (c["lr_decay_iters"] - c["warmup_iters"])
@@ -268,9 +280,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     cards = card(CARD)
     carded(tf, c["train_size"], tr_sum, cards)
     carded(vf, len(va[1]) - 1, va_sum, cards)
-    if c["aug_file"] and not c["init"]:
-        raise ValueError(f"aug_file {c['aug_file']} without init")
+    for x in ("aug_file", "aug_val_file"):
+        if c[x] and not c["init"]:
+            raise ValueError(f"{x} {c[x]} without init")
     aug: dict[str, Any] = {}
+    # the losses estimated, any augmentation's validation last
+    splits = {"train": tr, "val": va}
     # augmentation rows per batch, and in the file
     k, na = round(c["aug_share"] * c["batch_size"]), 0
     # the rows drawn: training rows, then any augmentation's
@@ -297,11 +312,17 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         steps = math.ceil(c["aug_passes"] * n / (k * acc))
         if aug:
             aug["aug"] |= {"share": k / c["batch_size"], "passes": c["aug_passes"], "steps": steps}
+        if c["aug_val_file"]:
+            avf = data / c["aug_val_file"]
+            splits["aug_val"], v_sum = load(avf)
+            nv = len(splits["aug_val"][1]) - 1
+            carded(avf, nv, v_sum, cards)
+            aug["aug_val"] = {"path": str(avf), "rows": nv, "sha256": v_sum}
         ck = torch.load(c["init"], map_location=c["device"])
         got = {x: ck["model_args"][x] for x in ("n_layer", "n_head", "n_embd")}
         if got != {x: c[x] for x in got}:
             raise ValueError(f"{c['init']}: model_args {got}, not the config's")
-        # the start lr: the init run's at its best eval
+        # the peak: ft_peak times the init run's
         p = Path(c["init"]).parent / "run.json"
         if not p.exists():
             raise ValueError(f"{p}: no run file beside the init checkpoint")
@@ -316,8 +337,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         ld, mx = s["config"]["lr_decay_iters"], s["config"]["max_iters"]
         if ld != mx:
             raise ValueError(f"{p}: lr_decay_iters {ld}, its max_iters {mx}")
-        lr = next(e["lr"] for e in s["evals"] if e["iter"] == s["best_iter"])
-        sched = {"warmup_iters": 0, "lr_decay_iters": steps, "min_lr": 0.0}
+        lr = c["ft_peak"] * s["config"]["learning_rate"]
+        sched = {"warmup_iters": warmup(steps), "lr_decay_iters": steps, "min_lr": 0.0}
         c = {**c, "learning_rate": lr, "max_iters": steps, **sched}
     env = system(c["device"])
     torch.manual_seed(c["seed"])
@@ -386,7 +407,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         due = it == 0 if ft else it % c["eval_interval"] == 0
         if due or it == c["max_iters"]:
             # on training rows alone, the same batches in every arm
-            losses = estimate_loss(model, {"train": tr, "val": va}, c, ctx)
+            losses = estimate_loss(model, splits, c, ctx)
             run["evals"].append({"iter": it, "lr": lr, **losses})
             print(f"step {it}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
             # the best checkpoint kept; fine-tuning keeps the last, no early stop

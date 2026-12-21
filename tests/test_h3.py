@@ -46,6 +46,8 @@ P_NEXT = 1000
 BASE_N = 400
 # round 1's start's validation loss at its best eval, and each fine-tune's last by default
 VAL = 1.0
+# the peak sweep's choice
+PEAK = 1.0
 
 
 def sha(s: str) -> str:
@@ -193,6 +195,9 @@ def sup(d: Path, k: int, f: str, init: Path, commit: str, val: float = VAL) -> P
         "lr_decay_iters": ITERS[d.name],
         "batch_size": 4,
         "gradient_accumulation_steps": 2,
+        "ft_peak": PEAK,
+        "learning_rate": PEAK * 1e-3,
+        "warmup_iters": 1,
     }
     aug = {**entry(f, AUG[d.name] + k), "tokens": 30, "share": 0.25, "passes": AUG_PASSES}
     aug["steps"] = ITERS[d.name]
@@ -210,6 +215,15 @@ def sup(d: Path, k: int, f: str, init: Path, commit: str, val: float = VAL) -> P
     ck = o / "ckpt.pt"
     ck.write_bytes(f"sft {d.name} {k}".encode())
     return ck
+
+
+def choice(tmp: Path, peak: float | None = PEAK) -> Path:
+    # the peak sweep's choice file over one run file of its own
+    p = tmp / "sweep" / "ft-0" / "run.json"
+    write(p.parent, {})
+    f = tmp / "sweep" / "ft.json"
+    write(f.parent, {"chosen": peak, "sha256": {p.as_posix(): digest(p)}}, f.name)
+    return f
 
 
 def tree(
@@ -505,7 +519,8 @@ def test_control(tmp_path: Path):
         assert [r["control"] for r in y["round"]] == [None] * 3
         assert [{**r, "control": None} for r in x["round"]] == y["round"]
     assert "| 2 | n2-long | 3 of 3 (1.00) | not run |" in h3.md(g)
-    ret = h3.main([str(root), f"--out={tmp_path / 'o'}", "--control", str(a), str(b)])
+    sw = f"--ft_sweep={choice(tmp_path)}"
+    ret = h3.main([str(root), f"--out={tmp_path / 'o'}", sw, "--control", str(a), str(b)])
     assert ret == f
 
     def keyed(d: Path, ks: str) -> None:
@@ -1244,14 +1259,47 @@ def test_collapse(tmp_path: Path):
         h3.h3(tmp_path / "rise")
 
 
+def test_ft_peak_refused(tmp_path: Path):
+    # a fine-tune at another peak than the choice, of another warm-up than its steps', or variants
+    # at two peaks
+    root = tmp_path / "runs"
+    tree(root)
+    assert h3.h3(root, peak=PEAK) == h3.h3(root)
+    with pytest.raises(ValueError, match=r"round-2/sft-0: ft_peak 1\.0, the sweep's 0\.5"):
+        h3.h3(root, peak=0.5)
+    p = root / "round-2" / "sft-1" / "run.json"
+    edit(p, lambda r: r["config"].update(warmup_iters=0))
+    with pytest.raises(ValueError, match="round-2/sft-1: warmup_iters 0, 1% of its 5 steps"):
+        h3.h3(root)
+    # round 2 without fine-tunes, so each variant's round 3 alone has one
+    root = tmp_path / "two"
+    tree(root, empty={("round-2", k) for k in range(3)})
+    for k in range(3):
+        p = root / "replace-3" / f"sft-{k}" / "run.json"
+        edit(p, lambda r: r["config"].update(ft_peak=2.0))
+    with pytest.raises(ValueError, match="fine-tunes at 2 ft_peaks"):
+        h3.h3(root)
+    with pytest.raises(ValueError, match=r"replace-3/sft-0: ft_peak 2\.0, the sweep's 1\.0"):
+        h3.h3(root, peak=PEAK)
+    # the command: the choice file required, a peak chosen
+    out = f"--out={tmp_path / 'a'}"
+    with pytest.raises(SystemExit):
+        h3.main([str(root), out])
+    with pytest.raises(ValueError, match=r"sweep.ft\.json: no peak chosen"):
+        h3.main([str(root), out, f"--ft_sweep={choice(tmp_path, None)}"])
+    with pytest.raises(ValueError, match=r"replace-3/sft-0: ft_peak 2\.0, the sweep's 1\.0"):
+        h3.main([str(root), out, f"--ft_sweep={choice(tmp_path)}"])
+
+
 def test_main(tmp_path: Path):
     root = tmp_path / "runs"
     tree(root)
     # not a round directory of either variant
     (root / "notes").mkdir()
     (root / "round-3").mkdir()
-    ret = h3.main([str(root), f"--out={tmp_path / 'a'}"])
-    h3.main([str(root), f"--out={tmp_path / 'b'}"])
+    sw = f"--ft_sweep={choice(tmp_path)}"
+    ret = h3.main([str(root), f"--out={tmp_path / 'a'}", sw])
+    h3.main([str(root), f"--out={tmp_path / 'b'}", sw])
     names = ["h3-next.svg", "h3-reach.svg", "h3.json", "h3.md"]
     assert sorted(p.name for p in (tmp_path / "a").iterdir()) == names
     for f in names:

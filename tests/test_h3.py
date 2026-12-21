@@ -536,6 +536,36 @@ def test_control(tmp_path: Path):
             h3.h3(root, dirs)
 
 
+def test_control_listed_baseline(tmp_path: Path):
+    # the round's baselines with eval_keys empty in their config, as the driver writes it, the
+    # control's on the keys file figures --solved writes: no config mismatch; the rl runs left
+    # unchanged, since later rounds hold their digests
+    root = tmp_path / "h3"
+    tree(root)
+    init = tmp_path / "h3-sft-m.pt"
+    a = tmp_path / "rl-n3"
+    ctl(a, init, {"n3": (2, 2, 2)})
+    for p in root.glob("*/base-*/run.json"):
+        edit(p, lambda r: r["config"].update(eval_keys=""))
+    kf = tmp_path / "keys-n3.json"
+    keys = figures.main([str(a), "--solved=n3", f"--init={init}", f"--keys={kf}"])["keys"]
+    assert keys == ["a", "b"]
+
+    def cut(r: dict[str, Any]) -> None:
+        t = r["evals"][0]["theorem"]
+        r["evals"][0]["theorem"] = {k: v for k, v in t.items() if k in keys}
+        r["config"]["eval_keys"] = str(kf)
+        r["eval_keys"] = {"path": str(kf), "sha256": digest(kf)}
+
+    edit(a / "base-n3" / "run.json", cut)
+    for x in h3.h3(root, [a])["h3"]:
+        assert [r["control"] for r in x["round"]] == [
+            None,
+            None,
+            {"seeds": 3, "found": 3, "fraction": 1.0},
+        ]
+
+
 def test_plateau(tmp_path: Path):
     # the review's finding: round 2's solved low at or below round 1's mean, the old rule's
     # plateau, though every chain reaches round 2's rung

@@ -828,6 +828,24 @@ def test_baseline_none_solved(tmp_path: Path):
     assert (y["found"], [r["both"] for r in y["rows"]]) == (None, [None] * SEEDS)
 
 
+def test_none_solved_with_baseline(tmp_path: Path):
+    # no seed solves an rl-test theorem, a full baseline present: read through it, not as 0
+    # without one
+    none = {**RL, "a": ("rl-test", 200, 0), "b": ("rl-test", 200, 0)}
+    zero = {k: (s, n, 0) for k, (s, n, _) in RL.items()}
+    write(tmp_path, "base", base(BUDGET))
+    for s in range(SEEDS):
+        write(tmp_path, f"rl-{s}", make(s, [(0, zero), (BUDGET, none)]))
+    f = figures.figures(tmp_path)
+    row = {"B": BUDGET, "N": BUDGET, "evaluated": 3, "bounded": 2, "solved": 0, "both": 0}
+    got = {"rows": [{"seed": s, **row} for s in range(SEEDS)], "found": 0, "fraction": 0.0}
+    (x,) = f["h1"]
+    assert {k: x[k] for k in ("rows", "found", "fraction")} == got
+    assert x["uncovered"] == got
+    assert "of" not in x
+    assert "| 0 | 10000 | 10000 | 3 | 2 | 0 | 0 |" in figures.md(f)
+
+
 def test_baseline_keys_refused(tmp_path: Path):
     for d, keys, msg in (
         ("short", {"a": 0}, "missing b, extra none"),

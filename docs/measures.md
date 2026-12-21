@@ -963,11 +963,14 @@ sampled from the supervised model per theorem.
   counts only solved theorems: `--solved` refuses to write its empty list,
   the driver refuses an empty list, and the table counts both as 0 for
   every seed of such a rung that has no baseline. A baseline without a
-  list is read on every RL-test theorem as before. H3 also climbs
-  `n2-long`, the plan's ladder, nesting first and length second (see
+  list is read on every RL-test theorem as before. So the H1 table's
+  baseline samples a rung's solved RL-test theorems, after RL. H3 also
+  climbs `n2-long`, the plan's ladder, nesting first and length second (see
   Compounding), with a baseline per chain, since each chain starts from
   its own fine-tuned model, and one for a round's chains that start from
-  the init.
+  the init. The H3 round driver (`nd_sandbox/rl/rounds.py`) runs the same
+  `configs/baseline.py` before RL instead: it samples each chain's start
+  on every RL-test theorem of the rung, with no keys file.
   `nd_sandbox/eval/figures.py` pairs a run with its baseline by the
   SHA-256 of the checkpoint and of the bucket file, not by their paths,
   and refuses two seeds of a rung that start from different checkpoints

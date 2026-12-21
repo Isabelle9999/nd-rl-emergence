@@ -136,7 +136,7 @@ def probe(
     # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each;
     # the rl config with configs/baseline.py's chunk
     cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
-    cfg |= {"group": 4, "eval_chunk": figures.CHUNK}
+    cfg |= {"group": 4, "eval_chunk": figures.chunk()}
     r = {
         "config": {**cfg, "eval_take": TAKE[b], "p_samples": n, "p_temperature": P_TEMPERATURE},
         "commit": commit,

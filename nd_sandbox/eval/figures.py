@@ -8,9 +8,9 @@ the contract's seeds; the solved fraction and pass@k per split against budget, r
 the theorems never prompted; the median rollouts on a theorem until its first success per class of
 the discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against
 the rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
-theorems some rl or rft seed of its rung solves at its last eval, listed from the run files, its
-bounded marked as of the solved and no ladder point; a rung where none is solved both 0 without a
-baseline
+theorems some rl or rft seed of its rung solves at its last eval, listed from the run files after
+the checks the table runs, its bounded marked as of the solved, none below the samples that bound
+them family-wise, and no ladder point; a rung where none is solved both 0 without a baseline
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>
 python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket> --init=<init path> --keys=<file>"""
@@ -27,10 +27,12 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from nd_sandbox.eval.contract import (
+    CONFIDENCE,
     ORDER,
     P_SAMPLES,
     P_TEMPERATURE,
     RL_TEST_MIN,
+    RULE_OF_THREE,
     SAMPLES_PER_CALL,
     SEEDS,
     SOLVED,
@@ -51,10 +53,22 @@ COLUMNS = ("seed", "B", "N", "evaluated", "bounded", "solved", "both")
 SPLITS = ("rl-train", "rl-test")
 # the keys configs/baseline.py and the command line set on a rung's config for its baseline
 OVER = ("seed", "out_dir", "eval_keys", "max_steps", "eval_split", "p_samples", "eval_chunk")
-# configs/baseline.py's chunk
-CHUNK = 1024
+# its chunk read at each check
+CONFIG = Path("configs/baseline.py")
 # what a draw at a seed and chunk runs on
 SYSTEM = ("device", "gpu", "deterministic", "versions")
+
+
+def chunk() -> int:
+    # configs/baseline.py's
+    ns: dict[str, Any] = {}
+    exec(CONFIG.read_text(encoding="utf-8"), ns)
+    return ns["eval_chunk"]
+
+
+def need(m: int, b: int) -> int:
+    # samples per theorem at budget b, the rule of three family-wise over m listed theorems
+    return max(b, math.ceil(b * math.log(m / (1 - CONFIDENCE)) / RULE_OF_THREE))
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
@@ -144,9 +158,9 @@ def rungs(
             # the rung's system
             if x["seed"] != 0:
                 raise ValueError(f"{name}: its baseline at seed {x['seed']}, not 0")
-            ch = x["config"].get("eval_chunk")
-            if ch != CHUNK:
-                raise ValueError(f"{name}: its baseline in chunks of {ch}, not {CHUNK}")
+            ch, want = x["config"].get("eval_chunk"), chunk()
+            if ch != want:
+                raise ValueError(f"{name}: its baseline in chunks of {ch}, not {want}")
             free = (*OVER, "init")
             xc, rc = ({y: v for y, v in z["config"].items() if y not in free} for z in (x, r))
             if mode == "rl" and xc != rc:
@@ -208,9 +222,34 @@ def union(runs: Sequence[tuple[str, Run]], bucket: str, init: str) -> tuple[list
     return [n for n, _ in rs], sorted(ks)
 
 
-def solved_keys(root: Path, bucket: str, init: str) -> list[str]:
-    # as load reads them, so an unfinished run is refused
-    return union(load(root)[0], bucket, init)[1]
+def solved_keys(root: Path, bucket: str, init: str) -> Run:
+    # the keys file, after the checks the h1 table runs: load, so an unfinished run is refused,
+    # rungs, pair on the rung's rft rung, the contract's seeds; n the samples per theorem
+    # family-wise over the keys at the rung's largest budget
+    runs = load(root)[0]
+    # a rung with no rl run refused here
+    names, keys = union(runs, bucket, init)
+    k = (bucket, init)
+    rl = [x for x in rungs(runs) if (x[2][0][0]["config"]["bucket"], x[1]) == k]
+    pair(rl, [x for x in rungs(runs, "rft") if (x[2][0][0]["config"]["bucket"], x[1]) == k])
+    ((label, _, g),) = rl
+    got = sorted(r["seed"] for r, _ in g)
+    if got != list(range(SEEDS)):
+        raise ValueError(f"{label}: seeds {got}, the contract's {list(range(SEEDS))}")
+    if not keys:
+        raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
+    b = max(SAMPLES_PER_CALL * r["B"] for r, _ in g)
+    return {
+        "bucket": bucket,
+        "init": init,
+        "init_sha256": g[0][0]["init"]["sha256"],
+        "root": root.as_posix(),
+        "runs": [
+            [n, hashlib.sha256((root / n / "run.json").read_bytes()).hexdigest()] for n in names
+        ],
+        "keys": keys,
+        "n": need(len(keys), b),
+    }
 
 
 def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None = None) -> Run:
@@ -249,11 +288,20 @@ def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None
     if miss:
         raise ValueError(f"not in the baseline: {', '.join(miss)}")
     n = samples({k: bt[k] for k in on})
+    b = SAMPLES_PER_CALL * rl["B"]
     # at least the budget's samples, as the contract defines reach
-    if n < SAMPLES_PER_CALL * rl["B"]:
-        raise ValueError(f"baseline N {n} below the budget {SAMPLES_PER_CALL * rl['B']}")
+    if n < b:
+        raise ValueError(f"baseline N {n} below the budget {b}")
     bnd = {k for k in keep & on if bt[k]["c"] == 0}
-    return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
+    if not listed:
+        return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
+    # a seed counts on any of the m listed, the rung's solved as checked, so bounded family-wise
+    # over m; none below that
+    m = len(bt)
+    w = need(m, b)
+    bnd = bnd if n >= w else set()
+    bound = math.log(m / (1 - CONFIDENCE)) / n
+    return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol), "need": w, "bound": bound}
 
 
 def found(rows: Sequence[Run]) -> Run:
@@ -290,8 +338,8 @@ def table(
                 "seeds": len(g),
                 "required": SEEDS,
                 "uncovered": found(rows(g, want, True)),
-                # bounded of the solved alone
-                **({"of": "solved"} if x is not None and "eval_keys" in x else {}),
+                # bounded of the solved alone, family-wise over them
+                **({"of": "solved", "m": len(want)} if x is not None and "eval_keys" in x else {}),
             }
         )
     return out
@@ -491,14 +539,14 @@ def md(f: Run) -> str:
     for x, tag in [*((x, "") for x in f["h1"]), *((x, " rft") for x in f["rft"])]:
         out += [f"## {x['rung']}{tag}", "", f"from `{x['init']}`", ""]
         cols: list[str] = list(COLUMNS)
+        heads = ["every rl-test theorem", "without the rl-test theorems a rewarded rollout covered"]
         if "of" in x:
             # the baseline on the solved alone
             cols[COLUMNS.index("bounded")] = "bounded of the solved"
             out += ["baseline on the rl-test theorems some seed of the rung solved", ""]
-        for t, head in (
-            (x, "every rl-test theorem"),
-            (x["uncovered"], "without the rl-test theorems a rewarded rollout covered"),
-        ):
+            fw = f"bounded of the solved, family-wise over {x['m']}"
+            heads = [fw, f"{heads[1]}, {fw}"]
+        for t, head in zip((x, x["uncovered"]), heads, strict=True):
             out += [head, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
             for r in t["rows"]:
                 cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
@@ -529,14 +577,7 @@ def main(argv: Sequence[str] | None = None) -> Run:
     if args.solved is not None:
         if args.init is None or args.keys is None or args.out is not None:
             a.error("--solved takes --init and --keys, not --out")
-        names, keys = union(load(args.runs)[0], args.solved, args.init)
-        if not keys:
-            raise ValueError("no rl-test theorem solved, h1 is 0 without a baseline")
-        runs = [
-            [n, hashlib.sha256((args.runs / n / "run.json").read_bytes()).hexdigest()]
-            for n in names
-        ]
-        x = {"bucket": args.solved, "init": args.init, "runs": runs, "keys": keys}
+        x = solved_keys(args.runs, args.solved, args.init)
         # bytes, so line ends do not depend on the platform
         args.keys.write_bytes((json.dumps(x, indent=2) + "\n").encode())
         return x

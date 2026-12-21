@@ -3,7 +3,8 @@ sequent or with an invalid line, advantages centred on the group mean, a token s
 separate low and high clip ranges, the reference penalty off by default; what a step logs, first
 successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
 covers an rl-test theorem, rl-train and rl-test theorems, one split of them or a baseline's listed
-rl-test theorems scored at fixed intervals, rl-train ones never prompted apart, a run file per run,
+rl-test theorems, from a keys file of the run's init and unchanged run files, scored at fixed
+intervals, rl-train ones never prompted apart, a run file per run,
 a halt by the guard recorded in it with its proof, every accepted training proof of a frontier row
 in a proofs file beside it, the policy's weights kept at every eval; the run samples, scores and
 updates in float32; in mode rft the same prompts, rollouts and guard, the accepted rollouts of each
@@ -435,6 +436,19 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         kf = json.loads(raw)
         if kf["bucket"] != c["bucket"]:
             raise ValueError(f"{p}: bucket {kf['bucket']}, the run's {c['bucket']}")
+        # the rung's checkpoint, its run files unchanged, the samples the file asks
+        if kf["init"] != c["init"]:
+            raise ValueError(f"{p}: init {kf['init']}, the run's {c['init']}")
+        h = hashlib.sha256(Path(c["init"]).read_bytes()).hexdigest()
+        if kf["init_sha256"] != h:
+            raise ValueError(f"{p}: init_sha256 {kf['init_sha256']}, the run's {h}")
+        for name, d in kf["runs"]:
+            q = Path(kf["root"]) / name / "run.json"
+            now = hashlib.sha256(q.read_bytes()).hexdigest() if q.exists() else "missing"
+            if now != d:
+                raise ValueError(f"{p}: {name} sha256 {d}, its run file's {now}")
+        if c["p_samples"] < kf["n"]:
+            raise ValueError(f"{p}: n {kf['n']}, the run's p_samples {c['p_samples']}")
         if not kf["keys"]:
             raise ValueError(f"{p}: no keys, a rung with nothing solved needs no baseline")
         got = {r["key"] for r in ev}

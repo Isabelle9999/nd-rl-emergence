@@ -947,16 +947,41 @@ sampled from the supervised model per theorem.
   the rung solves at its last eval. The list is written from the run
   files, after the rung's RL and RFT runs finish and before the baseline
   runs, by `python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket>
-  --init=<init path> --keys=<file>`, which records each run file's SHA-256
-  beside the keys, and passed as `--eval_keys=<file>`; the driver refuses
-  it with RL steps, on another split or bucket, or with a key listed twice
-  or not an RL-test theorem of the take, and records the file's path and
-  SHA-256. The H1 table recomputes the list from the rung's run files and
-  refuses a baseline that sampled any other, naming the missing and the
-  extra keys; it counts bounded and both, and takes N, over the theorems
-  the baseline sampled, heads that column `bounded of the solved` and says
-  so above the rung's tables in `h1.md`, and sets the rung's `of` to
-  `solved` in `figures.json`. Such a baseline has no ladder point, since
+  --init=<init path> --keys=<file>`. Before it writes anything it runs the
+  checks the H1 table runs: it loads the directory, so an unfinished run is
+  refused, groups the rungs, pairs the rung's RFT rung with it, and refuses
+  a rung whose RL seeds are not exactly 0 to `SEEDS` − 1. The file records
+  the bucket, the init path and the SHA-256 the rung's run files record for
+  it (`init_sha256`), the runs directory as given (`root`), each run file's
+  SHA-256 beside the keys, and n, the samples per theorem. A seed counts
+  when any of the m listed theorems is both bounded and solved, so a rule
+  of three at `CONFIDENCE` on each theorem alone would count a false seed
+  with a chance of up to m times 1 − `CONFIDENCE`. The bound is therefore
+  family-wise over m: with b = `SAMPLES_PER_CALL` × B at the largest B of
+  the rung's RL seeds, n = N_m = max(b, ⌈b · ln(m / (1 − `CONFIDENCE`)) /
+  `RULE_OF_THREE`⌉). N_m is b at m = 1 and about 2b at m = 20, and at N_m
+  every listed theorem with no accepted proof has P below `RULE_OF_THREE` /
+  b, all of them at once at `CONFIDENCE`. The file is passed as
+  `--eval_keys=<file> --p_samples=<n>`. Before the checkpoint is loaded or
+  anything sampled, the driver refuses it with RL steps, on another split
+  or bucket, with a key listed twice or not an RL-test theorem of the
+  take, for another init path, for an init whose SHA-256 is not the
+  file's, when a listed run file's SHA-256 has changed since, or with
+  `p_samples` below n, naming the file and both values; it records the
+  file's path and SHA-256. The baseline samples 200 proofs at once
+  (`eval_chunk` in `configs/baseline.py`), the fastest chunk measured, at
+  about 16 MB of cache a proof at size M. The H1 table recomputes the list
+  from the rung's run files and refuses a baseline that sampled any other,
+  naming the missing and the extra keys; it counts bounded and both, and
+  takes N, over the theorems the baseline sampled. It counts a theorem
+  bounded only when N is at least N_m for the baseline's m, and otherwise
+  sets bounded and both to 0 for that seed. Each such row records N_m
+  (`need`) and the bound ln(m / (1 − `CONFIDENCE`)) / N (`bound`). It
+  heads that column `bounded of the solved` and says so above the rung's
+  tables in `h1.md`, heads the first table `bounded of the solved,
+  family-wise over m` in place of `every rl-test theorem`, appends the
+  same to the second table's heading, and sets the rung's `of` to `solved`
+  and its `m` in `figures.json`. Such a baseline has no ladder point, since
   its reached fraction would be of the solved theorems, not of every
   RL-test theorem as the RL curve is. A rung where no RL or RFT seed
   solves an RL-test theorem at its last eval needs no baseline, since both

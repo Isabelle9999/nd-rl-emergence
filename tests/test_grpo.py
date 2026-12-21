@@ -1452,7 +1452,8 @@ def test_eval_keys(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.
 
     def keys(name: str, ks: list[str], bucket: str = "n2") -> Path:
         p = tmp_path / f"{name}.json"
-        x = {"bucket": bucket, "init": str(ck), "runs": [], "keys": ks}
+        x = {"bucket": bucket, "init": str(ck), "init_sha256": sha(ck), "root": "runs", "runs": []}
+        x |= {"keys": ks, "n": 1}
         p.write_bytes((json.dumps(x, indent=2) + "\n").encode())
         return p
 
@@ -1485,6 +1486,60 @@ def test_eval_keys(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.
         assert not (out / "run.json").exists()
 
 
+def test_keys_init_refused(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+    test = [r["key"] for r in read(data / "n2.jsonl") if r["split"] == "rl-test"]
+    root = tmp_path / "runs"
+    for name in ("rl-0", "rl-1"):
+        (root / name).mkdir(parents=True)
+        (root / name / "run.json").write_bytes(f"{name}\n".encode())
+    r0, r1 = (root / x / "run.json" for x in ("rl-0", "rl-1"))
+    good = {
+        "bucket": "n2",
+        "init": str(ck),
+        "init_sha256": sha(ck),
+        "root": root.as_posix(),
+        "runs": [["rl-0", sha(r0)]],
+        "keys": [test[0]],
+        "n": 1,
+    }
+
+    def keys(name: str, **x: Any) -> Path:
+        p = tmp_path / f"{name}.json"
+        p.write_bytes((json.dumps({**good, **x}, indent=2) + "\n").encode())
+        return p
+
+    over = ("--max_steps=0", "--p_samples=1", "--eval_take=0", "--eval_split=rl-test")
+    run = grpo.train(config(data, ck, tmp_path / "ok", *over, f"--eval_keys={keys('ok')}"))
+    assert list(run["evals"][0]["theorem"]) == [test[0]]
+
+    # refused before the init is loaded or anything sampled
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("loaded or sampled")
+
+    monkeypatch.setattr(grpo.torch, "load", boom)
+    monkeypatch.setattr(grpo, "rollout", boom)
+    other = str(tmp_path / "other.pt")
+    old = sha(r1)
+    cases = [
+        (keys("init", init=other), f"init {other}, the run's {ck}"),
+        (keys("digest", init_sha256="0" * 64), f"init_sha256 {'0' * 64}, the run's {sha(ck)}"),
+        (keys("missing", runs=[["rl-2", old]]), f"rl-2 sha256 {old}, its run file's missing"),
+        (keys("n", n=2), "n 2, the run's p_samples 1"),
+    ]
+    p = keys("changed", runs=[["rl-0", sha(r0)], ["rl-1", old]])
+    r1.write_bytes(b"rl-1 again\n")
+    cases.append((p, f"rl-1 sha256 {old}, its run file's {sha(r1)}"))
+    for i, (p, msg) in enumerate(cases):
+        out = tmp_path / f"refused-{i}"
+        with pytest.raises(ValueError, match=re.escape(f"{p}: {msg}")):
+            grpo.train(config(data, ck, out, *over, f"--eval_keys={p}"))
+        assert not (out / "run.json").exists()
+
+
 def test_configs():
     cfg = grpo.CONFIG
     base = {r: sft.configure([str(CONFIGS / r)], cfg) for r in RUNGS}
@@ -1499,9 +1554,8 @@ def test_configs():
         assert (n["eval_split"], c["eval_split"]) == ("rl-test", "")
         assert n["eval_take"] == c["eval_take"]
         assert grpo.budget(c) <= n["p_samples"]
-        # samples drawn at once, a cache that fits the gpu; the count per theorem unchanged
-        assert n["eval_chunk"] == 1024
-        assert n["p_samples"] % n["eval_chunk"] == 0
+        # samples drawn at once, the fastest measured; a listed baseline samples its file's n
+        assert n["eval_chunk"] == 200
         # out_dir and seed on the command line
         assert (n["out_dir"], n["seed"]) == (c["out_dir"], c["seed"])
         for a in ABLATIONS:

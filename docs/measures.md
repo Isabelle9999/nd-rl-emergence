@@ -939,14 +939,14 @@ sampled from the supervised model per theorem.
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not H1 rungs and have no minimum. Every RL
   seed of an H1 rung starts from one supervised checkpoint and shares its
-  one baseline, that checkpoint sampled N times per theorem on the same
-  bucket file, on the RL-test theorems alone of the take the runs evaluate
-  (`eval_split` in `configs/baseline.py`). A theorem enters H1 only when
-  the baseline bounds it and the RL run solves it, so the baseline samples
-  only the RL-test theorems that some RL or RFT seed of the rung solves at
-  its last eval. The list is written from the run files, after the rung's
-  RL and RFT runs finish and before the baseline runs, by
-  `python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket>
+  one baseline, that checkpoint sampled N times per theorem at seed 0 on
+  the same bucket file, on the RL-test theorems alone of the take the
+  runs evaluate (`eval_split` in `configs/baseline.py`). A theorem enters
+  H1 only when the baseline bounds it and the RL run solves it, so the
+  baseline samples only the RL-test theorems that some RL or RFT seed of
+  the rung solves at its last eval. The list is written from the run
+  files, after the rung's RL and RFT runs finish and before the baseline
+  runs, by `python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket>
   --init=<init path> --keys=<file>`, which records each run file's SHA-256
   beside the keys, and passed as `--eval_keys=<file>`; the driver refuses
   it with RL steps, on another split or bucket, or with a key listed twice
@@ -976,18 +976,24 @@ sampled from the supervised model per theorem.
   and refuses two seeds of a rung that start from different checkpoints
   or run with another config, run files from more than one commit, a
   baseline scored on another bucket file than its runs or with N below
-  `SAMPLES_PER_CALL` × B, a run from a dirty tree or on data the card does
-  not hold, and a run the soundness guard halted, which records the step
-  and the proof in its `run.json`. The guard runs on every proof `check`
-  accepts, before it is scored, and halts when the truth table refutes the
-  proof's sequent or any derived line from the premises and assumptions
-  that line depends on. It checks the formulas of the lines, not the rule
-  applications themselves: a wrong rule step whose formula still follows
-  from its dependencies passes it. A rung whose seeds are not exactly 0 to
-  `SEEDS` − 1, fewer, more or others, or with a seed that has no baseline,
-  unless nothing on the rung is solved, reports its count of seeds as not
-  measured, not as zero, so that a fraction of seeds is never taken over
-  seeds chosen after the fact.
+  `SAMPLES_PER_CALL` × B, and, since the seed, chunk and system change the
+  samples drawn and the baseline runs after RL, a baseline at a seed other
+  than 0, in chunks other than `configs/baseline.py`'s, with a config other
+  than its RL rung's but in the keys that file and the command line set
+  and the checkpoint's path, or on another device, GPU, determinism or
+  library versions than its rung's runs; and it refuses a run from a
+  dirty tree or on data the card does not hold, and a run the soundness
+  guard halted, which records the step and the proof in its `run.json`.
+  The guard runs on every proof `check` accepts, before it is scored, and
+  halts when the truth table refutes the proof's sequent or any derived
+  line from the premises and assumptions that line depends on. It checks
+  the formulas of the lines, not the rule applications themselves: a
+  wrong rule step whose formula still follows from its dependencies passes
+  it. A rung whose seeds are not exactly 0 to `SEEDS` − 1, fewer, more or
+  others, or with a seed that has no baseline, unless nothing on the rung
+  is solved, reports its count of seeds as not measured, not as zero, so
+  that a fraction of seeds is never taken over seeds chosen after the
+  fact.
 - `ORDER`: the discovery order, easiest first: local rules, `IMPI`, `NEGI`
   and `NEGE`, `ORE` and `IFFI`, nested subproofs. It is measured on the
   first accepted proof of every prompted theorem, frontier and base

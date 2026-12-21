@@ -1,12 +1,13 @@
 """the h1 table, the ladder and the discovery order, from the run files of the rl driver: every rl
 seed of a rung starts from one sft checkpoint and shares its one baseline, paired by the
-checkpoint's and the bucket file's sha-256; per rung and seed, rl-test theorems the baseline
-bounds below the rule of three at the run's budget and the run solves at its last eval, with every
-rl-test theorem and without those a rewarded rollout covered, a count of seeds only from the
-contract's seeds; the solved fraction and pass@k per split against budget, rl-train without the
-theorems never prompted; the median rollouts on a theorem until its first success per class of the
-discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against the
-rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
+checkpoint's and the bucket file's sha-256, at seed 0, in configs/baseline.py's chunk, of the
+rung's config but the overlay's keys and on its system; per rung and seed, rl-test theorems the
+baseline bounds below the rule of three at the run's budget and the run solves at its last eval,
+with every rl-test theorem and without those a rewarded rollout covered, a count of seeds only from
+the contract's seeds; the solved fraction and pass@k per split against budget, rl-train without
+the theorems never prompted; the median rollouts on a theorem until its first success per class of
+the discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against
+the rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
 theorems some rl or rft seed of its rung solves at its last eval, listed from the run files, its
 bounded marked as of the solved and no ladder point; a rung where none is solved both 0 without a
 baseline
@@ -48,6 +49,12 @@ NESTED = ORDER.index(("nested",))
 LOCAL = ORDER.index(("local",))
 COLUMNS = ("seed", "B", "N", "evaluated", "bounded", "solved", "both")
 SPLITS = ("rl-train", "rl-test")
+# the keys configs/baseline.py and the command line set on a rung's config for its baseline
+OVER = ("seed", "out_dir", "eval_keys", "max_steps", "eval_split", "p_samples", "eval_chunk")
+# configs/baseline.py's chunk
+CHUNK = 1024
+# what a draw at a seed and chunk runs on
+SYSTEM = ("device", "gpu", "deterministic", "versions")
 
 
 def load(root: Path) -> tuple[list[tuple[str, Run]], list[str]]:
@@ -131,6 +138,23 @@ def rungs(
         d = r["data"][b]["sha256"]
         if x is not None and x["data"][b]["sha256"] != d:
             raise ValueError(f"{name}: {b} sha256 {d}, its baseline's {x['data'][b]['sha256']}")
+        if x is not None:
+            # its draw fixed before rl results: seed 0, the overlay's chunk, the rl rung's config
+            # but the overlay and the init path, paired by content, pair tying rft's to it, and
+            # the rung's system
+            if x["seed"] != 0:
+                raise ValueError(f"{name}: its baseline at seed {x['seed']}, not 0")
+            ch = x["config"].get("eval_chunk")
+            if ch != CHUNK:
+                raise ValueError(f"{name}: its baseline in chunks of {ch}, not {CHUNK}")
+            free = (*OVER, "init")
+            xc, rc = ({y: v for y, v in z["config"].items() if y not in free} for z in (x, r))
+            if mode == "rl" and xc != rc:
+                ks = sorted(y for y in xc.keys() | rc.keys() if xc.get(y) != rc.get(y))
+                raise ValueError(f"{name}: its baseline of other config: {', '.join(ks)}")
+            for y in SYSTEM:
+                if x.get(y) != r.get(y):
+                    raise ValueError(f"{name}: {y} {r.get(y)}, its baseline's {x.get(y)}")
         groups.setdefault((b, k[1]), []).append((r, x))
     # the bucket names the rung, with the init when two share it
     bs = [b for b, _ in groups]

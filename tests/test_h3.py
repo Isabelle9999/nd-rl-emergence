@@ -133,8 +133,10 @@ def rl(out: Path, seed: int, k: int, b: str, start: Path, commit: str) -> None:
 def probe(
     out: Path, seed: int, b: str, pol: Path, commit: str, cs: dict[str, int], n: int = P_NEXT
 ) -> None:
-    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each
+    # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each;
+    # the rl config with configs/baseline.py's chunk
     cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
+    cfg |= {"group": 4, "eval_chunk": figures.CHUNK}
     r = {
         "config": {**cfg, "eval_take": TAKE[b], "p_samples": n, "p_temperature": P_TEMPERATURE},
         "commit": commit,
@@ -522,15 +524,21 @@ def test_control(tmp_path: Path):
     c, e, t = tmp_path / "from-other", tmp_path / "config", tmp_path / "take"
     ctl(c, other, {"n3": (2, 2, 2)})
     ctl(e, init, {"n3": (2, 2, 2)})
-    for p in e.glob("rl-*/run.json"):
+    # its baseline with it, as figures refuses a baseline off its rung's config
+    for p in e.glob("*/run.json"):
         edit(p, lambda r: r["config"].update(group=8))
     ctl(t, init, {"n3": (2, 2, 2)})
     edit(t / "base-n3" / "run.json", lambda r: r["config"].update(eval_take=4))
+    # samples, which the overlay sets, off the round's baseline's
+    s = tmp_path / "samples"
+    ctl(s, init, {"n3": (2, 2, 2)})
+    edit(s / "base-n3" / "run.json", lambda r: r["config"].update(p_samples=2 * BASE_N))
     for dirs, msg in (
         ([b, b], f"{b}: a second control of n3"),
         ([c], f"control rl on n3 at seed 0: init sha256 {digest(other)}, round 1's {digest(init)}"),
         ([e], "control rl on n3 at seed 0: other config, take or data than the round's"),
-        ([t], "control base on n3 at seed 0: other config, take or data than the round's"),
+        ([t], "rl-n3-0: its baseline of other config: eval_take"),
+        ([s], "control base on n3 at seed 0: other config, take or data than the round's"),
     ):
         with pytest.raises(ValueError, match=re.escape(msg)):
             h3.h3(root, dirs)

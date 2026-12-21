@@ -3,6 +3,7 @@ driver's shape: the counts, the points, the classes and medians, the svg, the co
 
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,9 @@ from nd_sandbox.eval import contract, figures
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE, SEEDS
 from nd_sandbox.eval.passk import estimate
 from nd_sandbox.model import sft
+from nd_sandbox.rl import grpo
 
+CONFIGS = Path(__file__).parent.parent / "configs"
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
 BUDGET = 10_000
@@ -38,8 +41,10 @@ def make(
     init: str = INIT,
     first: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # one eval per step; a single eval is a baseline; digests of the init path and bucket name
+    # one eval per step; a single eval is a baseline, in configs/baseline.py's chunk; digests of
+    # the init path and bucket name
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
+    c |= {"eval_chunk": figures.CHUNK} if len(evals) == 1 else {}
     return {
         "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
@@ -212,7 +217,10 @@ def test_one_config_per_rung(tmp_path: Path):
     r0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/a"}
     ablated = rl(1)
     ablated["config"] |= {"kl": 0.01, "rho": 1.0, "temperature": 1.2, "out_dir": "runs/b"}
-    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated)):
+    # the rung's config under the overlay
+    b0 = base(BUDGET)
+    b0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
+    for name, r in (("base", b0), ("rl-0", r0), ("rl-1", ablated)):
         write(tmp_path / "ablated", name, r)
     with pytest.raises(ValueError, match="rl-1: other config than its rung's"):
         figures.figures(tmp_path / "ablated")
@@ -220,7 +228,7 @@ def test_one_config_per_rung(tmp_path: Path):
     ablated["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
     r2 = rl(2)
     r2["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0, "out_dir": "runs/c"}
-    for name, r in (("base", base(BUDGET)), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
+    for name, r in (("base", b0), ("rl-0", r0), ("rl-1", ablated), ("rl-2", r2)):
         write(tmp_path / "same", name, r)
     (x,) = figures.figures(tmp_path / "same")["h1"]
     assert (x["seeds"], x["found"]) == (3, 3)
@@ -498,6 +506,62 @@ def test_baseline_digest_mismatch(tmp_path: Path):
     msg = f"rl-0: n2 sha256 {sha('n2')}, its baseline's {sha('n2 13')}"
     with pytest.raises(ValueError, match=msg):
         figures.figures(tmp_path / "bad")
+
+
+def test_baseline_draw_fixed(tmp_path: Path):
+    # the review's probe: a baseline rerun after rl at seed 7, b drawn with none accepted, read
+    # as found at every seed; another chunk, config or system refused too
+    def rung(d: str, b: dict[str, Any], *extra: tuple[str, dict[str, Any]]) -> Path:
+        write(tmp_path / d, "base", b)
+        for s in range(SEEDS):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+        for name, r in extra:
+            write(tmp_path / d, name, r)
+        return tmp_path / d
+
+    def drawn(seed: int, reached: str) -> dict[str, Any]:
+        b = base(BUDGET, seed)
+        for k, v in b["evals"][0]["theorem"].items():
+            v["c"] = int(k in reached)
+        return b
+
+    (x,) = figures.figures(rung("valid", drawn(0, "ab")))["h1"]
+    assert (x["found"], [r["both"] for r in x["rows"]]) == (0, [0, 0, 0])
+    # the overlay's keys and output free
+    ok = drawn(0, "ab")
+    ok["config"] |= {"eval_split": "rl-test", "out_dir": "runs/base-n2"}
+    assert figures.figures(rung("free", ok))["h1"] == [x]
+    with pytest.raises(ValueError, match="rl-0: its baseline at seed 7, not 0"):
+        figures.figures(rung("seed", drawn(7, "a")))
+    for d, ch in (("chunk", 200), ("nochunk", None)):
+        b = drawn(0, "a")
+        b["config"]["eval_chunk"] = ch
+        with pytest.raises(ValueError, match=f"rl-0: its baseline in chunks of {ch}, not 1024"):
+            figures.figures(rung(d, b))
+    # temperature in the config alone, as each eval records the contract's
+    for k, v in (("p_temperature", 0.5), ("eval_take", 50)):
+        b = drawn(0, "a")
+        b["config"][k] = v
+        with pytest.raises(ValueError, match=f"rl-0: its baseline of other config: {k}"):
+            figures.figures(rung(k, b))
+    for k, v in (("device", "cuda"), ("gpu", "other"), ("versions", {"torch": "0"})):
+        b = drawn(0, "a")
+        b[k] = v
+        with pytest.raises(ValueError, match=re.escape(f"rl-0: {k} {rl()[k]}, its baseline's {v}")):
+            figures.figures(rung(k, b))
+    # an rft rung's system against the same baseline
+    other = [rft(s) for s in range(SEEDS)]
+    for r in other:
+        r["gpu"] = "other"
+    d = rung("rft", drawn(0, "ab"), *((f"rft-{s}", r) for s, r in enumerate(other)))
+    with pytest.raises(ValueError, match="rft-0: gpu other, its baseline's None"):
+        figures.figures(d)
+    # the overlay over every rung's config: its keys within those free, at seed 0, its chunk
+    for c in ("rl_n2.py", "rl_n3.py", "rl_rule.py"):
+        r = sft.configure([str(CONFIGS / c)], grpo.CONFIG)
+        n = sft.configure([str(CONFIGS / c), str(CONFIGS / "baseline.py")], grpo.CONFIG)
+        assert {k for k in n if n[k] != r[k]} <= set(figures.OVER)
+        assert (n["seed"], n["eval_chunk"]) == (0, figures.CHUNK)
 
 
 def test_one_init_per_rung(tmp_path: Path):

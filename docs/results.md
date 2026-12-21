@@ -9,6 +9,11 @@ training-set size and seed. `sft-m`, the checkpoint RL starts from, is
 sampled 10⁴ times on `n2`, `n2-long`, `n3` and `n3-long`. Its pass@1 on the
 validation file is at the contract's 200 samples and temperature 1.0.
 
+Reached, largest upper and bounded seeds are at the budget given to the
+command, 10³ (10⁴ for `sft-m`), not at the RL rungs' budget B of 1,048,576
+samples per theorem (`configs/baseline.py`); reach at B is the H1
+baseline's.
+
 The training curve:
 
 ```
@@ -65,16 +70,13 @@ python -m nd_sandbox.eval.table runs/boundary/sft-m-val/run.json --budget=200
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 6x6x384 | 2000000 | val.jsonl |  |  | 1435 | 0 | 1435 | 1 | not measured | 0.872 | 0.0268 |
 
-On the structural ladder the supervised models never reach `n3`, and they
-reach a few `n2` theorems at some checkpoints, by proofs that nest two
-subproofs built from one-level pieces they were trained on. So RL's first
-test of a structure never reached is `n3`, and `n2` is kept as a second
-rung where reach is partial: RL on `n2` measures sharpening, and RL on `n3`
-discovery.
+At 10³ samples on the first 50 RL-test theorems, no checkpoint reached an
+`n3` theorem and some reached 1 to 3 `n2` theorems; `sft-m` reached none
+on `n2`, `n2-long`, `n3` or `n3-long` at 10⁴. Whether RL's successes on a
+rung are beyond the supervised model is decided per theorem by the H1
+baseline at N ≥ B.
 
 The bar set before RL was a pass@1 of at least 95% on the validation file,
 with no temperature fixed. At the contract's temperature 1.0 the model
-falls below it, while every validation theorem is solved within a few
-samples and most failures are a misapplied rule. So the format is judged
-learned, the shortfall is reported as measured, and no architecture change
-is made.
+falls below it, and it reaches every validation theorem within the
+contract's samples.

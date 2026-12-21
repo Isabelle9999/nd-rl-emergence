@@ -4,7 +4,9 @@ Does reinforcement learning give a model new knowledge, or only sharpen
 what it already knows? And when a model is trained on its own discoveries,
 does self-improvement accelerate, saturate or collapse? This repository
 answers both in a small world of logic proofs where everything the model
-has seen is known and every proof is checked.
+has seen is known and every proof is checked. Part one measures whether
+reach compounds or saturates; acceleration needs more than one rung a round
+and collapse needs the record of earlier levels, both part two.
 
 ## The setting
 

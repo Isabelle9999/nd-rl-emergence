@@ -1,8 +1,8 @@
 """the boundary table and the training curves from run files: per model size, training rows,
 scored file and bucket, every seed's values and checkpoint sha256 and the fraction of seeds whose
-bucket is bounded, under the printing code's commit and clean flag, none unless the seeds are
-exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in passk's chunk and on its
-condition's one device, gpu and library versions
+bucket is bounded, under the runs' commit and the printing code's commit and clean flag, none
+unless the seeds are exactly the contract's 0 to SEEDS - 1, each sampled at its own seed, in
+passk's chunk and on its condition's one device, gpu and library versions
 
 python -m nd_sandbox.eval.table <run.json ...> --budget=<b>"""
 
@@ -127,6 +127,8 @@ def table(paths: Sequence[Path], b: int) -> list[dict[str, Any]]:
                 "rows": rows,
                 "split": split,
                 "bucket": name,
+                # the runs' one commit
+                "commit": next(iter(commits)),
                 "theorems": cell[ks[0]]["theorems"],
                 "seeds": ks,
                 **{
@@ -168,9 +170,11 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     a.add_argument("--budget", type=int, required=True, help="checker calls rl spends, b")
     args = a.parse_args(argv)
     rows = table(args.runs, args.budget)
-    # the code that printed it
+    # the runs' commit, then the code that printed it
     clean = sft.git("status", "--porcelain") == ""
-    print(f"commit {sft.git('rev-parse', 'HEAD')}, {'clean' if clean else 'dirty'} tree")
+    runs = " ".join(sorted({r["commit"] for r in rows}))
+    head = sft.git("rev-parse", "HEAD")
+    print(f"runs at commit {runs}, printed at commit {head}, {'clean' if clean else 'dirty'} tree")
     print(card(rows), end="")
     return rows
 

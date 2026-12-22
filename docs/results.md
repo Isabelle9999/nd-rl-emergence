@@ -12,14 +12,15 @@ validation file is at the contract's 200 samples and temperature 1.0.
 Reached, largest upper and bounded seeds are at the budget given to the
 command, 10³ (10⁴ for `sft-m`), not at the RL rungs' budget. B, 1,048,576,
 is the checker calls of one RL run; N, the samples per theorem of the H1
-baseline, is at least `SAMPLES_PER_CALL` × B (`p_samples` in
-`configs/baseline.py`), and reach at N is the H1 baseline's.
+baseline, is N_m, at least `SAMPLES_PER_CALL` × B and enough for the rule
+of three family-wise over the m RL-test theorems a rung's seeds solve
+(`docs/measures.md`), and reach at N is the H1 baseline's.
 
 The code that printed these tables named neither its commit nor any
 checkpoint's SHA-256. They will be printed again at the merged commit that
-adds both, under a line naming that commit and whether its tree was clean,
-with each seed's checkpoint SHA-256; `sft-m`'s SHA-256 is then compared
-with the one each RL run records for its init.
+adds both, under a line naming the runs' commit, the printing commit and
+whether its tree was clean, with each seed's checkpoint SHA-256; `sft-m`'s
+SHA-256 is then compared with the one each RL run records for its init.
 
 The training curve:
 
@@ -77,15 +78,14 @@ python -m nd_sandbox.eval.table runs/boundary/sft-m-val/run.json --budget=200
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 6x6x384 | 2000000 | val.jsonl |  |  | 1435 | 0 | 1435 | 1 | not measured | 0.872 | 0.0268 |
 
-The training curve's table, at 10³ samples, prints reached 0 on every `n3`
-row at every seed. Its `n2` rows that reached any theorem print 3, 1, 1
-and 1 for 4x4x128 at 100000, 500000, 2000000 and 10000000 training rows,
-0 / 1 / 0 and 0 / 0 / 1 for 6x6x384 at 100000 and 2000000, and 1 for
-8x8x448 at 2000000; its other `n2` rows print 0 at every seed. `sft-m`'s
-table at 10⁴ samples prints reached 0 on `n2`, `n2-long`, `n3` and
-`n3-long`. Whether RL's successes on a rung are beyond the supervised
-model is decided per theorem by the H1 baseline at N ≥ `SAMPLES_PER_CALL`
-× B.
+The reached column of the training curve's table above, at 10³ samples,
+gives each row's count per seed: no `n3` row reaches a theorem, and the
+`n2` rows that do are those of 4x4x128 at every training size, of 6x6x384
+at 100000 and 2000000 training rows and of 8x8x448 at 2000000. The reached
+column of `sft-m`'s table above, at 10⁴ samples, reaches none on any of its
+four buckets. Whether RL's successes on a rung are beyond the supervised
+model is decided by the H1 baseline at N_m samples per theorem,
+family-wise over the m RL-test theorems the rung's seeds solve.
 
 The bar set before RL was a pass@1 of at least 95% on the validation file,
 with no temperature fixed. At the contract's temperature 1.0 the model

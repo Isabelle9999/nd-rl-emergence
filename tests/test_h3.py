@@ -27,7 +27,7 @@ from nd_sandbox.eval.contract import (
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.eval.sweep import PEAKS
 from nd_sandbox.model import sft
-from nd_sandbox.rl import rounds
+from nd_sandbox.rl import grpo, rounds
 
 # rl-test theorems of its rung solved per chain; each chain reaches it from two, its start's
 # baseline accepting a
@@ -74,6 +74,13 @@ def few(monkeypatch: pytest.MonkeyPatch) -> None:
     # three rl-test theorems per run file here
     monkeypatch.setattr(h2, "RL_TEST_MIN", 3)
     monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+
+
+@pytest.fixture(autouse=True)
+def head(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the fixtures' commits are not the repository's: configs/baseline.py's chunk at head
+    n = grpo.chunk("HEAD")
+    monkeypatch.setattr(grpo, "chunk", lambda commit: n)
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +153,7 @@ def probe(
     # one eval at step 0 of the rl-test theorems of cs, n samples and its count accepted of each;
     # the rl config with configs/baseline.py's chunk
     cfg = {"bucket": b, "init": str(pol), "seed": seed, "out_dir": str(out), "max_steps": 0}
-    cfg |= {"group": 4, "eval_chunk": figures.chunk()}
+    cfg |= {"group": 4, "eval_chunk": grpo.chunk("HEAD")}
     r = {
         "config": {**cfg, "eval_take": TAKE[b], "p_samples": n, "p_temperature": P_TEMPERATURE},
         "commit": commit,
@@ -290,7 +297,8 @@ def tree(
     at = at or {}
     init = root.with_name(f"{root.name}-sft-m.pt")
     init.write_bytes(b"sft-m")
-    write(init.parent, {"checkpoint_sha256": digest(init), "config": {"learning_rate": 1e-3}})
+    b0 = {"checkpoint_sha256": digest(init), "config": {"learning_rate": 1e-3}}
+    write(init.parent, {**b0, "data": {"val": entry("val.jsonl", 10)}})
     for v, t in ORDER:
         d = rounds.where(root, v, t)
         commit = str(t) * 40
@@ -1513,6 +1521,17 @@ def test_sweep_recipe(tmp_path: Path):
     msg = "accumulate-3/fixed-sft-0: of other recipe than the peak sweep's: val"
     with pytest.raises(ValueError, match=re.escape(msg)):
         h3.h3(root, recipe=recipe)
+
+
+def test_original_val(tmp_path: Path):
+    # every fine-tune on round 1's base run's validation file, by sha256
+    root = tmp_path / "runs"
+    tree(root)
+    edit(tmp_path / "run.json", lambda r: r["data"]["val"].update(sha256=sha("other")))
+    msg = f"round-2/sft-0: validation sha256 {sha('val.jsonl')}, round 1's base run's"
+    msg += f" {sha('other')}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root)
 
 
 def test_ft_peak_refused(tmp_path: Path):

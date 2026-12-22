@@ -173,6 +173,12 @@ def test_lr_schedule():
     assert all(x == c["min_lr"] for x in lrs[d + 1 :])
 
 
+def test_warmup_ceiling():
+    # a fine-tune's warm-up: 1% of its steps rounded up, at least 1; 150 steps warm 2
+    steps = (1, 99, 100, 101, 150, 200, 201, 250)
+    assert [sft.warmup(s) for s in steps] == [1, 1, 1, 2, 2, 2, 3, 3]
+
+
 def test_overfits(tmp_path: Path):
     setup(tmp_path)
     run = train(

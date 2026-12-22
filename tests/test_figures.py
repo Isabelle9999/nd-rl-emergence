@@ -32,6 +32,8 @@ RL = {
     "d": ("rl-train", 200, 0),
 }
 Theorems = dict[str, tuple[str, int, int]]
+# configs/baseline.py's chunk at a commit, before any test stands in for it
+CHUNK = grpo.chunk
 
 
 def sha(s: str) -> str:
@@ -48,7 +50,7 @@ def make(
     # one eval per step; a single eval is a baseline, in configs/baseline.py's chunk; digests of
     # the init path and bucket name
     c = {"bucket": bucket, "init": init, "seed": seed, "max_steps": len(evals) - 1}
-    c |= {"eval_chunk": figures.chunk()} if len(evals) == 1 else {}
+    c |= {"eval_chunk": grpo.chunk("HEAD")} if len(evals) == 1 else {}
     return {
         "config": {**c, "p_samples": P_SAMPLES, "p_temperature": P_TEMPERATURE},
         "commit": "0" * 40,
@@ -91,6 +93,13 @@ def rl(seed: int = 0, bucket: str = "n2", first: dict[str, Any] | None = None) -
 def few(monkeypatch: pytest.MonkeyPatch) -> None:
     # three rl-test theorems per run file here; the contract's minimum in test_rl_test_min
     monkeypatch.setattr(figures, "RL_TEST_MIN", 3)
+
+
+@pytest.fixture(autouse=True)
+def head(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the fixtures' commits are not the repository's: configs/baseline.py's chunk at head
+    n = CHUNK("HEAD")
+    monkeypatch.setattr(grpo, "chunk", lambda commit: n)
 
 
 @pytest.fixture(autouse=True)
@@ -166,7 +175,8 @@ def test_h1_counts(tmp_path: Path):
     ]
     text = figures.md(f)
     assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
-    assert "\nevery rl-test theorem, bounded family-wise over the 2 solved\n" in text
+    fw = "bounded per theorem, both family-wise over the 2 solved"
+    assert f"\nevery rl-test theorem, {fw}\n" in text
     assert "| seed | B | N | evaluated | bounded | solved | both |" in text
     assert f"| 0 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in text
     assert f"| 1 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in text
@@ -307,7 +317,7 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ]
     assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (2, 2 / 3)
     text = figures.md(f)
-    fw = ", bounded family-wise over the 2 solved\n"
+    fw = ", bounded per theorem, both family-wise over the 2 solved\n"
     every, without = text.split(f"without the rl-test theorems a rewarded rollout covered{fw}")
     assert f"every rl-test theorem{fw}" in every
     assert f"| 0 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in every
@@ -331,7 +341,7 @@ def test_below_minimum_note(tmp_path: Path):
     write(tmp_path, "rl-1", rl(1))
     write(tmp_path, "rl-2", rl(2))
     f = figures.figures(tmp_path)
-    head = "without the rl-test theorems a rewarded rollout covered, bounded family-wise over the 2"
+    head = "without the rl-test theorems a rewarded rollout covered, bounded per theorem, both"
     every, without = figures.md(f).split(head)
     note = "; theorems evaluated below the contract's minimum of 3"
     assert "the contract asks 3\n" in every
@@ -579,8 +589,8 @@ def test_baseline_draw_fixed(tmp_path: Path):
     for c in ("rl_n2.py", "rl_n3.py", "rl_rule.py"):
         r = sft.configure([str(CONFIGS / c)], grpo.CONFIG)
         n = sft.configure([str(CONFIGS / c), str(CONFIGS / "baseline.py")], grpo.CONFIG)
-        assert {k for k in n if n[k] != r[k]} <= set(figures.OVER)
-        assert (n["seed"], n["eval_chunk"]) == (0, figures.chunk())
+        assert {k for k in n if n[k] != r[k]} <= set(grpo.OVER)
+        assert (n["seed"], n["eval_chunk"]) == (0, grpo.chunk("HEAD"))
 
 
 def test_one_init_per_rung(tmp_path: Path):
@@ -822,13 +832,13 @@ def test_solved_keys(tmp_path: Path):
     root = tmp_path / "runs"
     for name, r in runs.items():
         write(root, name, r)
-    assert figures.solved_keys(root, "n2", INIT)["keys"] == ["a", "b", "c", "f"]
-    assert figures.solved_keys(root, "rule", INIT)["keys"] == ["a", "b", "g"]
-    assert figures.solved_keys(root, "n2", "x")["keys"] == ["a", "b", "h"]
+    assert grpo.solved_keys(root, "n2", INIT)["keys"] == ["a", "b", "c", "f"]
+    assert grpo.solved_keys(root, "rule", INIT)["keys"] == ["a", "b", "g"]
+    assert grpo.solved_keys(root, "n2", "x")["keys"] == ["a", "b", "h"]
     with pytest.raises(ValueError, match="bucket n2, init y: no rl run"):
-        figures.solved_keys(root, "n2", "y")
+        grpo.solved_keys(root, "n2", "y")
     with pytest.raises(ValueError, match="bucket n3, init x: no rl run"):
-        figures.solved_keys(root, "n3", "x")
+        grpo.solved_keys(root, "n3", "x")
     # the file: bucket, init and its digest, the runs directory, each run with its run file's
     # digest, the keys, the samples family-wise over them; no figures
     out = tmp_path / "keys" / "n2.json"
@@ -860,7 +870,7 @@ def test_solved_keys(tmp_path: Path):
     # an unfinished run of the rung
     write(tmp_path / "half", "rl-0", {**rl(), "evals": rl()["evals"][:1]})
     with pytest.raises(ValueError, match="rl-0: unfinished, last eval at step 0"):
-        figures.solved_keys(tmp_path / "half", "n2", INIT)
+        grpo.solved_keys(tmp_path / "half", "n2", INIT)
 
 
 def test_baseline_solved_only(tmp_path: Path):
@@ -895,7 +905,7 @@ def test_baseline_solved_only(tmp_path: Path):
     note = "baseline on the rl-test theorems some seed of the rung solved"
     fw = "bounded of the solved, family-wise over 2"
     every = "every rl-test theorem"
-    all_fw = ", bounded family-wise over the 2 solved\n"
+    all_fw = ", bounded per theorem, both family-wise over the 2 solved\n"
     without = "without the rl-test theorems a rewarded rollout covered"
     a, b = figures.md(full), figures.md(part)
     assert head not in a
@@ -1071,16 +1081,28 @@ def test_zero_rule_no_baseline():
     assert [x["both"] for x in got] == [None] * SEEDS
 
 
-def test_chunk_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    assert figures.chunk() == 200
+def test_chunk_from_config(monkeypatch: pytest.MonkeyPatch):
+    b = {**base(BUDGET), "commit": "c" * 40}
+    assert CHUNK("HEAD") == b["config"]["eval_chunk"] == 200
     ns: dict[str, Any] = {}
     exec((CONFIGS / "baseline.py").read_text(encoding="utf-8"), ns)
     assert ns["eval_chunk"] == 200
-    # read from the file, not held
-    p = tmp_path / "baseline.py"
-    p.write_text("eval_chunk = 7\n", encoding="utf-8")
-    monkeypatch.setattr(figures, "CONFIG", p)
-    assert figures.chunk() == 7
+    # read from the file at the commit given, not held nor from the tree
+    calls: list[tuple[str, ...]] = []
+
+    def git(*a: str) -> str:
+        calls.append(a)
+        return "eval_chunk = 7\n"
+
+    monkeypatch.setattr(grpo, "git", git)
+    assert CHUNK("c" * 40) == 7
+    assert calls == [("show", f"{'c' * 40}:configs/baseline.py")]
+    # a baseline's at its own commit
+    monkeypatch.setattr(grpo, "chunk", CHUNK)
+    calls.clear()
+    with pytest.raises(ValueError, match="rl-0: its baseline in chunks of 200, not 7"):
+        grpo.draw_ok("rl-0", b, rl())
+    assert calls == [("show", f"{'c' * 40}:configs/baseline.py")]
 
 
 def test_keys_per_start(tmp_path: Path):
@@ -1091,7 +1113,7 @@ def test_keys_per_start(tmp_path: Path):
         figures.keys(tmp_path / "one", "n2", INIT, out)
     assert not out.exists()
     got = figures.keys(tmp_path / "one", "n2", INIT, out, (1,))
-    assert got == figures.solved_keys(tmp_path / "one", "n2", INIT, [1])
+    assert got == grpo.solved_keys(tmp_path / "one", "n2", INIT, [1])
     assert got is not None
     assert got["keys"] == ["a", "b"]
     assert out.read_bytes() == (json.dumps(got, indent=2) + "\n").encode()
@@ -1102,4 +1124,4 @@ def test_keys_per_start(tmp_path: Path):
     assert figures.keys(tmp_path / "none", "n2", INIT, other, (1,)) is None
     assert not other.exists()
     with pytest.raises(ValueError, match="no rl-test theorem solved, h1 is 0 without a baseline"):
-        figures.solved_keys(tmp_path / "none", "n2", INIT, (1,))
+        grpo.solved_keys(tmp_path / "none", "n2", INIT, (1,))

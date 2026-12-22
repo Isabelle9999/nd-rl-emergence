@@ -5,10 +5,10 @@ run the rl-train theorems solved at each eval and at the last, and p, the mean a
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
 smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0; or
 the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py at the contract's
-share and passes: per peak of PEAKS the mean over the contract's seeds of the mean of the last
-validation loss and the generator arm's held-out validation loss; the chosen
-peak has the lowest, ties to the smaller, none unless every peak ran at every seed, beside it the
-recipe, the runs' config but what a fine-tune may change and their training and validation files,
+share and passes, on one system: per peak of PEAKS the mean over the contract's seeds of the mean
+of the last validation loss and the generator arm's held-out validation loss; the chosen peak has
+the lowest, ties to the smaller, none unless every peak ran at every seed, beside it the recipe,
+the runs' config but what a fine-tune may change and their training and validation files,
 its choice file read back only while a sweep of its directory gives it again
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>
@@ -28,6 +28,7 @@ from nd_sandbox.data.augment import FILES, GEN_VAL
 from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, SEEDS
 from nd_sandbox.eval.figures import Run, load, solved, tests
 from nd_sandbox.model import sft
+from nd_sandbox.rl.grpo import SYSTEM
 
 RATES = (3e-6, 1e-5, 3e-5, 1e-4)
 CONFIG = Path("configs/lr_sweep.py")
@@ -184,6 +185,10 @@ def ft(root: Path) -> Run:
         h, h0 = r["init"]["sha256"], r0["init"]["sha256"]
         if h != h0:
             raise ValueError(f"{name}: init sha256 {h}, {n0} has {h0}")
+        # one system for every peak and seed
+        for y in SYSTEM:
+            if r.get(y) != r0.get(y):
+                raise ValueError(f"{name}: {y} {r.get(y)}, {n0} has {r0.get(y)}")
         ds = {k: v["sha256"] for k, v in r["data"].items()}
         if ds != {k: v["sha256"] for k, v in r0["data"].items()}:
             raise ValueError(f"{name}: other data than {n0}")

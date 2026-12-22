@@ -9,9 +9,9 @@ solve none; then each chain's final policy samples the next rung; the discoverie
 carded before the round trains, a round file per round naming each chain's runs and the runs it
 read; rounds 1 and 2 shared
 
-python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1
+python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1 --ft_peak=<peak>
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
-python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 [--key=value ...]"""
+python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --ft_peak=<peak> [--key=value ...]"""
 
 import hashlib
 import json
@@ -23,7 +23,6 @@ from typing import Any
 
 from nd_sandbox.data import augment
 from nd_sandbox.data.splits import Index, Row, seq
-from nd_sandbox.eval import figures
 from nd_sandbox.model import sft
 from nd_sandbox.model.sft import git, save
 from nd_sandbox.rl import grpo
@@ -50,8 +49,8 @@ collect = False
 data_dir = "data"
 init = "runs/sft-m/ckpt.pt"
 sft_config = "configs/sft_m.py"
-# every fine-tune's peak, the peak sweep's choice
-ft_peak = 1.0
+# every fine-tune's peak, the peak sweep's choice; 0.0 unset, refused
+ft_peak = 0.0
 baseline = "configs/baseline.py"
 # samples per rl-test theorem on the next rung
 p_next = 16_384
@@ -233,6 +232,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     v, t, dev, dd = c["variant"], c["t"], c["device"], c["data_dir"]
     root = Path(c["out_dir"])
     d = where(root, v, t)
+    # the sweep's peak given, in every round, as h3 reads one config per variant
+    if c["ft_peak"] <= 0:
+        raise ValueError(f"ft_peak {c['ft_peak']}: unset, give --ft_peak=<the peak sweep's choice>")
     # a clean tree before anything is read or run
     st = git("status", "--porcelain")
     if st:
@@ -365,7 +367,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     for xs in starts.values():
         k, p = xs[0]["seed"], xs[0]["start"]["path"]
         f = d / f"keys-{bucket}-{k}.json"
-        kf = figures.keys(d, bucket, p, f, [x["seed"] for x in xs])
+        kf = grpo.keys(d, bucket, p, f, [x["seed"] for x in xs])
         o = None
         if kf is not None:
             o = d / f"base-{bucket}-{k}"

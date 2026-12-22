@@ -75,6 +75,8 @@ REITED = (
 Z = "0" * 64
 # samples per listed theorem of a stood-in keys file
 LISTED = 300
+# the peak sweep's choice
+PEAK = 1.0
 
 
 def proof(name: str) -> str:
@@ -215,7 +217,9 @@ def config(root: Path, data: Path, v: str, t: int, *over: str) -> dict[str, Any]
 
 
 def argv(root: Path, data: Path, v: str, t: int, *over: str) -> list[str]:
-    return [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}", *over]
+    # every round at the sweep's peak
+    a = [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}"]
+    return [*a, f"--ft_peak={PEAK}", *over]
 
 
 def accepted(r: Row) -> bool:
@@ -555,8 +559,25 @@ def stood(mp: pytest.MonkeyPatch, data: Path) -> Stand:
     mp.setattr(sft, "train", x.train_sft)
     mp.setattr(grpo, "train", x.train_rl)
     mp.setattr(rounds, "git", x.git)
-    mp.setattr(figures, "keys", x.solved)
+    mp.setattr(grpo, "keys", x.solved)
     return x
+
+
+def test_ft_peak_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # no usable default, none in the configs: a round without the sweep's peak refused before
+    # anything is read, run or written, round 1 too, as h3 reads one config per variant
+    monkeypatch.chdir(ROOT)
+    for v in rounds.VARIANTS:
+        assert sft.configure([f"configs/h3_{v}.py"], rounds.CONFIG)["ft_peak"] == 0.0
+    x = stood(monkeypatch, tmp_path / "data")
+    root = tmp_path / "h3"
+    msg = "ft_peak 0.0: unset, give --ft_peak=<the peak sweep's choice>"
+    for t in (1, 2):
+        a = [f"--out_dir={root}", f"--data_dir={tmp_path / 'data'}", f"--t={t}", "--device=cpu"]
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            rounds.main(a)
+    assert (x.calls, x.sft, x.rl, x.keys) == ([], [], [], [])
+    assert not root.exists()
 
 
 def rlc(*a: str) -> dict[str, Any]:
@@ -1226,13 +1247,14 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(grpo, "git", lambda *a: "" if a[0] == "status" else gt(*a))
     # p at the fixture's samples, so its rl runs' solved are listed; every rl-test theorem solved,
     # so the start's baseline runs on them
-    monkeypatch.setattr(figures, "P_SAMPLES", 8)
-    monkeypatch.setattr(figures, "SOLVED", 0.0)
+    monkeypatch.setattr(grpo, "P_SAMPLES", 8)
+    monkeypatch.setattr(grpo, "SOLVED", 0.0)
     root = tmp_path / "h3"
     run = rounds.main(
         [
             f"--out_dir={root}",
             "--t=1",
+            f"--ft_peak={PEAK}",
             f"--data_dir={data}",
             f"--init={ck}",
             f"--baseline={bl}",

@@ -6,8 +6,8 @@ does self-improvement accelerate, saturate or collapse, each by the measure
 in Outcomes in `docs/measures.md`? This repository answers both in a small
 world of logic proofs where everything the model has seen is known and
 every proof is checked. Part one measures whether
-reach compounds or saturates; acceleration needs more than one rung a round
-and collapse needs the record of earlier levels, both part two.
+reach compounds or saturates, and collapse from round 3 as Outcomes
+defines it; acceleration needs more than one rung a round, part two.
 
 ## The setting
 
@@ -83,7 +83,7 @@ reported.
 | Does RL help most at the edge of what the model can do? | Each theorem's chance of discovery is set against the supervised model's chance of solving it before RL. |
 | Are proofs a model discovers as good to learn from as reference proofs? | The supervised model is fine-tuned on each kind and tested on the next level up. |
 | How does discovery grow with compute, and does each step get harder? | Discoveries are measured across RL budgets and model sizes, with the extra compute each harder level costs. |
-| Does self-improvement accelerate, saturate or collapse? | Every loop records its frontier round by round; what it keeps of earlier levels and how varied its work is are planned for part two. |
+| Does self-improvement accelerate, saturate or collapse? | Every loop records its frontier round by round, and from round 3 whether it forgets the original data (collapse); the variety of its work is planned for part two. |
 | Can a model that grades itself avoid fooling itself? | A loop rewarded by its own learned verifier is scored in secret by the exact checker, with noise added to the verifier step by step. |
 | Can the improvement process improve itself? | Old and new training recipes are run from the same starting model at the same compute, on a level neither saw. |
 | Does a model need to pick its own problems to keep improving? | A loop where the model proposes its own theorems is compared with one where the problems are given. |

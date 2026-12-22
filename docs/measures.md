@@ -250,14 +250,18 @@ fine-tuned at each multiple of `PEAKS` in `nd_sandbox/eval/sweep.py`, 0.1,
 `h2-gen-val.jsonl`, held-out generator proofs (`data.md`). Its loss on
 that file is recorded beside the validation loss as `aug_val` at the start
 and the end, estimated after the training and validation losses so that
-their batches are unchanged.
+their batches are unchanged. The peak is thus tuned on the generator
+arm's own runs at H2's seeds: H2's `gen` fine-tunes at the chosen peak
+train as the sweep's runs at that peak did, so a difference between the
+`rl` and `gen` arms is read at the peak tuned for `gen`.
 `python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>` reads the
 supervised run files under the directory, skipping RL run files. It
 refuses a run unfinished or from a dirty tree, or not fine-tuned; runs at
 more than one commit; a config that differs from the first run's but for
 `ft_peak`, seed, output directory and learning rate, or that is off the
-generator arm, its file or its validation file; another init checkpoint
-or other data by SHA-256, or data the card does not list; a share and
+generator arm, its file or its validation file; another init checkpoint,
+another device, GPU, determinism or library versions than the first
+run's, or other data by SHA-256, or data the card does not list; a share and
 passes other than the contract's; a base run file
 beside the init that did not leave that checkpoint, or a learning rate
 other than `ft_peak` times that run file's; a peak outside `PEAKS`, a seed
@@ -436,6 +440,9 @@ every seed's discoveries and prints their cards, and with `--t=t` alone
 runs the round.
 `configs/h3_replace.py` runs the other variant. Every round command takes
 `--ft_peak=<the chosen peak>`, which the driver passes to each fine-tune.
+Its default, 0, is no peak: the driver refuses a round without one before
+it reads or runs anything, round 1 too, since the H3 table reads one
+round config per variant.
 
 `python -m nd_sandbox.eval.h3 runs/h3 --ft_sweep=<ft.json> --out=<dir>`
 builds the H3 table
@@ -484,10 +491,12 @@ at least 1, an `ft_peak`, init or recipe other than the choice file's,
 or with
 another config, training or validation file than the variant's other
 fine-tunes but for its seed, output, discoveries, those steps and that
-warm-up; a fine-tune without its `none` arm or one without a fine-tune; a
-`none` arm unfinished, from a dirty tree, at another commit than the
-round, with another config than its fine-tune's but for its output, no
-augmentation and `none_rows` its chain's discovery rows, or with another
+warm-up, or on another validation file by SHA-256 than round 1's base run,
+the run file beside round 1's init; a fine-tune without its `none` arm
+or one without a fine-tune; a `none` arm unfinished, from a dirty tree,
+at another commit than the round, with another config than its
+fine-tune's but for its output, no augmentation and `none_rows` its
+chain's discovery rows, or with another
 init, training or validation file; a K0 or a sample before round 3, from
 round 3 a K0 other than the chain's round 2 discovery rows, a sample's
 fine-tune and `none` arm missing when the chain's rows reach a K0 above 0
@@ -1117,9 +1126,9 @@ sampled from the supervised model per theorem.
   pass@k's default, and a seed sampled on another device than the other
   seeds of its condition. It refuses as well a seed sampled or trained on
   another GPU, determinism or library versions than its condition's other
-  seeds. It prints first the commit of the code that printed it and
-  whether that tree was clean, and gives each seed's checkpoint SHA-256 in
-  seed order.
+  seeds. It prints first the runs' one commit, then the commit of the
+  code that printed it and whether that tree was clean, each labelled,
+  and gives each seed's checkpoint SHA-256 in seed order.
 - RL rungs (`n2`, `n3` and `rule` for H1): at least `RL_TEST_MIN` RL-test
   theorems, and controls within `SMD_MAX` on every size statistic. The
   buckets beyond `K_TRAIN` are not H1 rungs and have no minimum. Every RL
@@ -1132,7 +1141,10 @@ sampled from the supervised model per theorem.
   the rung solves at its last eval. The list is written from the run
   files, after the rung's RL and RFT runs finish and before the baseline
   runs, by `python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket>
-  --init=<init path> --keys=<file>`. Before it writes anything it runs the
+  --init=<init path> --keys=<file>`, whose code, with the run-file checks
+  it shares with the H1 table, is in `nd_sandbox/rl/grpo.py` beside the
+  reading of the file, so the H3 round driver writes it without importing
+  `nd_sandbox/eval`. Before it writes anything it runs the
   checks the H1 table runs: it loads the directory, so an unfinished run is
   refused, groups the rungs, pairs the rung's RFT rung with it, and refuses
   a rung whose RL seeds are not exactly 0 to `SEEDS` − 1. The file records
@@ -1180,7 +1192,9 @@ sampled from the supervised model per theorem.
   m, and otherwise reports bounded and both as not measured, its rows
   record `need` and
   `bound`, `figures.json` gives the rung's `m`, and `h1.md` appends
-  `bounded family-wise over the m solved` to both tables' headings; a
+  `bounded per theorem, both family-wise over the m solved` to both
+  tables' headings, since its bounded counts every RL-test theorem, each
+  at its own confidence, and only both is of the m solved; a
   rung where none is solved has no family, and its baseline bounds each
   theorem alone. So the H1 table's
   baseline samples a rung's solved RL-test theorems, after RL. H3 also
@@ -1199,7 +1213,8 @@ sampled from the supervised model per theorem.
   baseline scored on another bucket file than its runs or with N below
   `SAMPLES_PER_CALL` × B, and, since the seed, chunk and system change the
   samples drawn and the baseline runs after RL, a baseline at a seed other
-  than 0, in chunks other than `configs/baseline.py`'s, with a config other
+  than 0, in chunks other than `configs/baseline.py`'s at the runs'
+  commit, read there with `git show`, with a config other
   than its RL rung's but in the keys that file and the command line set
   and the checkpoint's path, or on another device, GPU, determinism or
   library versions than its rung's runs; and it refuses a run from a

@@ -153,7 +153,7 @@ def test_table(
                 assert r["bounded"] == 0
     rows = table.main([*map(str, runs), "--budget=4"])
     text = capsys.readouterr().out
-    assert text == "commit c0, clean tree\n" + table.card(rows)
+    assert text == "runs at commit c0, printed at commit c0, clean tree\n" + table.card(rows)
     lines = text.splitlines()
     assert len(lines) == 5
     r = rows[0]
@@ -169,12 +169,13 @@ def test_table(
 def test_header_commit(
     runs: list[Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    # the printing code's commit and clean flag, each seed's scored checkpoint
+    # the runs' commit, the printing code's commit and clean flag, each seed's scored checkpoint
     cks = [json.loads(p.read_text(encoding="utf-8"))["checkpoint"]["path"] for p in runs]
     sums = [hashlib.sha256(Path(c).read_bytes()).hexdigest() for c in cks]
     rows = table.main([*map(str, runs), "--budget=4"])
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "commit c0, clean tree"
+    assert lines[0] == "runs at commit c0, printed at commit c0, clean tree"
+    assert [r["commit"] for r in rows] == ["c0", "c0"]
     assert lines[1].endswith(" | val loss | checkpoint sha256 |")
     assert [r["sha256"] for r in rows] == [sums, sums]
     assert all(x.endswith(f" | {sums[0]} / {sums[1]} |") for x in lines[3:])
@@ -184,7 +185,9 @@ def test_header_commit(
 
     monkeypatch.setattr(sft, "git", git)
     table.main([*map(str, runs), "--budget=4"])
-    assert capsys.readouterr().out.splitlines()[0] == "commit c1, dirty tree"
+    # printed later than the runs, each commit labelled
+    got = capsys.readouterr().out.splitlines()[0]
+    assert got == "runs at commit c0, printed at commit c1, dirty tree"
 
 
 def test_seeds(runs: list[Path], monkeypatch: pytest.MonkeyPatch):

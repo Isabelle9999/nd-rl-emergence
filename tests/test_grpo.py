@@ -24,7 +24,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
-from nd_sandbox.eval import figures, passk, sweep
+from nd_sandbox.eval import contract, figures, passk, sweep
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import covers, key, show
@@ -90,6 +90,13 @@ def grad(lp: float, adv: float, low: float, high: float) -> float:
     loss(x, torch.zeros(1, 1), torch.tensor([adv]), one, low, high, 1.0).backward()
     assert x.grad is not None
     return float(x.grad[0, 0])
+
+
+def test_contract_tied():
+    # the thresholds the keys file reads, held below eval, the contract's
+    for k in ("CONFIDENCE", "RULE_OF_THREE", "SAMPLES_PER_CALL", "SOLVED", "P_SAMPLES", "SEEDS"):
+        assert getattr(grpo, k) == getattr(contract, k), k
+    assert grpo.P_TEMPERATURE == P_TEMPERATURE
 
 
 def test_advantages():

@@ -8,7 +8,8 @@ config per role in every round but seed, output, init, bucket and take, a baseli
 samples too, one take per bucket, the probes at the round's p_next, one set of data digests, the
 runs each chain read unchanged, each chain's supervised run
 fine-tuned from round 1's init at its seed and the contract's share and passes on its carded
-discoveries, of one config and one training and validation file in every round, or with no
+discoveries, of one config and one training and validation file in every round, the validation
+file that of round 1's base run, the run file beside its init, or with no
 discoveries none and its start round 1's init; the h1 rung runs of any control directory from
 round 1's init at the round's configs, take and data, read as the h1 table reads them, a baseline
 on listed keys against its rung's solved keys, their reach beside the round's; per round the
@@ -51,7 +52,7 @@ from nd_sandbox.eval.contract import (
 from nd_sandbox.eval.figures import Run, Series
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.model import sft
-from nd_sandbox.rl import rounds
+from nd_sandbox.rl import grpo, rounds
 from nd_sandbox.rl.rounds import RUNGS, SHARED, VARIANTS, earlier, where
 
 # config keys a run may differ in from the other runs of its role and variant
@@ -287,7 +288,7 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                 )
             if "eval_keys" not in b:
                 raise ValueError(f"{d.name}/{bs}: a baseline on no listed keys")
-            figures.draw_ok(f"{d.name}/{n}", b, y)
+            grpo.draw_ok(f"{d.name}/{n}", b, y)
         ps = [(Path(p).name, by[Path(p).name]) for p in x["next"]]
         if [z["config"]["bucket"] for _, z in ps] != nxt:
             got_b = [z["config"]["bucket"] for _, z in ps]
@@ -474,7 +475,7 @@ def h3(
                         f"{r['config']['p_next']}"
                     )
                 # a baseline's keys and samples per start, left to draw_ok and h1
-                free = (*FREE, *RUNG, *(figures.OVER if k == "base" else ()))
+                free = (*FREE, *RUNG, *(grpo.OVER if k == "base" else ()))
                 same = {a: y for a, y in c.items() if a not in free}
                 if cfg.setdefault(k, same) != same:
                     raise ValueError(f"{d.name}/{m}: other config than its variant's")
@@ -507,6 +508,13 @@ def h3(
                 tune |= {"train": s["data"]["train"]["sha256"], "val": s["data"]["val"]["sha256"]}
                 if cfg.setdefault("sft", tune) != tune:
                     raise ValueError(f"{sn}: other fine-tune than its variant's")
+                # the original validation file: round 1's base run's, beside its init
+                i0 = rounds.state(where(root, v, 1))["init"]
+                b0 = sweep.left(sn, Path(i0["path"]), i0["sha256"])["data"]["val"]["sha256"]
+                if tune["val"] != b0:
+                    raise ValueError(
+                        f"{sn}: validation sha256 {tune['val']}, round 1's base run's {b0}"
+                    )
                 # it and its none arm, the same steps
                 ft += 2 * c["max_iters"] * c["batch_size"] * c["gradient_accumulation_steps"]
             ms = [{**measure(ch["rl"][1]), "rows": ch["rows"]} for ch in chs]
@@ -577,7 +585,7 @@ def h3(
                     c = y["config"]
                     # a baseline's keys and samples left to h1; with no round baseline, take,
                     # data and init alone
-                    free = (*FREE, *RUNG, *(figures.OVER if k == "base" else ("eval_keys",)))
+                    free = (*FREE, *RUNG, *(grpo.OVER if k == "base" else ("eval_keys",)))
                     same = {a: w for a, w in c.items() if a not in free}
                     ref = {a: w for a, w in cfg.get(k, same).items() if a not in free}
                     data = {a: w["sha256"] for a, w in y["data"].items()}

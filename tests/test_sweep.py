@@ -339,6 +339,25 @@ def test_ft_choice(tmp_path: Path):
     assert sweep.ft(ft_runs(tmp_path / "c", init, {}))["chosen"] is None
 
 
+def test_ft_system(tmp_path: Path):
+    # one system for every peak and seed: device, gpu, determinism and versions
+    init = ft_base(tmp_path)
+    over: list[tuple[str, Any]] = [
+        ("device", "cuda"),
+        ("gpu", "other"),
+        ("deterministic", True),
+        ("versions", {"torch": "0"}),
+    ]
+    for k, v in over:
+        root = ft_runs(tmp_path / k, init)
+        p = root / "ft-2.0-1" / "run.json"
+        r = json.loads(p.read_text(encoding="utf-8"))
+        r[k] = v
+        p.write_text(json.dumps(r), encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"ft-2.0-1: {k} {v}, ft-0.1-0 has None")):
+            sweep.ft(root)
+
+
 def test_ft_refuses(tmp_path: Path):
     init = ft_base(tmp_path)
     cases: list[tuple[Callable[[dict[str, Any]], None], str]] = [

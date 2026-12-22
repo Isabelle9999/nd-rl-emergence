@@ -393,6 +393,14 @@ def test_ft_refuses(tmp_path: Path):
         sweep.ft(root)
     with pytest.raises(ValueError, match="none: not a directory"):
         sweep.ft(tmp_path / "none")
+    # every run without a training file, so no recipe to tie the fine-tunes to
+    root = tmp_path / "notrain"
+    for s in range(SEEDS):
+        r = ft_make(init, 0.1, s, 1.0, 1.0)
+        del r["data"]["train"]
+        write(root, f"ft-{s}", r)
+    with pytest.raises(ValueError, match="ft-0: no training or validation file recorded"):
+        sweep.ft(root)
     # every run off the contract's share and passes, so they agree
     root = tmp_path / "share"
     for s in range(SEEDS):
@@ -438,10 +446,14 @@ def test_ft_main(tmp_path: Path):
     choice = tmp_path / "a" / "ft.json"
     assert json.loads(choice.read_bytes()) == f == sweep.ft(root)
     assert (tmp_path / "a" / "ft.md").read_bytes() == sweep.ft_md(f).encode()
-    # the choice file: its peak and init while its run files stand and give it again
-    assert sweep.peak(choice) == (0.5, sha("sft-m"))
+    # the choice file: its peak, init and recipe, the first run's config but what a fine-tune may
+    # change and its files, while its run files stand and give it again
+    recipe = {"config": {"init": init, "aug_share": AUG_SHARE, "aug_passes": AUG_PASSES}}
+    recipe |= {"train": sha("train.jsonl"), "val": sha("val.jsonl")}
+    assert sweep.peak(choice) == (0.5, sha("sft-m"), recipe)
     raw = choice.read_bytes()
-    for k, x in (("chosen", 2.0), ("init_sha256", sha("x")), ("root", str(tmp_path / "a"))):
+    tamper = (("chosen", 2.0), ("init_sha256", sha("x")), ("root", str(tmp_path / "a")))
+    for k, x in (*tamper, ("recipe", {**recipe, "train": sha("x")})):
         choice.write_text(json.dumps({**f, k: x}), encoding="utf-8")
         with pytest.raises(ValueError, match=r"ft\.json: not the sweep of "):
             sweep.peak(choice)

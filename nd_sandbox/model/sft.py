@@ -209,10 +209,10 @@ def get_lr(it: int, c: dict[str, Any]) -> float:
 @torch.no_grad()
 def estimate_loss(
     model: GPT, splits: dict[str, Rows], c: dict[str, Any], ctx: AbstractContextManager[Any]
-) -> dict[str, Any]:
-    # the same batches at every eval, a stream apart from training's; val's per batch too
+) -> dict[str, float]:
+    # the same batches at every eval, a stream apart from training's
     ge = torch.Generator().manual_seed(c["seed"] + 1)
-    res: dict[str, Any] = {}
+    res: dict[str, float] = {}
     model.eval()
     for split, rows in splits.items():
         losses = torch.zeros(c["eval_iters"])
@@ -224,8 +224,6 @@ def estimate_loss(
             assert loss is not None
             losses[k] = loss.item()
         res[split] = losses.mean().item()
-        if split == "val":
-            res["val_batches"] = losses.tolist()
     model.train()
     return res
 
@@ -409,7 +407,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     if na:
         order = torch.cat([torch.randperm(na, generator=g) for _ in range(c["aug_passes"])])
     ft, pos = bool(c["init"]), 0
-    losses: dict[str, Any] = {}
+    losses: dict[str, float] = {}
     for it in range(c["max_iters"] + 1):
         lr = get_lr(it, c)
         # fine-tuning: at the start and the end only

@@ -7,8 +7,9 @@ with every rl-test theorem and without those a rewarded rollout covered, a count
 the contract's seeds; the solved fraction and pass@k per split against budget, rl-train without
 the theorems never prompted; the median rollouts on a theorem until its first success per class of
 the discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against
-the rl rung's baseline, at the same budget and seeds; every baseline's bounded none below the
-samples that bound the rung's solved family-wise, and marked so; a baseline on listed keys only on
+the rl rung's baseline, at the same budget and seeds; every baseline's bounded and both not
+measured below the samples that bound the rung's solved family-wise, with the reason, and its rung
+then not measured; a baseline on listed keys only on
 the rl-test theorems some rl or rft seed of its rung solves at its last eval, listed from the run
 files after the checks the table runs, its bounded marked as of the solved, and no ladder point; a
 rung where none is solved both 0 without a baseline
@@ -314,13 +315,14 @@ def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None
     if not want:
         # none solved, or no solved keys given
         return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
-    # a seed counts on any of the m solved, listed or not, so bounded family-wise over m; none
-    # below that
+    # a seed counts on any of the m solved, listed or not, so bounded family-wise over m; below
+    # that not measured, with the reason
     m = len(want)
     w = need(m, b)
-    bnd = bnd if n >= w else set()
-    bound = math.log(m / (1 - CONFIDENCE)) / n
-    return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol), "need": w, "bound": bound}
+    out = {**row, "N": n, "need": w, "bound": math.log(m / (1 - CONFIDENCE)) / n}
+    if n < w:
+        return {**out, "short": f"N {n} below N_m {w} for {m} solved"}
+    return {**out, "bounded": len(bnd), "both": len(bnd & sol)}
 
 
 def found(rows: Sequence[Run]) -> Run:
@@ -553,6 +555,13 @@ def draw(f: Run) -> tuple[str, str]:
     )
 
 
+def cell(r: Run, k: str) -> str:
+    # a baseline below n_m not measured, no baseline missing
+    if r[k] is None:
+        return "not measured" if "short" in r else "missing"
+    return str(r[k])
+
+
 def md(f: Run) -> str:
     out: list[str] = []
     # the rft rows after the h1 rows
@@ -571,7 +580,7 @@ def md(f: Run) -> str:
         for t, head in zip((x, x["uncovered"]), heads, strict=True):
             out += [head, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
             for r in t["rows"]:
-                cells = ("missing" if r[k] is None else str(r[k]) for k in COLUMNS)
+                cells = (cell(r, k) for k in COLUMNS)
                 out.append("| " + " | ".join(cells) + " |")
             n = t["found"]
             got = "not measured" if n is None else f"{n} of {x['seeds']} ({t['fraction']:.2f})"
@@ -579,6 +588,9 @@ def md(f: Run) -> str:
             # the drop can leave fewer
             if any(r["evaluated"] < RL_TEST_MIN for r in t["rows"]):
                 note = f"; theorems evaluated below the contract's minimum of {RL_TEST_MIN}"
+            short = [f"seed {r['seed']} {r['short']}" for r in t["rows"] if "short" in r]
+            if short:
+                note += "; not measured: " + ", ".join(short)
             out += [
                 "",
                 f"seeds with a theorem both bounded and solved: {got}; seeds run {x['seeds']},"

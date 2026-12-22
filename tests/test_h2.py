@@ -142,9 +142,18 @@ def sup(
     return ck
 
 
-def choice(tmp: Path, peak: float | None = PEAK) -> Path:
-    # the peak sweep from INIT and its choice file, peak the lowest; none chosen, a run missing
+def choice(tmp: Path, peak: float | None = PEAK, **over: Any) -> Path:
+    # the peak sweep from INIT and its choice file, peak the lowest, of the fine-tunes' recipe and
+    # files, over's config; none chosen, a run missing
     root = tmp / f"sweep-{peak}"
+    files = {
+        "train": {"path": "data/train.jsonl", "rows": 100, "sha256": sha("t")},
+        "val": {"path": "data/val.jsonl", "rows": 10, "sha256": sha("v")},
+    }
+    files |= {k: over.pop(k) for k in ("train", "val") if k in over}
+    with sft.CARD.open("a", encoding="utf-8") as f:
+        for x in files.values():
+            f.write(f"| {Path(x['path']).name} | {x['rows']} | `{x['sha256']}` |\n")
     for x in PEAKS:
         for s in range(SEEDS):
             if peak is None and (x, s) == (PEAKS[-1], 0):
@@ -152,10 +161,12 @@ def choice(tmp: Path, peak: float | None = PEAK) -> Path:
             c = {"seed": s, "out_dir": f"runs/sweep/ft-{x}-{s}", "init": INIT, "arm": "gen"}
             c |= {"aug_file": FILES["gen"], "aug_val_file": GEN_VAL, "aug_share": AUG_SHARE}
             c |= {"aug_passes": AUG_PASSES, "ft_peak": x, "learning_rate": x * 1e-3, "max_iters": 9}
+            c |= {"n_layer": 6, **over}
             y = 1.0 if x == peak else 2.0
             r = {"config": c, "commit": "1" * 40, "clean": True, "stopped": "max_iters", "seed": s}
             r["init"] = {"path": INIT, "sha256": sha("sft-m")}
-            r["data"] = {"aug": {"path": f"data/{FILES['gen']}", "rows": AUG, "sha256": sha("gen")}}
+            aug = {"path": f"data/{FILES['gen']}", "rows": AUG, "sha256": sha("gen")}
+            r["data"] = {**files, "aug": aug}
             r["evals"] = [{"iter": 0, "val": 3.0, "aug_val": 3.0}, {"iter": 9, "val": y}]
             r["evals"][1]["aug_val"] = y
             write(root, f"ft-{x}-{s}", r)
@@ -443,6 +454,19 @@ def test_ft_peak_refused(tmp_path: Path):
         h2.main([str(root), out, f"--ft_sweep={f}"])
     with pytest.raises(ValueError, match=r"h2-gen-0-n3: its supervised run at ft_peak 1\.0, the"):
         h2.main([str(root), out, f"--ft_sweep={choice(tmp_path, 2.0)}"])
+
+
+def test_sweep_recipe(tmp_path: Path):
+    # a sweep of another batch size or training file than the fine-tunes' refused, naming the key
+    root = tmp_path / "runs"
+    tree(root)
+    out = f"--out={tmp_path / 'a'}"
+    assert h2.main([str(root), out, f"--ft_sweep={choice(tmp_path)}"]) == h2.h2(root)
+    other = {"path": "data/train.jsonl", "rows": 99, "sha256": sha("other")}
+    for over, key in (({"batch_size": 8}, "batch_size"), ({"train": other}, "train")):
+        msg = f"h2-gen-0-n3: of other recipe than the peak sweep's: {key}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h2.main([str(root), out, f"--ft_sweep={choice(tmp_path / key, PEAK, **over)}"])
 
 
 def test_seeds(tmp_path: Path):

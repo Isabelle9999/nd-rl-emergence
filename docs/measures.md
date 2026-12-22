@@ -272,10 +272,18 @@ either end of `PEAKS` is marked as at the grid's edge, since a peak past
 that end might score lower. It writes the table,
 `ft.md`, and the choice file, `ft.json`: the runs directory, the runs,
 the chosen peak, the SHA-256 of the init checkpoint and of every run file
-it read. Every H2 and H3 fine-tune then runs
+it read, and the recipe: the first run's config but `ft_peak`, seed,
+output directory, learning rate, arm, augmentation and its validation
+file, `max_iters`, `lr_decay_iters`, `warmup_iters` and `none_rows`, and
+the SHA-256 of its training and validation files, which every run
+matches by the checks above; it refuses runs that record no training or
+validation file. Every H2 and H3 fine-tune then runs
 at `--ft_peak=<the chosen peak>`, and the H2 and H3 tables take the
 choice file as `--ft_sweep` and refuse a fine-tune at another peak or
-from another init than the choice file's; a choice file that names no
+from another init than the choice file's, or whose config but those keys,
+or whose training or validation file, differs from the recipe, naming
+what differs, so a peak tuned under another batch size, weight decay or
+data is never read; a choice file that names no
 run file, whose run files changed, other than what a sweep of its runs
 directory gives now, or that chose none; and fine-tunes at more than one
 peak.
@@ -322,7 +330,8 @@ short of the end of its schedule or whose run file's `checkpoint_sha256`,
 the SHA-256 of the checkpoint it left, is not the one the fine-tune
 recorded, naming the file and both values, off the contract's share and
 passes, or at another
-`ft_peak` than the choice file's; supervised runs fine-tuned from more
+`ft_peak` or of another recipe than the choice file's; supervised runs
+fine-tuned from more
 than one checkpoint, at more than one commit or `ft_peak`, or
 on more than one training or validation file by SHA-256; a checkpoint
 changed since
@@ -361,7 +370,11 @@ discoveries of every earlier round (`accumulate`) or of round t − 1 alone
 fine-tune it runs that fine-tune's `none` arm, `sft.py` with the same
 config, init and seed but no augmentation and `--none_rows` its
 discoveries' rows, so the same steps and learning rates on training rows
-alone, collapse's reference (Outcomes). A seed with
+alone, forgetting's reference (Outcomes). From round 3 seed k also
+fine-tunes it the same way on a uniform sample of K0 of its rows, K0 its
+round 2 discovery rows, drawn by its seed and the round and kept in file
+order, beside a `none` arm of K0 rows; with fewer rows than K0, or with
+K0 0, it runs neither. A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
 its baseline and RL start from the init as in round 1 and its probe from
@@ -380,12 +393,15 @@ through `check` and the truth table, theorems solved at step 0 left out;
 with the leak rule and deduplication of `data.md`'s round discoveries, a
 later round's new skeleton of an earlier round's theorem kept. The files,
 one per seed (`h3-<t>-<k>.jsonl`, `h3-<variant>-<t>-<k>.jsonl` from round
-3), are written and their cards printed by one collect step, none written
-on a refusal and none for a seed with no rows, and the cards must be in
+3), and from round 3 each seed's sample of K0
+(`h3-<variant>-<t>-<k>-k0.jsonl`), are written and their cards printed by
+one collect step, none written on a refusal and none for a seed with no
+rows or no sample, and the cards must be in
 `data.md` and committed before the round trains: the round refuses a tree
 with uncommitted changes before it writes or runs anything, an init
-other than round 1's, a file other than the collection or not in the card,
-a file for a seed whose collection has no rows, and a commit that changes
+other than round 1's, a file other than the collection or the sample or
+not in the card, a file for a seed whose collection has no rows or that
+draws no sample, and a commit that changes
 any file but `docs/data.md` since round t − 1's.
 
 After every chain's RL, each start checkpoint is sampled with the rung's
@@ -408,7 +424,9 @@ round's directory names the init checkpoint with its SHA-256, the files
 changed since the previous round, whether the round finished, and per
 chain its seed, the runs it read with the SHA-256 of their run and proof
 files, its discoveries file with its rows and SHA-256, its supervised
-run and its `none` arm, its start checkpoint with its SHA-256, its
+run and its `none` arm, from round 3 its K0 and its sample with its rows
+and SHA-256 and that sample's fine-tune and `none` arm, or none, its start
+checkpoint with its SHA-256, its
 baseline or none, its RL
 run and its probes; a round directory is never reused.
 
@@ -462,16 +480,21 @@ another seed than its chain's, off the contract's share and passes, on
 another file, rows or SHA-256 than its chain's discoveries, or on
 discoveries the current card does not list, with other iterations than
 the steps its discoveries set, a warm-up other than 1% of those steps,
-at least 1, an `ft_peak` or init other than the choice file's, or with
+at least 1, an `ft_peak`, init or recipe other than the choice file's,
+or with
 another config, training or validation file than the variant's other
 fine-tunes but for its seed, output, discoveries, those steps and that
 warm-up; a fine-tune without its `none` arm or one without a fine-tune; a
 `none` arm unfinished, from a dirty tree, at another commit than the
 round, with another config than its fine-tune's but for its output, no
 augmentation and `none_rows` its chain's discovery rows, or with another
-init, training or validation file; a fine-tune or `none` arm whose evals
-do not run from iteration 0 to its last step, or lack `val_batches` at
-either; and fine-tunes at more
+init, training or validation file; a K0 or a sample before round 3, from
+round 3 a K0 other than the chain's round 2 discovery rows, a sample's
+fine-tune and `none` arm missing when the chain's rows reach a K0 above 0
+or present otherwise, a sample of other than K0 rows, and a sample's
+fine-tune or `none` arm refused as the chain's fine-tune and `none` arm
+are, on the sample's file and K0 rows; a fine-tune or `none` arm whose
+evals do not run from iteration 0 to its last step; and fine-tunes at more
 than one `ft_peak` across the variants.
 
 Per round it reports the rung and its kind, nesting for n2 and n3 and
@@ -482,7 +505,8 @@ exactly 0 to `SEEDS` − 1. A chain reaches the round's rung as the H1 table
 has reach, against its own start's baseline: of the RL-test theorems that
 baseline lists and bounds, N ≥ `SAMPLES_PER_CALL` × B samples with none
 accepted, refused when N is below, bounded only at N_m or more for its m
-listed theorems, at least one solved; a chain whose start has no
+listed theorems and not measured below, at least one solved; a chain
+whose start has no
 baseline, since its chains solve none, counts 0, as the H1 table counts a
 rung where none is solved. A chain plateaus at round t
 when it does not reach rung t. Per round the table gives the chains that
@@ -532,7 +556,8 @@ measured and the round before probed exactly the seeds 0 to `SEEDS` − 1,
 each comparison measured. The compute per round is the RL checker calls
 (B per chain), the eval, baseline and probe samples, each one checker
 call, and the fine-tune rows (steps times rows a step), the `none` arms'
-with them, each per round and cumulative over the variant's rounds.
+and the samples' pairs with them, each per round and cumulative over the
+variant's rounds.
 `h3-reach.svg` plots solved per round, the mean and each chain, each
 chain's fraction of RL-test theorems both bounded and solved, and the
 fraction of chains reaching;
@@ -545,28 +570,31 @@ data that the discoveries cause. Every round restarts from the original
 model and replays training rows in every batch, so neither variant
 replaces the original data, and a longer fine-tune raises that loss
 whatever its rows; the measure therefore subtracts a `none` arm of the
-same steps. Per chain and round, forgetting is its fine-tune's rise in
-validation loss on the original validation file from its first eval to
-its last (`val` in its run file), less its `none` arm's rise over the
-same steps. Each rise is the difference of two estimates on one run's
-own batches, so a batch offset between chains cancels; a chain without
-a fine-tune, and every chain at round 1, counts 0. Collapse is measured
-per chain, and only for a chain fine-tuned in this round and the one
-before, so from round 3: round 1 has no fine-tune, and a forgetting of
-0 there, or in a round without discoveries, would make a level read as
-a rise. Each eval records `val_batches`, the loss on each of its
-`eval_iters` validation batches, which a chain's seed, config and files
-fix in every arm, eval and round, so per batch forgetting is the
-fine-tune's rise less the `none` arm's, and collapse is the mean over
-batches of its rise from the round before, with a 95% t interval read
-at 120 degrees of freedom, so wider than at more; a chain with 120
-batches or fewer is refused. A chain collapses when that interval lies
-wholly above 0. Per round the table gives the chains collapsed as a
-fraction of chains, not measured unless the seeds are exactly 0 to
-`SEEDS` − 1 and every chain has a collapse; per chain and round it gives
-the forgetting, the collapse interval and whether it collapsed. The
-interval holds the eval batches' noise alone, not that of training at
-another seed.
+same steps. Forgetting is a fine-tune's rise in validation loss on the
+original validation file from its first eval to its last (`val` in its
+run file), less its `none` arm's rise over the same steps. Each rise is
+the difference of two estimates on one run's own batches, so a batch
+offset between chains cancels. Per chain and round the table gives the
+forgetting of the round's own fine-tune, on every row its variant reads,
+headed by the variant's name as its regime, with its rows; a chain
+without a fine-tune, and every chain at round 1, has 0.
+
+Under `accumulate` those rows grow every round, so that forgetting tracks
+how many rows were discovered as well as what they are. Collapse is
+therefore read at a fixed size, K0, each chain's round 2 discovery rows,
+set before any round that collapse reads: round 2's fine-tune is on its
+K0 rows, and from round 3 the chain's fine-tune on a uniform sample of K0
+of the round's rows (above) gives its forgetting at K0. A round with
+fewer rows than K0, and a chain with K0 0, has it not measured. From
+round 3 a chain's rise is its forgetting at K0 less its round 2
+forgetting; per variant and round the table gives the mean of the
+chains' rises with a 95% t interval over the chains, the interval its
+other measures use, not measured unless the seeds are exactly 0 to
+`SEEDS` − 1 and every chain has a rise, and the variant collapses at that
+round when the interval lies wholly above 0. Per chain it lists K0, the
+forgetting at K0 and the rise, with no verdict: an interval over one
+chain's eval batches holds the eval noise alone, not which discoveries
+the chain trained on, which dominates, so a chain alone has no interval.
 
 ## Outcomes
 
@@ -586,12 +614,12 @@ three measures.
   as the H3 table counts it (Compounding); the contract defines saturation
   on P, P on the next rung below `SATURATION` / B (The frozen contract),
   and p is its estimate.
-- **Collapse**: a chain collapses at round t when the 95% interval of
-  its rise from round t − 1 in forgetting, the rise in loss on the
-  original validation file its fine-tune causes beyond a `none` arm of
-  the same steps, over its own eval batches, lies wholly above 0, as the
-  H3 table measures it from round 3 and reports the fraction of chains
-  (Compounding).
+- **Collapse**: a variant collapses at round t when the 95% t interval
+  over its chains of their rise from round 2 in forgetting at a fixed
+  size, K0, each chain's round 2 discovery rows, lies wholly above 0;
+  forgetting is the rise in loss on the original validation file a
+  fine-tune causes beyond a `none` arm of the same steps, and the H3
+  table measures it from round 3 (Compounding).
 
 ## Detection
 
@@ -1132,7 +1160,9 @@ sampled from the supervised model per theorem.
   naming the missing and the extra keys; it counts bounded and both, and
   takes N, over the theorems the baseline sampled. It counts a theorem
   bounded only when N is at least N_m for the baseline's m, and otherwise
-  sets bounded and both to 0 for that seed. Each such row records N_m
+  reports bounded and both as not measured for that seed, never as 0,
+  with the reason (`short`), so the rung's count of seeds is not
+  measured, in the H3 table too. Each such row records N_m
   (`need`) and the bound ln(m / (1 − `CONFIDENCE`)) / N (`bound`). It
   heads that column `bounded of the solved` and says so above the rung's
   tables in `h1.md`, heads the first table `bounded of the solved,
@@ -1147,7 +1177,8 @@ sampled from the supervised model per theorem.
   every seed of such a rung that has no baseline. A baseline without a
   list is read on every RL-test theorem, and its seeds count on the same
   m solved theorems, so it too bounds only at N_m or more for the rung's
-  m, and otherwise sets bounded and both to 0, its rows record `need` and
+  m, and otherwise reports bounded and both as not measured, its rows
+  record `need` and
   `bound`, `figures.json` gives the rung's `m`, and `h1.md` appends
   `bounded family-wise over the m solved` to both tables' headings; a
   rung where none is solved has no family, and its baseline bounds each

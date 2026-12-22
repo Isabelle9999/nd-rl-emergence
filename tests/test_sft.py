@@ -839,11 +839,7 @@ def test_aug_val_recorded(tmp_path: Path):
         "aug_val": load(tmp_path / "held.jsonl")[0],
     }
     got = sft.estimate_loss(model, rows, run["config"], nullcontext())
-    assert got == {k: run["evals"][0][k] for k in (*rows, "val_batches")}
-    # val's loss per eval batch beside its mean, at every eval
-    for e in run["evals"]:
-        assert len(e["val_batches"]) == run["config"]["eval_iters"]
-        assert sum(e["val_batches"]) / len(e["val_batches"]) == pytest.approx(e["val"])
+    assert got == {k: run["evals"][0][k] for k in rows}
     # without init, or off the card
     out = tmp_path / "refused"
     with pytest.raises(ValueError, match=r"aug_val_file held\.jsonl without init"):

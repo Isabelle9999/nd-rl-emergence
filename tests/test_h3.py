@@ -48,10 +48,6 @@ P_NEXT = 1000
 BASE_N = 400
 # each fine-tune's and none arm's validation loss at its start, and at its end by default
 VAL = 1.0
-# eval batches, as configs/sft_m.py's eval_iters, and a fine-tune's spread over them at its end
-# per step
-BATCHES = 200
-SPREAD = 0.001
 # the peak sweep's choice
 PEAK = 1.0
 
@@ -90,6 +86,8 @@ def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         for v, t in ORDER[1:]
         for k in range(3)
     ]
+    # round 3's samples of k0, round 2's rows
+    fs += [(rounds.sampled(v, 3, k), AUG["round-2"] + k) for v, _ in ORDER[2:] for k in range(3)]
     md.write_text("".join(f"| {f} | {n} | `{sha(f)}` |\n" for f, n in fs), "utf-8")
     monkeypatch.setattr(sft, "CARD", md)
 
@@ -184,18 +182,22 @@ def baseline(out: Path, b: str, start: Path, commit: str, ks: str, acc: dict[str
     edit(out / "run.json", keyed)
 
 
-def batches(v: float, spread: float = 0.0) -> list[float]:
-    # BATCHES losses of mean v, alternately spread above and below it
-    return [v + spread * (-1) ** i for i in range(BATCHES)]
-
-
 def sup(
-    d: Path, k: int, f: str, init: Path, commit: str, val: float = VAL, ref: float = VAL
+    d: Path,
+    k: int,
+    f: str,
+    init: Path,
+    commit: str,
+    val: float = VAL,
+    ref: float = VAL,
+    pre: str = "",
+    n: str = "",
 ) -> Path:
     # seed k's fine-tune of sft-m on its discoveries and its none arm beside it, in sft's run file
-    # shape, the validation loss of each VAL at its start, val and ref at its end, and per batch,
-    # the fine-tune's spread SPREAD a step at its end
-    o = d / f"sft-{k}"
+    # shape, the validation loss of each VAL at its start, val and ref at its end; with pre and n,
+    # on round n's rows and steps
+    n = n or d.name
+    o = d / f"{pre}sft-{k}"
     cfg = {
         "seed": k,
         "out_dir": str(o),
@@ -206,17 +208,16 @@ def sup(
         "aug_passes": AUG_PASSES,
         "none_rows": 0,
         "n_layer": 6,
-        "max_iters": ITERS[d.name],
-        "lr_decay_iters": ITERS[d.name],
+        "max_iters": ITERS[n],
+        "lr_decay_iters": ITERS[n],
         "batch_size": 4,
         "gradient_accumulation_steps": 2,
         "ft_peak": PEAK,
         "learning_rate": PEAK * 1e-3,
         "warmup_iters": 1,
     }
-    aug = {**entry(f, AUG[d.name] + k), "tokens": 30, "share": 0.25, "passes": AUG_PASSES}
-    aug["steps"] = ITERS[d.name]
-    end = batches(val, SPREAD * ITERS[d.name])
+    aug = {**entry(f, AUG[n] + k), "tokens": 30, "share": 0.25, "passes": AUG_PASSES}
+    aug["steps"] = ITERS[n]
     r = {
         "config": cfg,
         "commit": commit,
@@ -225,30 +226,28 @@ def sup(
         "seed": k,
         "init": {"path": str(init), "sha256": digest(init)},
         "data": {"train": entry("train.jsonl", 100), "val": entry("val.jsonl", 10), "aug": aug},
-        "evals": [
-            {"iter": 0, "val": VAL, "val_batches": batches(VAL)},
-            {"iter": ITERS[d.name], "val": val, "val_batches": end},
-        ],
+        "evals": [{"iter": 0, "val": VAL}, {"iter": ITERS[n], "val": val}],
     }
     write(o, r)
-    n = d / f"none-{k}"
-    nc = {**cfg, "out_dir": str(n), "aug_file": "", "none_rows": aug["rows"]}
-    ev = [
-        {"iter": 0, "val": VAL, "val_batches": batches(VAL)},
-        {"iter": ITERS[d.name], "val": ref, "val_batches": batches(ref)},
-    ]
-    write(n, {**r, "config": nc, "data": {a: r["data"][a] for a in ("train", "val")}, "evals": ev})
+    q = d / f"{pre}none-{k}"
+    nc = {**cfg, "out_dir": str(q), "aug_file": "", "none_rows": aug["rows"]}
+    ev = [{"iter": 0, "val": VAL}, {"iter": ITERS[n], "val": ref}]
+    write(q, {**r, "config": nc, "data": {a: r["data"][a] for a in ("train", "val")}, "evals": ev})
     ck = o / "ckpt.pt"
-    ck.write_bytes(f"sft {d.name} {k}".encode())
+    ck.write_bytes(f"sft {d.name} {pre}{k}".encode())
     return ck
 
 
-def choice(root: Path, peak: float | None = PEAK) -> Path:
-    # the peak sweep from root's init and its choice file, peak the lowest; none chosen, a run
-    # missing
+def choice(root: Path, peak: float | None = PEAK, **over: Any) -> Path:
+    # the peak sweep from root's init and its choice file, peak the lowest, of the fine-tunes'
+    # recipe and files, over's config; none chosen, a run missing
     init = root.with_name(f"{root.name}-sft-m.pt")
+    files = {"train": entry("train.jsonl", 100), "val": entry("val.jsonl", 10)}
+    files |= {k: over.pop(k) for k in ("train", "val") if k in over}
     with sft.CARD.open("a", encoding="utf-8") as f:
         f.write(f"| {FILES['gen']} | 10 | `{sha(FILES['gen'])}` |\n")
+        for x in files.values():
+            f.write(f"| {Path(x['path']).name} | {x['rows']} | `{x['sha256']}` |\n")
     sw = root.with_name(f"{root.name}-sweep-{peak}")
     for x in PEAKS:
         for s in range(3):
@@ -257,10 +256,11 @@ def choice(root: Path, peak: float | None = PEAK) -> Path:
             c = {"seed": s, "out_dir": str(sw / f"ft-{x}-{s}"), "init": str(init), "arm": "gen"}
             c |= {"aug_file": FILES["gen"], "aug_val_file": GEN_VAL, "aug_share": AUG_SHARE}
             c |= {"aug_passes": AUG_PASSES, "ft_peak": x, "learning_rate": x * 1e-3, "max_iters": 9}
+            c |= {"n_layer": 6, "batch_size": 4, "gradient_accumulation_steps": 2, **over}
             y = 1.0 if x == peak else 2.0
             r = {"config": c, "commit": "1" * 40, "clean": True, "stopped": "max_iters", "seed": s}
             r["init"] = {"path": str(init), "sha256": digest(init)}
-            r["data"] = {"aug": entry(FILES["gen"], 10)}
+            r["data"] = {**files, "aug": entry(FILES["gen"], 10)}
             r["evals"] = [{"iter": 0, "val": 3.0, "aug_val": 3.0}, {"iter": 9, "val": y}]
             r["evals"][1]["aug_val"] = y
             write(sw / f"ft-{x}-{s}", r)
@@ -276,14 +276,18 @@ def tree(
     empty: set[tuple[str, int]] | None = None,
     loss: dict[str, tuple[float, ...]] | None = None,
     ref: dict[str, tuple[float, ...]] | None = None,
+    at: dict[str, tuple[float, ...]] | None = None,
 ) -> None:
     # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, each chain's policy
     # probed on the next rung, hits accepted of each of its theorems; each start's baseline on its
     # chains' solved keys accepting a, or base's, none when they solve none; the chains of empty
     # with no discoveries, so from the init; each fine-tune's last validation loss VAL or loss's,
-    # its none arm's VAL or ref's; beside the init the run file of sft-m that left it
+    # its none arm's VAL or ref's; in round 3 each chain with round 2 rows, k0, fine-tuned on a
+    # sample of k0 too, its last validation loss VAL or at's, its none arm's VAL; beside the init
+    # the run file of sft-m that left it
     ks_all = {**SOLVED, **(solved or {})}
     hits, base, empty, loss, ref = hits or {}, base or {}, empty or set(), loss or {}, ref or {}
+    at = at or {}
     init = root.with_name(f"{root.name}-sft-m.pt")
     init.write_bytes(b"sft-m")
     write(init.parent, {"checkpoint_sha256": digest(init), "config": {"learning_rate": 1e-3}})
@@ -303,6 +307,11 @@ def tree(
             val = loss.get(d.name, (VAL,) * len(sol))[k]
             rv = ref.get(d.name, (VAL,) * len(sol))[k]
             start = sup(d, k, f, init, commit, val, rv) if tuned else init
+            k0 = 0 if ("round-2", k) in empty else AUG["round-2"] + k
+            fx = t >= 3 and tuned and 0 < k0 <= AUG[d.name] + k
+            if fx:
+                av = at.get(d.name, (VAL,) * len(sol))[k]
+                sup(d, k, rounds.sampled(v, t, k), init, commit, av, VAL, "fixed-", "round-2")
             p = d / f"rl-{k}"
             rl(p, k, n, rung, start, commit)
             # one start sampled once: round 1's, and the init of a round's chains without any
@@ -335,6 +344,10 @@ def tree(
                     "data": None if t == 1 else entry(f, AUG[d.name] + k) if tuned else rounds.NONE,
                     "sft": str(d / f"sft-{k}") if tuned else None,
                     "none": str(d / f"none-{k}") if tuned else None,
+                    "k0": k0 if t >= 3 else None,
+                    "fixed": entry(rounds.sampled(v, t, k), k0) if fx else None,
+                    "fixed_sft": str(d / f"fixed-sft-{k}") if fx else None,
+                    "fixed_none": str(d / f"fixed-none-{k}") if fx else None,
                     "start": {"path": str(start), "sha256": digest(start)},
                     "base": None if bp is None else str(bp),
                     "rl": str(p),
@@ -496,8 +509,9 @@ def test_chain_without_discoveries(tmp_path: Path):
     r3 = rep["round"][2]
     assert [m["rows"] for m in r3["runs"]] == [20, 0, 22]
     assert r3["rows"] == 42
-    # two fine-tunes and their none arms of 6 iterations by 4 rows by 2 accumulation steps
-    assert r3["cost"]["rows"] == 192
+    # two fine-tunes and their none arms of 6 iterations by 4 rows by 2 accumulation steps, and
+    # their fixed-size ones of round 2's 5
+    assert r3["cost"]["rows"] == 192 + 160
     assert (r3["reach"]["found"], r3["plateau"]["found"]) == (2, 1)
     assert rep["compounded"] == {"found": 1, "fraction": 1 / 3}
     # accumulate as with every chain fine-tuned
@@ -866,13 +880,13 @@ def test_cost(tmp_path: Path):
     # theorems its chains solve at 400, a baseline a chain after on the 2, 2 and 3 or 3, 3 and 3
     # or 1, 2 and 2 its chain solves; 3 chains by one next rung by 3 theorems at 1000, none in the
     # last round; fine-tune iterations by 4 rows by 2 accumulation steps a chain, its none arm's
-    # as many
+    # as many, in round 3 its fixed-size pair's of round 2's 5 iterations too
     one = [
         {"rl": 300, "evals": 4800, "base": 800, "probes": 9000, "calls": 14900},
         {"rl": 300, "evals": 4800, "base": 2800, "probes": 9000, "calls": 16900},
     ]
     last = {"rl": 300, "evals": 4800, "probes": 0}
-    for x, rows, b in ((acc, [0, 240, 336], 3600), (rep, [0, 240, 288], 2000)):
+    for x, rows, b in ((acc, [0, 240, 576], 3600), (rep, [0, 240, 528], 2000)):
         assert [r["cost"]["rows"] for r in x["round"]] == rows
         three = {**last, "base": b, "calls": 5100 + b}
         assert [{k: r["cost"][k] for k in one[0]} for r in x["round"]] == [*one, three]
@@ -880,8 +894,8 @@ def test_cost(tmp_path: Path):
         assert [c["calls"] for c in cum] == [14900, 31800, 31800 + 5100 + b]
         assert [c["rows"] for c in cum] == [0, 240, 240 + rows[2]]
     text = h3.md(h3.h3(root))
-    assert "| 100 | 4800 | 3600 | 0 | 336 | 8700 | 40500 | 576 |" in text
-    assert "| 100 | 4800 | 2000 | 0 | 288 | 7100 | 38900 | 528 |" in text
+    assert "| 100 | 4800 | 3600 | 0 | 576 | 8700 | 40500 | 816 |" in text
+    assert "| 100 | 4800 | 2000 | 0 | 528 | 7100 | 38900 | 768 |" in text
 
 
 def test_chain_refuses(tmp_path: Path):
@@ -939,14 +953,23 @@ def test_chain_refuses(tmp_path: Path):
         edit(root / "round-2" / "round.json", ch(2, sft=None, none=None))
 
     def nodata(root: Path) -> None:
-        # no discoveries, yet started from its fine-tune
-        for n in ("sft-1", "none-1"):
+        # no discoveries, so no fixed-size fine-tune, yet started from its fine-tune
+        for n in ("sft-1", "none-1", "fixed-sft-1", "fixed-none-1"):
             shutil.rmtree(root / "replace-3" / n)
-        edit(root / "replace-3" / "round.json", ch(1, sft=None, none=None, data=rounds.NONE))
+        fx = dict.fromkeys(("fixed", "fixed_sft", "fixed_none"))
+        edit(root / "replace-3" / "round.json", ch(1, sft=None, none=None, data=rounds.NONE, **fx))
 
-    def tuned(d: str, k: int, f: Any) -> Any:
+    def tuned(d: str, k: int, f: Any, pre: str = "") -> Any:
         # a fine-tune and its none arm alike
-        return lambda root: [edit(root / d / f"{n}-{k}" / "run.json", f) for n in ("sft", "none")]
+        return lambda root: [
+            edit(root / d / f"{pre}{n}-{k}" / "run.json", f) for n in ("sft", "none")
+        ]
+
+    def unfixed(root: Path) -> None:
+        for n in ("fixed-sft-1", "fixed-none-1"):
+            shutil.rmtree(root / "accumulate-3" / n)
+        none = dict.fromkeys(("fixed", "fixed_sft", "fixed_none"))
+        edit(root / "accumulate-3" / "round.json", ch(1, **none))
 
     def regroup(root: Path) -> None:
         # seed 2's rl run and its own start's baseline alike, so the draw holds
@@ -1251,6 +1274,60 @@ def test_chain_refuses(tmp_path: Path):
             ValueError,
             "replace-3/none-2: evals at [1, 6], not 0 to its last step",
         ),
+        # a fixed-size fine-tune before round 3, of another k0 than round 2's rows, missing at
+        # k0 rows, off its sample, or its none arm off its steps
+        (
+            rw(at("round-2", "round.json"), ch(0, k0=10)),
+            ValueError,
+            "round-2: seed 0 has a fixed-size fine-tune before round 3",
+        ),
+        (
+            rw(at("accumulate-3", "round.json"), ch(0, k0=9)),
+            ValueError,
+            "accumulate-3: seed 0 k0 9, its round 2 rows 10",
+        ),
+        (
+            unfixed,
+            ValueError,
+            "accumulate-3: seed 1 fixed-size runs [None, None, None] at 31 rows, its k0 11",
+        ),
+        (
+            rw(at("accumulate-3", "round.json"), ch(0, fixed=entry("h3-accumulate-3-0-k0.jsonl"))),
+            ValueError,
+            "accumulate-3: seed 0 sample of 12 rows, k0 10",
+        ),
+        (
+            rw(
+                at("replace-3", "fixed-sft-0", "run.json"),
+                lambda r: r["config"].update(aug_file="h3-replace-3-0.jsonl"),
+            ),
+            ValueError,
+            "replace-3/fixed-sft-0: on h3-replace-3-0.jsonl, not h3-replace-3-0-k0.jsonl",
+        ),
+        (
+            rw(at("replace-3", "fixed-sft-1", "run.json"), lambda r: r.update(stopped=None)),
+            ValueError,
+            "replace-3/fixed-sft-1: unfinished or not from a clean tree",
+        ),
+        (
+            rw(
+                at("replace-3", "fixed-none-1", "run.json"),
+                lambda r: r["config"].update(none_rows=21),
+            ),
+            ValueError,
+            "replace-3/fixed-none-1: not replace-3/fixed-sft-1's config on training rows alone "
+            "for its 11",
+        ),
+        (
+            tuned("accumulate-3", 0, lambda r: r["config"].update(batch_size=32), "fixed-"),
+            ValueError,
+            "accumulate-3/fixed-sft-0: other fine-tune than its variant's",
+        ),
+        (
+            tuned("replace-3", 2, lambda r: r["evals"][-1].update(iter=3), "fixed-"),
+            ValueError,
+            "replace-3/fixed-sft-2: evals at [0, 3], not 0 to its last step",
+        ),
     ]
     card = sft.CARD.read_bytes()
     for i, (f, err, msg) in enumerate(cases):
@@ -1303,120 +1380,139 @@ def test_h3_baseline_draw(tmp_path: Path):
     assert row in h3.md(h3.h3(root))
 
 
-def test_collapse(tmp_path: Path):
-    # forgetting: each fine-tune's rise in validation loss from its start less its none arm's;
-    # collapse: per chain fine-tuned in the round and the one before, so from round 3, its rise
-    # in forgetting per eval batch, collapsed when its interval lies above 0
-    none = {"found": None, "fraction": None}
+# round 3 of each variant
+THREE: list[str] = ["accumulate-3", "replace-3"]
+
+
+def test_collapse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # forgetting: each fine-tune's rise in validation loss from its start less its none arm's, on
+    # every row the variant reads and at k0, round 2's rows; collapse from round 3: each chain's
+    # rise at k0 from round 2, over the chains a 95% t interval, collapsed when it lies above 0
     root = tmp_path / "flat"
     tree(root)
     for x in h3.h3(root)["h3"]:
         r1, r2, r3 = x["round"]
+        assert [r["k0"] for r in x["round"]] == [[None] * 3, [10, 11, 12], [10, 11, 12]]
+        assert [r["at k0"] for r in x["round"]] == [[None] * 3, [0.0] * 3, [0.0] * 3]
         for r in (r1, r2):
-            assert (r["forgetting"], r["collapse"], r["collapsed"]) == ([0.0] * 3, [None] * 3, none)
-        # the spread alone, which rises a step: an interval holding 0
-        assert r3["forgetting"] == [0.0] * 3
-        assert all(c["low"] < 0 < c["high"] for c in r3["collapse"])
-        assert r3["collapsed"] == {"found": 0, "fraction": 0.0}
-    # forgetting of a constant level at every round: round 2 not measured, round 3 not collapsed
-    level = dict.fromkeys(ITERS, (1.19, 1.2, 1.21))
-    root = tmp_path / "level"
-    tree(root, loss=level)
-    for x in h3.h3(root)["h3"]:
+            assert r["collapse"] == [None] * 3
+            assert (r["collapse interval"], r["collapsed"]) == (None, None)
+        assert (r3["forgetting"], r3["collapse"]) == ([0.0] * 3, [0.0] * 3)
+        assert (r3["collapse interval"], r3["collapsed"]) == (h2.interval([0.0] * 3), False)
+    # the null: each chain's rise only noise and the spread between sets of one size, some up,
+    # some down, while the regime's forgetting grows with its rows: not collapsed
+    two = {"round-2": (1.19, 1.21, 1.2)}
+    null: dict[str, tuple[float, ...]] = dict.fromkeys(THREE, (1.21, 1.18, 1.215))
+    root = tmp_path / "null"
+    tree(root, loss={**two, "accumulate-3": (1.5,) * 3}, at=null)
+    acc, rep = h3.h3(root)["h3"]
+    for x in (acc, rep):
         r2, r3 = x["round"][1:]
-        assert r2["forgetting"] == pytest.approx([0.19, 0.2, 0.21])
-        assert (r2["collapse"], r2["collapsed"]) == ([None] * 3, none)
-        assert r3["collapsed"] == {"found": 0, "fraction": 0.0}
-    rise = {"round-2": (1.19, 1.2, 1.21), "accumulate-3": (1.49, 1.5, 1.51)}
-    rise["replace-3"] = (1.09, 1.1, 1.11)
+        assert r2["at k0"] == pytest.approx([0.19, 0.21, 0.2])
+        assert r3["at k0"] == pytest.approx([0.21, 0.18, 0.215])
+        assert r3["collapse"] == pytest.approx([0.02, -0.03, 0.015])
+        cv = r3["collapse interval"]
+        assert cv == pytest.approx(h2.interval([0.02, -0.03, 0.015]))
+        assert cv["low"] < 0 < cv["mean"]
+        assert r3["collapsed"] is False
+    assert acc["round"][2]["forgetting"] == pytest.approx([0.5] * 3)
+    # a steady rise in every chain: collapsed, the regime's forgetting unchanged
+    up: dict[str, tuple[float, ...]] = dict.fromkeys(THREE, (1.29, 1.31, 1.305))
     root = tmp_path / "rise"
-    tree(root, loss=rise)
+    tree(root, loss=two, at=up)
     acc, rep = h3.h3(root)["h3"]
     for x in (acc, rep):
         r3 = x["round"][2]
-        now = [v - VAL for v in rise[r3["dir"]]]
-        assert r3["forgetting"] == pytest.approx(now)
-        # per batch: the rise in level, and the fine-tune's spread grown by its added steps
-        ref = batches(VAL)
-        for k, c in enumerate(r3["collapse"]):
-            fb, fa = (
-                [y - z for y, z in zip(batches(rise[n][k], SPREAD * ITERS[n]), ref, strict=True)]
-                for n in (r3["dir"], "round-2")
-            )
-            assert c == pytest.approx(h3.rise("x", fb, fa))
-            assert c["mean"] == pytest.approx(now[k] - (rise["round-2"][k] - VAL))
-            assert c["low"] < c["mean"] < c["high"]
-    # rising again; falling from round 2's
-    assert [r["collapsed"]["found"] for r in acc["round"]] == [None, None, 3]
-    assert [r["collapsed"]["found"] for r in rep["round"]] == [None, None, 0]
+        assert r3["collapse"] == pytest.approx([0.1, 0.1, 0.105])
+        assert r3["collapse interval"]["low"] > 0
+        assert r3["collapsed"] is True
+        assert r3["forgetting"] == [0.0] * 3
     text = h3.md(h3.h3(root))
-    assert "| not measured | 100 |" in text
-    assert "| 3 of 3 (1.00) | 100 |" in text
-    assert "| 0 of 3 (0.00) | 100 |" in text
-    assert "| forgetting | collapse | collapsed |" in text
-    assert "| 0.300 [0.300, 0.300] | yes |" in text
-    assert "| -0.100 [-0.100, -0.100] | no |" in text
-    assert "| 0.200 | not measured | not measured |" in text
-    # one chain's rise lost in its batches' spread: that chain not collapsed, the others are
-    root = tmp_path / "noisy"
-    tree(root, loss=rise)
-
-    def wide(r: dict[str, Any]) -> None:
-        r["evals"][-1]["val_batches"] = batches(r["evals"][-1]["val"], 4.0)
-
-    edit(root / "accumulate-3" / "sft-1" / "run.json", wide)
-    r3 = h3.h3(root)["h3"][0]["round"][2]
-    c = r3["collapse"][1]
-    assert c["low"] < 0 < c["mean"]
-    assert r3["collapsed"] == {"found": 2, "fraction": 2 / 3}
-    # the same drift a step in a fine-tune and its none arm, so the longer rounds lose more: no
-    # forgetting, no collapse
+    cell = h2.cell(acc["round"][2]["collapse interval"], 3)
+    assert f"| {cell} | yes | 100 |" in text
+    assert "| not measured | not measured | 100 |" in text
+    head = "| both | forgetting, accumulate | k0 | forgetting at k0 | rise from round 2 |"
+    assert head in text
+    assert "| forgetting, replace |" in text
+    # rounds 1, 2 and 3 of seed 0
+    assert "| 0.000 | not measured | not measured | not measured |" in text
+    assert "| 0.190 | 10 | 0.190 | not measured |" in text
+    assert "| 0.000 | 10 | 0.290 | 0.100 |" in text
+    # the same drift a step in a fine-tune and its none arm: no forgetting, no collapse
     drift = {n: (VAL + 0.01 * i,) * 3 for n, i in ITERS.items()}
     root = tmp_path / "steps"
     tree(root, loss=drift, ref=drift)
     for x in h3.h3(root)["h3"]:
         assert [r["forgetting"] for r in x["round"]] == [[0.0] * 3] * 3
-        assert [r["collapsed"]["found"] for r in x["round"]] == [None, None, 0]
-    # each chain's own batches: an offset at its start and its end leaves it unchanged
-    for k, off in enumerate((0.0, 0.03, 0.04)):
-
-        def shift(r: dict[str, Any], off: float = off) -> None:
-            for e in r["evals"]:
-                e["val"] += off
-                e["val_batches"] = [v + off for v in e["val_batches"]]
-
-        for n in ("sft", "none"):
-            edit(root / "round-2" / f"{n}-{k}" / "run.json", shift)
-    for x in h3.h3(root)["h3"]:
-        assert x["round"][1]["forgetting"] == pytest.approx([0.0] * 3)
-        assert x["round"][2]["collapsed"]["found"] == 0
-    # a chain without a fine-tune in either round: its collapse not measured, nor the round's
+        assert [r["collapsed"] for r in x["round"]] == [None, None, False]
+    # a chain without a fine-tune in round 3 or round 2: its rise not measured, nor the round's
     for e in ({("replace-3", 1)}, {("round-2", 1)}):
-        root = tmp_path / f"empty-{len(e)}-{next(iter(e))[0]}"
-        tree(root, loss=rise, empty=e)
+        root = tmp_path / f"empty-{next(iter(e))[0]}"
+        tree(root, loss=two, at=up, empty=e)
         r3 = h3.h3(root)["h3"][1]["round"][2]
-        assert r3["collapse"][1] is None
-        assert r3["collapse"][0] is not None
-        assert r3["collapse"][2] is not None
-        assert r3["collapsed"] == none
+        assert (r3["collapse"][1], r3["at k0"][1]) == (None, None)
+        assert None not in (r3["collapse"][0], r3["collapse"][2])
+        assert (r3["collapse interval"], r3["collapsed"]) == (None, None)
+    # fewer rows than k0: no fixed-size fine-tune, not measured
+    monkeypatch.setitem(AUG, "replace-3", 5)
+    with sft.CARD.open("a", encoding="utf-8") as f:
+        for k in range(3):
+            n = rounds.seeded("replace", 3, k)
+            f.write(f"| {n} | {5 + k} | `{sha(n)}` |\n")
+    root = tmp_path / "short"
+    tree(root, loss=two, at=up)
+    assert not list((root / "replace-3").glob("fixed-*"))
+    r3 = h3.h3(root)["h3"][1]["round"][2]
+    assert [m["rows"] for m in r3["runs"]] == [5, 6, 7]
+    assert (r3["k0"], r3["at k0"], r3["collapse"]) == ([10, 11, 12], [None] * 3, [None] * 3)
+    assert (r3["collapse interval"], r3["collapsed"]) == (None, None)
+    assert "| 0.000 | 10 | not measured | not measured |" in h3.md(h3.h3(root))
     # two chains: not measured
     root = tmp_path / "two"
-    tree(root, TWO, loss=rise)
+    tree(root, TWO, loss=two, at=up)
     for x in h3.h3(root)["h3"]:
-        assert [r["collapsed"] for r in x["round"]] == [none] * 3
-    # no loss per batch, or too few batches for the interval: refused
-    root = tmp_path / "old"
+        assert [r["collapsed"] for r in x["round"]] == [None] * 3
+
+
+def test_baseline_below_need(tmp_path: Path):
+    # round 1's baseline at 120 samples, b 100 and below n_m 123 for its two keys: not measured,
+    # never a measured 0
+    root = tmp_path / "h3"
     tree(root)
+    p = root / "round-1" / "base-n2-0" / "run.json"
+    edit(p, lambda r: [v.update(n=120) for v in r["evals"][0]["theorem"].values()])
+    assert figures.need(2, 100) == 123
+    for x in h3.h3(root)["h3"]:
+        r1 = x["round"][0]
+        rows = [(z["N"], z["bounded"], z["both"], z["short"]) for z in r1["reach"]["rows"]]
+        assert rows == [(120, None, None, "N 120 below N_m 123 for 2 solved")] * 3
+        assert (r1["reach"]["found"], r1["plateau"]["found"], r1["saturation"]) == (None,) * 3
+        assert x["compounded"]["found"] is None
+    text = h3.md(h3.h3(root))
+    assert "| 1 | 0 | 0 | 100 | 0.667 | 1.000 | 0.000 | 120 | not measured | not measured |" in text
+    row = r"^\| 1 \| n2 \| nesting \|( [^|]+ \|){5} not measured \| not measured \|"
+    assert re.search(row, text, re.M)
 
-    def bare(r: dict[str, Any]) -> None:
-        del r["evals"][-1]["val_batches"]
 
-    edit(root / "round-2" / "none-0" / "run.json", bare)
-    with pytest.raises(ValueError, match=r"round-2/none-0: no validation loss per batch at iters"):
-        h3.h3(root)
-    with pytest.raises(ValueError, match="x: 120 eval batches, a chain's interval needs more"):
-        h3.rise("x", [1.0] * 120, [0.0] * 120)
-    assert h3.rise("x", [1.0] * 121, [0.0] * 121) == {"mean": 1.0, "low": 1.0, "high": 1.0}
+def test_sweep_recipe(tmp_path: Path):
+    # a sweep of another batch size or training file than the fine-tunes' refused, naming the key
+    root = tmp_path / "runs"
+    tree(root)
+    out = f"--out={tmp_path / 'a'}"
+    assert h3.main([str(root), out, f"--ft_sweep={choice(root)}"]) == h3.h3(root)
+    other = {"path": "data/train.jsonl", "rows": 99, "sha256": sha("other")}
+    for over, key in (({"batch_size": 8}, "batch_size"), ({"train": other}, "train")):
+        msg = f"round-2/sft-0: of other recipe than the peak sweep's: {key}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.main([str(root), out, f"--ft_sweep={choice(root, PEAK, **over)}"])
+    # the fixed-size fine-tunes too
+    recipe = sweep.peak(choice(root))[2]
+    for n in ("fixed-sft-0", "fixed-none-0"):
+        p = root / "accumulate-3" / n / "run.json"
+        edit(p, lambda r: r["data"]["val"].update(sha256=sha("v")))
+    msg = "accumulate-3/fixed-sft-0: of other recipe than the peak sweep's: val"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root, recipe=recipe)
 
 
 def test_ft_peak_refused(tmp_path: Path):

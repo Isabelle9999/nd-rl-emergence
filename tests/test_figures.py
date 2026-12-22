@@ -174,15 +174,16 @@ def test_h1_counts(tmp_path: Path):
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
     assert "both bounded and solved: 3 of 3 (1.00); seeds run 3, the contract asks 3" in text
     assert "both bounded and solved: not measured; seeds run 1, the contract asks 3" in text
-    # the same baseline at the budget, below its samples family-wise: no seed counts
+    # the same baseline at the budget, below its samples family-wise: not measured
     write(tmp_path / "budget", "base", base(BUDGET))
     for s in range(SEEDS):
         write(tmp_path / "budget", f"rl-{s}", rl(s))
     (x,) = figures.figures(tmp_path / "budget")["h1"]
     bound = math.log(2 / (1 - contract.CONFIDENCE)) / BUDGET
-    low = {**row, "N": BUDGET, "bounded": 0, "both": 0, "need": NM, "bound": bound}
+    low = {**row, "N": BUDGET, "bounded": None, "both": None, "need": NM, "bound": bound}
+    low["short"] = f"N {BUDGET} below N_m {NM} for 2 solved"
     assert x["rows"] == [{**low, "seed": s} for s in range(SEEDS)]
-    assert (x["found"], x["m"]) == (0, 2)
+    assert (x["found"], x["m"]) == (None, 2)
     # one seed without its baseline leaves the rung unmeasured
     one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
     rows = [one, one, bare]
@@ -537,7 +538,8 @@ def test_baseline_draw_fixed(tmp_path: Path):
         return tmp_path / d
 
     def drawn(seed: int, reached: str) -> dict[str, Any]:
-        b = base(BUDGET, seed)
+        # at n_m for the two solved, so measured
+        b = base(NM, seed)
         for k, v in b["evals"][0]["theorem"].items():
             v["c"] = int(k in reached)
         return b
@@ -995,19 +997,30 @@ def test_need():
 
 
 def test_baseline_below_need():
-    # twenty solved, sampled at the budget: no theorem bounded, its need and bound recorded
+    # twenty solved, sampled at the budget: bounded and both not measured, never a measured 0,
+    # with the reason, its need and bound recorded
     ks = [f"k{i:02}" for i in range(20)]
     run = make(0, [(BUDGET, dict.fromkeys(ks, ("rl-test", 200, 200)))])
     w = figures.need(20, BUDGET)
     assert w == math.ceil(BUDGET * math.log(400) / 3) > BUDGET
     row = {"seed": 0, "B": BUDGET, "evaluated": 20, "solved": 20, "need": w}
-    for n, hit in ((BUDGET, 0), (w - 1, 0), (w, 20)):
+    for n, hit in ((BUDGET, None), (w - 1, None), (w, 20)):
         bound = math.log(20 / (1 - contract.CONFIDENCE)) / n
+        short = {} if hit else {"short": f"N {n} below N_m {w} for 20 solved"}
         # listed, or on every rl-test theorem
         every = make(0, [(0, dict.fromkeys(ks, ("rl-test", n, 0)))])
         for b in (listed(dict.fromkeys(ks, 0), n), every):
             got = figures.h1(run, b, False, ks)
-            assert got == {**row, "N": n, "bounded": hit, "both": hit, "bound": bound}
+            assert got == {**row, "N": n, "bounded": hit, "both": hit, "bound": bound, **short}
+    # every seed below: the seeds reached not measured, each cell and the reason printed
+    got = figures.h1(run, listed(dict.fromkeys(ks, 0), w - 1), False, ks)
+    t = figures.found([{**got, "seed": s} for s in range(3)])
+    assert (t["found"], t["fraction"]) == (None, None)
+    x = {"rung": "n2", "init": INIT, **t, "seeds": 3, "required": 3, "uncovered": t, "m": 20}
+    text = figures.md({"h1": [x], "rft": []})
+    assert f"| 0 | {BUDGET} | {w - 1} | 20 | not measured | 20 | not measured |" in text
+    assert "seeds with a theorem both bounded and solved: not measured; seeds run 3, the" in text
+    assert f"; not measured: seed 0 N {w - 1} below N_m {w} for 20 solved, seed 1 N" in text
     # below the budget still refused
     with pytest.raises(ValueError, match=f"baseline N {BUDGET - 1} below the budget {BUDGET}"):
         figures.h1(run, listed(dict.fromkeys(ks, 0), BUDGET - 1), False, ks)

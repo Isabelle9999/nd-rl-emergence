@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -172,17 +173,18 @@ def write(
     commit: str = "0" * 40,
 ) -> list[Path]:
     # a round: a chain per contract seed over n2, every one from one start, round 1's init, and
-    # its round file
+    # its round file, from round 2 with no discoveries, so k0 0
     ps: list[Path] = []
     for s in range(SEEDS):
         c = {"out_dir": str(d / f"rl-{s}"), "seed": s, "bucket": "n2", "max_steps": 3, "group": 4}
         one(d / f"rl-{s}", data, plan.get(s, []), start, c)
         ps.append(d / f"rl-{s}")
+    got = None if d.name == "round-1" else rounds.NONE
     r = {
         "commit": commit,
         "init": {"path": "init.pt", "sha256": start},
         "chains": [
-            {"seed": s, "start": {"path": "ckpt.pt", "sha256": start}, "rl": str(p)}
+            {"seed": s, "data": got, "start": {"path": "ckpt.pt", "sha256": start}, "rl": str(p)}
             for s, p in enumerate(ps)
         ],
         "finished": finished,
@@ -643,6 +645,8 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f)},
             "sft": str(d / f"sft-{s}"),
             "none": str(d / f"none-{s}"),
+            # no fixed-size fine-tune before round 3
+            **dict.fromkeys(("k0", "fixed", "fixed_sft", "fixed_none")),
             "start": {"path": start[s], "sha256": sha(Path(start[s]))},
             "base": str(d / f"base-n2-long-{s}"),
             "rl": str(d / f"rl-{s}"),
@@ -691,6 +695,99 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert x.rl[0]["init"] == str(root / "replace-3" / "sft-0" / "ckpt.pt")
 
 
+def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # from round 3 each seed also fine-tunes on a uniform sample of k0 of its rows, k0 its round 2
+    # rows, by its seed and the round, beside a none arm for k0's steps; none below k0
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    write(root / "round-1", data, {0: [(ct, 1), (em, 2)], 1: [(em, 1)], 2: [(ct, 2)]}, sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    two = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(two, dict)
+    k0 = [ch["data"]["rows"] for ch in two["chains"]]
+    assert k0 == [2, 1, 1]
+    for v in rounds.VARIANTS:
+        a = argv(root, data, v, 3, *base)
+        card = rounds.main([*a, "--collect=True"])
+        assert isinstance(card, str)
+        md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+        c = config(root, data, v, 3, *base)
+        for k in range(SEEDS):
+            rows = read(data / rounds.seeded(v, 3, k))
+            f = data / rounds.sampled(v, 3, k)
+            if len(rows) < k0[k]:
+                # replace-3's seed 0 has one row: no sample, its card line says so
+                assert (v, k, f.exists()) == ("replace", 0, False)
+                assert f"| {f.name} | 0 | not written |\n" in card
+                continue
+            got = read(f)
+            assert len(got) == k0[k]
+            # a subset in its order, the one its seed and round draw
+            assert [r for r in rows if r in got] == got
+            assert got == rounds.fixed(c, k, rows)[1]
+            assert f"| {f.name} | {k0[k]} | `{sha(f)}` |\n" in card
+        x.sft.clear()
+        run = rounds.main(a)
+        assert isinstance(run, dict)
+        d = rounds.where(root, v, 3)
+        for k, ch in enumerate(run["chains"]):
+            f = data / rounds.sampled(v, 3, k)
+            assert ch["k0"] == k0[k]
+            if not f.exists():
+                assert [ch[n] for n in ("fixed", "fixed_sft", "fixed_none")] == [None] * 3
+                continue
+            assert ch["fixed"] == {"path": str(f), "rows": k0[k], "sha256": sha(f)}
+            assert (ch["fixed_sft"], ch["fixed_none"]) == tuple(
+                str(d / f"fixed-{n}-{k}") for n in ("sft", "none")
+            )
+        # per seed its fine-tune, its none arm, then its fixed-size pair
+        mine = sft.configure(["configs/sft_m.py"])
+        mine |= {"init": str(init), "data_dir": str(data), "device": "cpu"}
+        want: list[dict[str, Any]] = []
+        for k, ch in enumerate(run["chains"]):
+            s = {**mine, "seed": k}
+            want += [
+                {**s, "aug_file": rounds.seeded(v, 3, k), "out_dir": ch["sft"]},
+                {**s, "none_rows": ch["data"]["rows"], "out_dir": ch["none"]},
+            ]
+            if ch["fixed"]:
+                want += [
+                    {**s, "aug_file": rounds.sampled(v, 3, k), "out_dir": ch["fixed_sft"]},
+                    {**s, "none_rows": k0[k], "out_dir": ch["fixed_none"]},
+                ]
+        assert x.sft == want
+    # a sample other than the draw, or one where none is drawn, refused before anything runs
+    for v in rounds.VARIANTS:
+        shutil.rmtree(rounds.where(root, v, 3))
+    x.sft.clear()
+    f = data / rounds.sampled("accumulate", 3, 0)
+    raw = f.read_bytes()
+    f.write_bytes(raw + b"\n")
+    msg = f"{f}: not the sample, run with --collect=True"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main(argv(root, data, "accumulate", 3, *base))
+    f.write_bytes(raw)
+    g = data / rounds.sampled("replace", 3, 0)
+    g.write_bytes(b"")
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the sample has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base))
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the collection has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base, "--collect=True"))
+    assert x.sft == []
+    assert not any(rounds.where(root, v, 3).exists() for v in rounds.VARIANTS)
+
+
 def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(ROOT)
     data = home(tmp_path)
@@ -736,8 +833,12 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert isinstance(run, dict)
         assert run["finished"] is True
         d = rounds.where(root, "replace", t)
-        # the other chains fine-tuned, each beside its none arm, this one not
-        assert [c["seed"] for c in x.sft] == [0, 0, 2, 2]
+        # the other chains fine-tuned, each beside its none arm, this one not; in round 3 their
+        # fixed-size pairs too, at k0 1 of their 1 row
+        assert [c["seed"] for c in x.sft] == ([0, 0, 2, 2] if t == 2 else [0] * 4 + [2] * 4)
+        if t == 3:
+            assert [ch["k0"] for ch in run["chains"]] == [1, 0, 1]
+            assert run["chains"][1]["fixed"] is None
         ch = run["chains"][1]
         assert (ch["data"], ch["sft"], ch["none"]) == (rounds.NONE, None, None)
         assert [z["round"] for z in ch["read"]] == [t - 1]

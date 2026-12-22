@@ -9,7 +9,8 @@ per seed the rl-test fraction solved at the last eval, with every theorem
 and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
 and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1;
-every fine-tune at one ft_peak, the peak sweep's choice, from the sweep's init
+every fine-tune at one ft_peak, the peak sweep's choice, from the sweep's init, of its recipe but
+arm, files, steps and none_rows, on its training and validation files
 
 python -m nd_sandbox.eval.h2 <runs dir> --ft_sweep <choice file> --out=<dir>"""
 
@@ -92,8 +93,11 @@ def interval(xs: Sequence[float]) -> Run:
     return {"mean": m, "low": m - w, "high": m + w}
 
 
-def h2(root: Path, peak: float | None = None, init: str | None = None) -> Run:
-    # peak and init: the sweep's, every fine-tune's ft_peak and init sha256 when given
+def h2(
+    root: Path, peak: float | None = None, init: str | None = None, recipe: Run | None = None
+) -> Run:
+    # peak, init and recipe: the sweep's, every fine-tune's ft_peak, init sha256 and recipe when
+    # given
     runs, skipped = figures.load(root)
     rows: dict[tuple[str, str, int], Run] = {}
     sizes: set[int] = set()
@@ -131,6 +135,8 @@ def h2(root: Path, peak: float | None = None, init: str | None = None) -> Run:
         fp = s["config"].get("ft_peak")
         if peak is not None and fp != peak:
             raise ValueError(f"{name}: its supervised run at ft_peak {fp}, the sweep's {peak}")
+        if recipe is not None:
+            sweep.tied(name, s, recipe)
         peaks.add(fp)
         # the base run behind it, its checkpoint unchanged since, clean, its whole schedule
         bk = Path(s["config"]["init"])

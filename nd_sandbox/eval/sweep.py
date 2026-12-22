@@ -7,8 +7,9 @@ smaller rate, none unless the rates run are exactly RATES and it solves more tha
 the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py at the contract's
 share and passes: per peak of PEAKS the mean over the contract's seeds of the mean of the last
 validation loss and the generator arm's held-out validation loss; the chosen
-peak has the lowest, ties to the smaller, none unless every peak ran at every seed, its choice file
-read back only while a sweep of its directory gives it again
+peak has the lowest, ties to the smaller, none unless every peak ran at every seed, beside it the
+recipe, the runs' config but what a fine-tune may change and their training and validation files,
+its choice file read back only while a sweep of its directory gives it again
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>
 python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>"""
@@ -36,6 +37,18 @@ FREE = ("learning_rate", "out_dir")
 PEAKS = (0.1, 0.5, 1.0, 2.0)
 # what a fine-tune of the peak sweep may change, its learning_rate checked against its peak
 FT_FREE = ("ft_peak", "seed", "out_dir", "learning_rate")
+# what an h2 or h3 fine-tune may change from the sweep's recipe: those, its arm and files, the
+# steps they set and a none arm's rows
+RECIPE = (
+    *FT_FREE,
+    "arm",
+    "aug_file",
+    "aug_val_file",
+    "max_iters",
+    "lr_decay_iters",
+    "warmup_iters",
+    "none_rows",
+)
 FT_COLUMNS = ("peak", "seed", "steps", "val at 0", "val", "aug_val at 0", "aug_val", "loss")
 FT_PEAK = ("peak", "seeds", "mean loss", "chosen")
 COLUMNS = (
@@ -174,6 +187,8 @@ def ft(root: Path) -> Run:
         ds = {k: v["sha256"] for k, v in r["data"].items()}
         if ds != {k: v["sha256"] for k, v in r0["data"].items()}:
             raise ValueError(f"{name}: other data than {n0}")
+        if not {"train", "val"} <= ds.keys():
+            raise ValueError(f"{name}: no training or validation file recorded")
         for v in r["data"].values():
             sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
         got, want = (c.get("aug_share"), c.get("aug_passes")), (AUG_SHARE, AUG_PASSES)
@@ -219,6 +234,12 @@ def ft(root: Path) -> Run:
         # the lowest, then the smaller peak
         chosen = min(peaks, key=lambda y: (y["mean"], y["peak"]))["peak"]
     h0 = runs[0][1]["init"]["sha256"] if runs else None
+    # the first run's config but RECIPE and its files, every run's by the checks above
+    recipe = None
+    if runs:
+        r0 = runs[0][1]
+        recipe = {"config": {k: v for k, v in r0["config"].items() if k not in RECIPE}}
+        recipe |= {k: r0["data"][k]["sha256"] for k in ("train", "val")}
     return {
         "root": root.as_posix(),
         "skipped": skipped,
@@ -226,6 +247,7 @@ def ft(root: Path) -> Run:
         "peaks": peaks,
         "chosen": chosen,
         "init_sha256": h0,
+        "recipe": recipe,
         "sha256": sums,
     }
 
@@ -277,8 +299,18 @@ def left(name: str, ck: Path, h: str) -> Run:
     return b
 
 
-def peak(path: Path) -> tuple[float, str]:
-    # a choice file's peak and init, its run files unchanged since and the sweep over them its own
+def tied(name: str, s: Run, recipe: Run) -> None:
+    # a fine-tune of the sweep's recipe: its config but RECIPE, its training and validation files
+    c, want = {k: v for k, v in s["config"].items() if k not in RECIPE}, recipe["config"]
+    ks = sorted(k for k in c.keys() | want.keys() if c.get(k) != want.get(k))
+    ks += [k for k in ("train", "val") if s["data"][k]["sha256"] != recipe[k]]
+    if ks:
+        raise ValueError(f"{name}: of other recipe than the peak sweep's: {', '.join(ks)}")
+
+
+def peak(path: Path) -> tuple[float, str, Run]:
+    # a choice file's peak, init and recipe, its run files unchanged since and the sweep over them
+    # its own
     f = json.loads(path.read_text(encoding="utf-8"))
     if not f["sha256"]:
         raise ValueError(f"{path}: no run files")
@@ -291,7 +323,7 @@ def peak(path: Path) -> tuple[float, str]:
         raise ValueError(f"{path}: not the sweep of {f['root']}")
     if f["chosen"] is None:
         raise ValueError(f"{path}: no peak chosen")
-    return f["chosen"], f["init_sha256"]
+    return f["chosen"], f["init_sha256"], f["recipe"]
 
 
 def main(argv: Sequence[str] | None = None) -> Run:

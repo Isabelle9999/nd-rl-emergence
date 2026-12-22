@@ -18,14 +18,15 @@ baseline and those that plateaued, each as a fraction of chains, and the plateau
 policy of the round before has p on the rung below SATURATION / B, with the exact upper bound
 beside it; per chain its forgetting, its fine-tune's rise in validation loss from its start less
 its none arm's, the same steps on training rows alone beside it, of its config, init and files, 0
-without a fine-tune, and its collapse when fine-tuned in the round and the one before, so from
-round 3, its rise in forgetting per eval batch with a 95% t interval, collapsed when that lies
-above 0, the chains collapsed none unless every chain of the contract's seeds has one; per
-variant the chains that
+without a fine-tune, on every row its variant reads, and at k0 rows, its round 2 rows: round 2's
+forgetting, and from round 3 that of its fine-tune on a uniform sample of k0 of its rows beside its
+none arm, none below k0; from round 3 per chain its rise at k0 from round 2, and over the chains
+their mean with a 95% t interval, collapsed when that lies above 0, none unless every chain of the
+contract's seeds has one; per variant the chains that
 compounded, reaching their rung at every round to ROUNDS with discoveries at every round from 2,
 and their rungs per round; the checker calls and fine-tune rows, the none arms' too, per round
-and cumulative; every fine-tune at one ft_peak, the peak sweep's choice, from its init, re-warmed
-over 1% of its steps
+and cumulative; every fine-tune at one ft_peak, the peak sweep's choice, from its init, of its
+recipe and on its training and validation files, re-warmed over 1% of its steps
 
 python -m nd_sandbox.eval.h3 <runs dir> --ft_sweep <choice file> --out=<dir> [--control <h1 runs
 dir> ...]"""
@@ -36,7 +37,6 @@ import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from statistics import mean, stdev
 
 from nd_sandbox.eval import figures, h2, sweep
 from nd_sandbox.eval.contract import (
@@ -62,8 +62,6 @@ RUNG = ("bucket", "eval_take")
 TUNED = ("seed", "out_dir", "aug_file", "max_iters", "lr_decay_iters", "warmup_iters")
 # and its none arm from it
 NONE = ("out_dir", "aug_file", "none_rows")
-# the two-sided 0.975 quantile of t at 120 degrees of freedom, as h2.T
-T120 = 1.980
 COLUMNS = (
     "round",
     "rung",
@@ -77,6 +75,7 @@ COLUMNS = (
     "plateaued",
     "saturated",
     "bound below",
+    "collapse",
     "collapsed",
     "B",
     "eval samples",
@@ -98,9 +97,11 @@ PER = (
     "N",
     "bounded",
     "both",
-    "forgetting",
-    "collapse",
-    "collapsed",
+    # the variant's regime, on every row it reads
+    "forgetting, regime",
+    "k0",
+    "forgetting at k0",
+    "rise from round 2",
 )
 CONTROL = ("round", "rung", "reached", "reached from sft-m alone")
 NEXT = ("round", "rung", "kind", "seed", "n", "c", "p", "upper", "saturation / B", "below", "point")
@@ -135,6 +136,75 @@ def found(root: Path) -> tuple[dict[str, int], list[str]]:
     return n, skipped
 
 
+def read(d: Path, p: str) -> tuple[str, Run]:
+    # a supervised run of the round by its path, finished from a clean tree
+    name = f"{d.name}/{Path(p).name}"
+    s: Run = json.loads((d / Path(p).name / "run.json").read_text(encoding="utf-8"))
+    if s.get("clean") is not True or s.get("stopped") != "max_iters":
+        raise ValueError(f"{name}: unfinished or not from a clean tree")
+    return name, s
+
+
+def tuned(
+    sn: str,
+    s: Run,
+    commit: str,
+    first: str,
+    k: int,
+    f: str,
+    w: Run,
+    cards: dict[tuple[str, int], str],
+) -> None:
+    # a fine-tune at the round's commit from round 1's init at seed k, at the contract's share and
+    # passes, on f of w's rows and sha256, in the card
+    if s["commit"] != commit:
+        raise ValueError(f"{sn}: at commit {s['commit']}, the round's {commit}")
+    g = s["init"]["sha256"] if s.get("init") else None
+    if g != first:
+        raise ValueError(f"{sn}: from init sha256 {g}, round 1's {first}")
+    sc = s["config"]
+    if sc["seed"] != k:
+        raise ValueError(f"{sn}: seed {sc['seed']}, its chain's {k}")
+    share = (sc["aug_share"], sc["aug_passes"])
+    if share != (AUG_SHARE, AUG_PASSES):
+        raise ValueError(f"{sn}: share and passes {share}, the contract's {AUG_SHARE, AUG_PASSES}")
+    if sc["aug_file"] != f:
+        raise ValueError(f"{sn}: on {sc['aug_file']}, not {f}")
+    a = s["data"]["aug"]
+    if (a["rows"], a["sha256"]) != (w["rows"], w["sha256"]):
+        raise ValueError(
+            f"{sn}: on {a['rows']} rows, sha256 {a['sha256']}, its chain's {w['rows']} rows, "
+            f"sha256 {w['sha256']}"
+        )
+    sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
+
+
+def arm(d: Path, p: str, sn: str, s: Run, rows: int, commit: str) -> tuple[str, Run]:
+    # a fine-tune's none arm: its config, init and files, on training rows alone for the steps of
+    # its rows
+    nn, z = read(d, p)
+    if z["commit"] != commit:
+        raise ValueError(f"{nn}: at commit {z['commit']}, the round's {commit}")
+    zc = z["config"]
+    mine, want = ({a: y for a, y in q.items() if a not in NONE} for q in (zc, s["config"]))
+    if (zc["aug_file"], zc["none_rows"], mine) != ("", rows, want):
+        raise ValueError(f"{nn}: not {sn}'s config on training rows alone for its {rows}")
+    if (z["init"], z["data"]) != (s["init"], {a: s["data"][a] for a in ("train", "val")}):
+        raise ValueError(f"{nn}: other init or data than {sn}'s")
+    return nn, z
+
+
+def forget(pair: Sequence[tuple[str, Run]]) -> float:
+    # a fine-tune's rise in validation loss from its first eval to its last, less its none arm's
+    ups: list[float] = []
+    for sn, s in pair:
+        it = [e["iter"] for e in s["evals"]]
+        if (it[0], it[-1]) != (0, s["config"]["max_iters"]):
+            raise ValueError(f"{sn}: evals at {it}, not 0 to its last step")
+        ups.append(s["evals"][-1]["val"] - s["evals"][0]["val"])
+    return ups[0] - ups[1]
+
+
 def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tuple[Run, list[Run]]:
     # the round file and per chain its rl run, baseline and probes by name, and its supervised run
     d = where(root, v, t)
@@ -164,7 +234,8 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
         if (x["sft"] is None) != (x["none"] is None):
             raise ValueError(f"{d.name}: seed {x['seed']} has one of a fine-tune and its none arm")
     # the supervised runs alone have no first events
-    sub = sorted(Path(p).name for x in chs for p in (x["sft"], x["none"]) if p)
+    tune = ("sft", "none", "fixed_sft", "fixed_none")
+    sub = sorted(Path(p).name for x in chs for p in (x[q] for q in tune) if p)
     if skip != sub:
         raise ValueError(f"{d.name}: run files without first events {skip}, not {sub}")
     bn = {Path(x["base"]).name for x in chs if x["base"]}
@@ -243,9 +314,24 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                     raise ValueError(
                         f"{d.name}: {p.parent.name}/{p.name}/{f} changed since it was read"
                     )
-        c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "rows": 0}
-        c |= {"sft": None, "none": None}
+        c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "rows": 0, "k0": None}
+        c |= {"sft": None, "none": None, "fixed": None, "fixed_none": None}
         out.append(c)
+        fx = [x[p] for p in ("k0", "fixed", "fixed_sft", "fixed_none")]
+        if t < 3 and fx != [None] * 4:
+            raise ValueError(f"{d.name}: seed {k} has a fixed-size fine-tune before round 3")
+        if t >= 3:
+            # its fixed-size sample of k0, its round 2 rows, fine-tuned beside its none arm, none
+            # below k0 or at k0 0
+            k0 = rounds.state(where(root, v, 2))["chains"][k]["data"]["rows"]
+            if x["k0"] != k0:
+                raise ValueError(f"{d.name}: seed {k} k0 {x['k0']}, its round 2 rows {k0}")
+            m = x["data"]["rows"]
+            if any((p is None) == (0 < k0 <= m) for p in fx[1:]):
+                raise ValueError(
+                    f"{d.name}: seed {k} fixed-size runs {fx[1:]} at {m} rows, its k0 {k0}"
+                )
+            c["k0"] = k0
         if t == 1:
             if x["sft"] is not None or x["data"] is not None or h != r["init"]["sha256"]:
                 raise ValueError(f"{d.name}: round 1 fine-tuned or not from its init")
@@ -260,43 +346,20 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
         sn = f"{d.name}/{Path(x['sft']).name}"
         # the rl run's checkpoint unchanged
         s = h2.supervised(f"{d.name}/{n}", y)
-        if s["commit"] != r["commit"]:
-            raise ValueError(f"{sn}: at commit {s['commit']}, the round's {r['commit']}")
-        g = s["init"]["sha256"] if s.get("init") else None
-        if g != first:
-            raise ValueError(f"{sn}: from init sha256 {g}, round 1's {first}")
-        sc = s["config"]
-        if sc["seed"] != k:
-            raise ValueError(f"{sn}: seed {sc['seed']}, its chain's {k}")
-        share = (sc["aug_share"], sc["aug_passes"])
-        if share != (AUG_SHARE, AUG_PASSES):
-            raise ValueError(
-                f"{sn}: share and passes {share}, the contract's {AUG_SHARE, AUG_PASSES}"
-            )
-        if sc["aug_file"] != rounds.seeded(v, t, k):
-            raise ValueError(f"{sn}: on {sc['aug_file']}, not {rounds.seeded(v, t, k)}")
-        a, w = s["data"]["aug"], x["data"]
-        if (a["rows"], a["sha256"]) != (w["rows"], w["sha256"]):
-            raise ValueError(
-                f"{sn}: on {a['rows']} rows, sha256 {a['sha256']}, its chain's {w['rows']} rows, "
-                f"sha256 {w['sha256']}"
-            )
-        sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
-        # its none arm: its fine-tune's config, init and files, on training rows alone for the
-        # steps of its discoveries' rows
-        nn = f"{d.name}/{Path(x['none']).name}"
-        z = json.loads((d / Path(x["none"]).name / "run.json").read_text(encoding="utf-8"))
-        if z.get("clean") is not True or z.get("stopped") != "max_iters":
-            raise ValueError(f"{nn}: unfinished or not from a clean tree")
-        if z["commit"] != r["commit"]:
-            raise ValueError(f"{nn}: at commit {z['commit']}, the round's {r['commit']}")
-        zc = z["config"]
-        mine, want = ({a: y for a, y in q.items() if a not in NONE} for q in (zc, sc))
-        if (zc["aug_file"], zc["none_rows"], mine) != ("", w["rows"], want):
-            raise ValueError(f"{nn}: not {sn}'s config on training rows alone for its {w['rows']}")
-        if (z["init"], z["data"]) != (s["init"], {a: s["data"][a] for a in ("train", "val")}):
-            raise ValueError(f"{nn}: other init or data than {sn}'s")
-        c.update(sft=(sn, s), none=(nn, z), rows=w["rows"])
+        w = x["data"]
+        tuned(sn, s, r["commit"], first, k, rounds.seeded(v, t, k), w, cards)
+        c.update(sft=(sn, s), none=arm(d, x["none"], sn, s, w["rows"], r["commit"]))
+        c["rows"] = w["rows"]
+        # round 2's rows are its k0
+        if t == 2:
+            c["k0"] = w["rows"]
+        if x["fixed"] is not None:
+            got, k0 = x["fixed"]["rows"], c["k0"]
+            if got != k0:
+                raise ValueError(f"{d.name}: seed {k} sample of {got} rows, k0 {k0}")
+            fs = read(d, x["fixed_sft"])
+            tuned(*fs, r["commit"], first, k, rounds.sampled(v, t, k), x["fixed"], cards)
+            c.update(fixed=fs, fixed_none=arm(d, x["fixed_none"], *fs, k0, r["commit"]))
     # per start one baseline or none, none only when its chains solve no rl-test theorem at
     # their last eval; each chain's want those keys, as h1 reads them
     starts: dict[str, list[int]] = {}
@@ -356,15 +419,6 @@ def probe(x: Run, b: int) -> Run:
     }
 
 
-def rise(name: str, now: Sequence[float], before: Sequence[float]) -> Run:
-    # per batch, as h2.interval, t at 120 degrees of freedom, so wider at more; fewer refused
-    xs = [a - b for a, b in zip(now, before, strict=True)]
-    if len(xs) <= 120:
-        raise ValueError(f"{name}: {len(xs)} eval batches, a chain's interval needs more than 120")
-    m, w = mean(xs), T120 * stdev(xs) / math.sqrt(len(xs))
-    return {"mean": m, "low": m - w, "high": m + w}
-
-
 def samples(runs: Sequence[tuple[str, Run]]) -> int:
     return sum(v["n"] for _, x in runs for e in x["evals"] for v in e["theorem"].values())
 
@@ -376,9 +430,14 @@ def part(k: int | None, n: int) -> str:
 
 
 def h3(
-    root: Path, ctl: Sequence[Path] = (), peak: float | None = None, init: str | None = None
+    root: Path,
+    ctl: Sequence[Path] = (),
+    peak: float | None = None,
+    init: str | None = None,
+    recipe: Run | None = None,
 ) -> Run:
-    # peak and init: the sweep's, every fine-tune's ft_peak and init sha256 when given
+    # peak, init and recipe: the sweep's, every fine-tune's ft_peak, init sha256 and recipe when
+    # given
     n, skipped = found(root)
     cards = sft.card(sft.CARD)
     cs = control(ctl)
@@ -389,8 +448,8 @@ def h3(
         cfg: dict[str, Run] = {}
         take: dict[str, int] = {}
         rs: list[Run] = []
-        # the round before's forgetting per batch, by seed
-        pb: dict[int, list[float]] = {}
+        # round 2's forgetting, at its k0 rows, by seed
+        f2: dict[int, float | None] = {}
         calls = rows = 0
         for t in range(1, n[v] + 1):
             d = where(root, v, t)
@@ -426,10 +485,7 @@ def h3(
                 if cfg.setdefault("data", data) != data:
                     raise ValueError(f"{d.name}/{m}: other data than its variant's")
             ft = 0
-            for ch in chs:
-                if ch["sft"] is None:
-                    continue
-                sn, s = ch["sft"]
+            for sn, s in [p for ch in chs for p in (ch["sft"], ch["fixed"]) if p is not None]:
                 c = s["config"]
                 # the steps sft sets from the discoveries' rows, the rest fixed
                 steps, want = (c["max_iters"], c["lr_decay_iters"]), s["data"]["aug"]["steps"]
@@ -445,6 +501,8 @@ def h3(
                 g = s["init"]["sha256"]
                 if init is not None and g != init:
                     raise ValueError(f"{sn}: from init sha256 {g}, the sweep's {init}")
+                if recipe is not None:
+                    sweep.tied(sn, s, recipe)
                 tune = {a: y for a, y in c.items() if a not in TUNED}
                 tune |= {"train": s["data"]["train"]["sha256"], "val": s["data"]["val"]["sha256"]}
                 if cfg.setdefault("sft", tune) != tune:
@@ -530,40 +588,26 @@ def h3(
                         raise ValueError(f"{yn}: init sha256 {h}, round 1's {first}")
                 g = figures.found(figures.rows(gs, want))
                 ctrl = {"seeds": len(gs), "found": g["found"], "fraction": g["fraction"]}
-            # forgetting: each chain's fine-tune's rise in validation loss from its own start, on
-            # its own batches, less its none arm's over the same steps, 0 without a fine-tune; per
-            # eval batch too, the batches its seed, config and files fix in every arm and round
-            ds: list[float] = []
-            fb: dict[int, list[float]] = {}
-            for ch in chs:
-                ups: list[float] = []
-                dif: list[list[float]] = []
-                for sn, s in [p for p in (ch["sft"], ch["none"]) if p is not None]:
-                    ev = s["evals"]
-                    it = [e["iter"] for e in ev]
-                    if (it[0], it[-1]) != (0, s["config"]["max_iters"]):
-                        raise ValueError(f"{sn}: evals at {it}, not 0 to its last step")
-                    b0, b1 = ev[0].get("val_batches"), ev[-1].get("val_batches")
-                    if b0 is None or b1 is None or len(b0) != len(b1):
-                        raise ValueError(f"{sn}: no validation loss per batch at iters {it}")
-                    ups.append(ev[-1]["val"] - ev[0]["val"])
-                    dif.append([y - x for x, y in zip(b0, b1, strict=True)])
-                # both or neither, as chain has them
-                ds.append(ups[0] - ups[1] if ups else 0.0)
-                if dif:
-                    fb[ch["seed"]] = [x - y for x, y in zip(*dif, strict=True)]
-            # collapse: per chain fine-tuned in this round and the one before, so from round 3,
-            # its rise in forgetting per batch with a 95% interval, collapsed when wholly above 0;
-            # the chains collapsed none unless every chain of the contract's seeds has one
-            col = [
-                rise(f"{d.name}: seed {j}", fb[j], pb[j]) if j in fb and j in pb else None
-                for j in range(len(chs))
-            ]
-            k = None
-            if ok and all(x is not None for x in col):
-                k = sum(x["low"] > 0 for x in col if x is not None)
-            up = {"found": k, "fraction": None if k is None else k / len(col)}
-            pb = fb
+            # forgetting: each chain's fine-tune's rise in validation loss from its own start less
+            # its none arm's over the same steps, of the variant's regime on every row it reads, 0
+            # without a fine-tune; at k0 rows, round 2's and from round 3 its fixed-size sample's,
+            # none without one
+            ds = [forget([ch["sft"], ch["none"]]) if ch["sft"] else 0.0 for ch in chs]
+            at = [forget([ch["fixed"], ch["fixed_none"]]) if ch["fixed"] else None for ch in chs]
+            if t == 2:
+                at = [x if ch["sft"] else None for ch, x in zip(chs, ds, strict=True)]
+                f2 = {ch["seed"]: x for ch, x in zip(chs, at, strict=True)}
+            # collapse from round 3: each chain's rise at k0 from round 2, and over the chains
+            # its mean with a 95% t interval, collapsed when that lies wholly above 0; none unless
+            # every chain of the contract's seeds has one
+            col: list[float | None] = []
+            for ch, x in zip(chs, at, strict=True):
+                b = f2.get(ch["seed"])
+                col.append(x - b if t >= 3 and x is not None and b is not None else None)
+            cv = None
+            if ok and t >= 3 and all(x is not None for x in col):
+                cv = h2.interval([x for x in col if x is not None])
+            up = None if cv is None else cv["low"] > 0
             rs.append(
                 {
                     "t": t,
@@ -580,7 +624,10 @@ def h3(
                     "plateau": plateau,
                     "saturation": sat,
                     "forgetting": ds,
+                    "k0": [ch["k0"] for ch in chs],
+                    "at k0": at,
                     "collapse": col,
+                    "collapse interval": cv,
                     "collapsed": up,
                     "cost": cost,
                     "next": nx,
@@ -621,6 +668,10 @@ def flag(x: bool | None) -> str:
     return "not measured" if x is None else "yes" if x else "no"
 
 
+def num(x: float | None) -> str:
+    return "not measured" if x is None else f"{x:.3f}"
+
+
 def head(cols: Sequence[str]) -> list[str]:
     return ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
 
@@ -650,7 +701,8 @@ def md(f: Run) -> str:
                 f"{r['rows']} | {h2.cell(r['solved'], 3)} | {h2.cell(r['accepted any'], 3)} | "
                 f"{h2.cell(r['start'], 3)} | {part(r['reach']['found'], r['seeds'])} | "
                 f"{part(r['plateau']['found'], r['seeds'])} | {sat} | {bnd} | "
-                f"{part(r['collapsed']['found'], r['seeds'])} | {r['runs'][0]['B']} | "
+                f"{h2.cell(r['collapse interval'], 3)} | {flag(r['collapsed'])} | "
+                f"{r['runs'][0]['B']} | "
                 f"{c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | {c['calls']} | "
                 f"{c['cumulative']['calls']} | {c['cumulative']['rows']} |"
             )
@@ -662,15 +714,22 @@ def md(f: Run) -> str:
             for r in x["round"]
             for y in [r["control"]]
         ]
-        out += ["", *head(PER)]
+        # the regime the variant's name
+        out += ["", *head([c.replace("regime", x["variant"]) for c in PER])]
         for r in x["round"]:
             out += [
                 f"| {r['t']} | {m['seed']} | {m['rows']} | {m['B']} | {m['solved']:.3f} | "
                 f"{m['accepted any']:.3f} | {m['start']:.3f} | "
-                + " | ".join("missing" if z[k] is None else str(z[k]) for k in PER[7:10])
-                + f" | {g:.3f} | {h2.cell(q, 3)} | {flag(None if q is None else q['low'] > 0)} |"
-                for m, z, g, q in zip(
-                    r["runs"], r["reach"]["rows"], r["forgetting"], r["collapse"], strict=True
+                + " | ".join(figures.cell(z, k) for k in PER[7:10])
+                + f" | {g:.3f} | {'not measured' if n is None else n} | {num(a)} | {num(q)} |"
+                for m, z, g, n, a, q in zip(
+                    r["runs"],
+                    r["reach"]["rows"],
+                    r["forgetting"],
+                    r["k0"],
+                    r["at k0"],
+                    r["collapse"],
+                    strict=True,
                 )
             ]
         out += ["", *head(NEXT)]

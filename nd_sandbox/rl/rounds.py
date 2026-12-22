@@ -1,8 +1,9 @@
 """the h3 round driver: round t climbs rung t of the ladder, each seed k an independent chain: from
 round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
 (accumulate) or of the last one (replace), collected as s is, and beside it for the same steps on
-training rows alone, or with none starts from the size m model as in round 1; then runs rl at seed
-k; after every chain's rl, each start once as the
+training rows alone, or with none starts from the size m model as in round 1; from round 3 also on
+a uniform sample of k0 of those rows, k0 its round 2 rows, and beside it for k0's steps, none below
+k0; then runs rl at seed k; after every chain's rl, each start once as the
 rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
 solve none; then each chain's final policy samples the next rung; the discoveries written and
 carded before the round trains, a round file per round naming each chain's runs and the runs it
@@ -14,6 +15,7 @@ python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 [--key=value ...]"
 
 import hashlib
 import json
+import random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -91,6 +93,21 @@ def name(variant: str, t: int) -> str:
 def seeded(variant: str, t: int, k: int) -> str:
     # seed k's discoveries
     return name(variant, t).removesuffix(".jsonl") + f"-{k}.jsonl"
+
+
+def sampled(variant: str, t: int, k: int) -> str:
+    # seed k's fixed-size sample of them
+    return seeded(variant, t, k).removesuffix(".jsonl") + "-k0.jsonl"
+
+
+def fixed(c: dict[str, Any], k: int, rows: list[Row]) -> tuple[int, list[Row]]:
+    # from round 3, k0, seed k's discovery rows of round 2, and a uniform sample of k0 of rows by
+    # its seed and the round, in their order; none below k0 or at k0 0
+    n = state(where(Path(c["out_dir"]), c["variant"], 2))["chains"][k]["data"]["rows"]
+    if not n or len(rows) < n:
+        return n, []
+    ix = sorted(random.Random(f"{k} {c['t']}").sample(range(len(rows)), n))
+    return n, [rows[i] for i in ix]
 
 
 def state(d: Path) -> dict[str, Any]:
@@ -189,6 +206,16 @@ def gather(c: dict[str, Any]) -> str:
     got = [discoveries(c, k) for k in range(augment.SEEDS)]
     fs = [Path(c["data_dir"]) / seeded(v, t, k) for k in range(augment.SEEDS)]
     raws = [augment.lines(rows) for rows, _ in got]
+    cards = [x for _, x in got]
+    # from round 3 each seed's fixed-size sample too, in its card's file table
+    for k, (rows, _) in enumerate(got if t >= 3 else []):
+        n, xs = fixed(c, k, rows)
+        fs.append(Path(c["data_dir"]) / sampled(v, t, k))
+        raws.append(augment.lines(xs))
+        h = hashlib.sha256(raws[-1]).hexdigest()
+        # no rows, no file
+        cells = f"| {n} | `{h}` |" if xs else "| 0 | not written |"
+        cards[k] += f"| {fs[-1].name} {cells}\n"
     for f, raw in zip(fs, raws, strict=True):
         if f.exists() and not raw:
             raise ValueError(f"{f}: exists, the collection has no rows")
@@ -197,7 +224,7 @@ def gather(c: dict[str, Any]) -> str:
     for f, raw in zip(fs, raws, strict=True):
         if raw:
             f.write_bytes(raw)
-    card = "\n".join(x for _, x in got)
+    card = "\n".join(cards)
     print(card, end="")
     return card
 
@@ -225,6 +252,10 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             "data": None,
             "sft": None,
             "none": None,
+            "k0": None,
+            "fixed": None,
+            "fixed_sft": None,
+            "fixed_none": None,
             "start": None,
             "base": None,
             "rl": None,
@@ -253,6 +284,19 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 digest = hashlib.sha256(raw).hexdigest()
                 sft.carded(f, len(rows), digest, sft.card(sft.CARD))
                 x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
+            if t >= 3:
+                # its fixed-size sample as collected and carded
+                x["k0"], xs = fixed(c, k, rows)
+                f = Path(dd) / sampled(v, t, k)
+                raw = augment.lines(xs)
+                if not xs and f.exists():
+                    raise ValueError(f"{f}: exists, the sample has no rows")
+                if xs:
+                    if not f.exists() or f.read_bytes() != raw:
+                        raise ValueError(f"{f}: not the sample, run with --collect=True")
+                    digest = hashlib.sha256(raw).hexdigest()
+                    sft.carded(f, len(xs), digest, sft.card(sft.CARD))
+                    x["fixed"] = {"path": str(f), "rows": len(xs), "sha256": digest}
             for s in earlier(v, t):
                 p = Path(state(where(root, v, s))["chains"][k]["rl"])
                 h = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
@@ -293,6 +337,13 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             q = d / f"none-{k}"
             sft.train(sft.configure([*args, f"--none_rows={x['data']['rows']}", f"--out_dir={q}"]))
             x["none"] = str(q)
+            # from round 3 the same on its fixed-size sample, collapse's measure, and its none arm
+            if x["fixed"]:
+                ps = [d / f"fixed-sft-{k}", d / f"fixed-none-{k}"]
+                fa = f"--aug_file={sampled(v, t, k)}"
+                sft.train(sft.configure([*args, fa, f"--out_dir={ps[0]}"]))
+                sft.train(sft.configure([*args, f"--none_rows={x['k0']}", f"--out_dir={ps[1]}"]))
+                x["fixed_sft"], x["fixed_none"] = map(str, ps)
         x["start"] = {"path": str(start), "sha256": sha(start)}
         save(d / "round.json", run)
         # the rung's config but for these keys, so b is the same in every chain

@@ -2,8 +2,9 @@
 round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
 (accumulate) or of the last one (replace), collected as s is, and beside it for the same steps on
 training rows alone, or with none starts from the size m model as in round 1; from round 3 also on
-a uniform sample of k0 of those rows, k0 its round 2 rows, and beside it for k0's steps, none below
-k0; then runs rl at seed k; after every chain's rl, each start once as the
+a uniform sample of k0 of those rows, k0 its round 2 rows, none below k0; from round 2 also on its
+k0 rows, round 2's or the sample, with each row's text the proof its theorem's bucket file holds,
+the reference arm; then runs rl at seed k; after every chain's rl, each start once as the
 rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
 solve none; then each chain's final policy samples the next rung; the discoveries written and
 carded before the round trains, a round file per round naming each chain's runs and the runs it
@@ -99,6 +100,12 @@ def sampled(variant: str, t: int, k: int) -> str:
     return seeded(variant, t, k).removesuffix(".jsonl") + "-k0.jsonl"
 
 
+def referred(variant: str, t: int, k: int) -> str:
+    # seed k's k0 rows with their reference proofs: round 2's rows, from round 3 its sample
+    f = seeded(variant, t, k) if t <= SHARED else sampled(variant, t, k)
+    return f.removesuffix(".jsonl") + "-ref.jsonl"
+
+
 def fixed(c: dict[str, Any], k: int, rows: list[Row]) -> tuple[int, list[Row]]:
     # from round 3, k0, seed k's discovery rows of round 2, and a uniform sample of k0 of rows by
     # its seed and the round, in their order; none below k0 or at k0 0
@@ -107,6 +114,40 @@ def fixed(c: dict[str, Any], k: int, rows: list[Row]) -> tuple[int, list[Row]]:
         return n, []
     ix = sorted(random.Random(f"{k} {c['t']}").sample(range(len(rows)), n))
     return n, [rows[i] for i in ix]
+
+
+def reference(c: dict[str, Any], k: int, rows: list[Row]) -> list[Row]:
+    # each row's theorem with the proof its bucket file holds, the oracle's, the bucket of seed k's
+    # rl run of the round that found it, in their order, each checked; refused without one
+    root, data, v = Path(c["out_dir"]), Path(c["data_dir"]), c["variant"]
+    by: dict[int, dict[str, Row]] = {}
+    out: list[Row] = []
+    for x in rows:
+        s = x["round"]
+        if s not in by:
+            p = Path(state(where(root, v, s))["chains"][k]["rl"])
+            b = augment.run(p)["config"]["bucket"]
+            by[s] = {y["key"]: y for y in augment.read(data / f"{b}.jsonl")}
+        y = by[s].get(x["key"], {})
+        if not y.get("proof"):
+            raise ValueError(f"{x['key']}: no proof in the bucket file of round {s}")
+        augment.sound(y["proof"], seq(y))
+        out.append(augment.entry(y, y["proof"]))
+    return out
+
+
+def kept(f: Path, rows: list[Row], what: str) -> dict[str, Any] | None:
+    # f as collected and carded, none with no rows
+    raw = augment.lines(rows)
+    if not rows:
+        if f.exists():
+            raise ValueError(f"{f}: exists, the {what} has no rows")
+        return None
+    if not f.exists() or f.read_bytes() != raw:
+        raise ValueError(f"{f}: not the {what}, run with --collect=True")
+    digest = hashlib.sha256(raw).hexdigest()
+    sft.carded(f, len(rows), digest, sft.card(sft.CARD))
+    return {"path": str(f), "rows": len(rows), "sha256": digest}
 
 
 def state(d: Path) -> dict[str, Any]:
@@ -206,15 +247,22 @@ def gather(c: dict[str, Any]) -> str:
     fs = [Path(c["data_dir"]) / seeded(v, t, k) for k in range(augment.SEEDS)]
     raws = [augment.lines(rows) for rows, _ in got]
     cards = [x for _, x in got]
-    # from round 3 each seed's fixed-size sample too, in its card's file table
-    for k, (rows, _) in enumerate(got if t >= 3 else []):
-        n, xs = fixed(c, k, rows)
-        fs.append(Path(c["data_dir"]) / sampled(v, t, k))
-        raws.append(augment.lines(xs))
-        h = hashlib.sha256(raws[-1]).hexdigest()
-        # no rows, no file
-        cells = f"| {n} | `{h}` |" if xs else "| 0 | not written |"
-        cards[k] += f"| {fs[-1].name} {cells}\n"
+    # from round 3 each seed's fixed-size sample too, and its k0 rows' reference, in its card's
+    # file table
+    for k, (rows, _) in enumerate(got):
+        xs = rows
+        parts: list[tuple[str, list[Row]]] = []
+        if t >= 3:
+            xs = fixed(c, k, rows)[1]
+            parts.append((sampled(v, t, k), xs))
+        parts.append((referred(v, t, k), reference(c, k, xs)))
+        for f, ys in parts:
+            fs.append(Path(c["data_dir"]) / f)
+            raws.append(augment.lines(ys))
+            h = hashlib.sha256(raws[-1]).hexdigest()
+            # no rows, no file
+            cells = f"| {len(ys)} | `{h}` |" if ys else "| 0 | not written |"
+            cards[k] += f"| {f} {cells}\n"
     for f, raw in zip(fs, raws, strict=True):
         if f.exists() and not raw:
             raise ValueError(f"{f}: exists, the collection has no rows")
@@ -257,7 +305,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             "k0": None,
             "fixed": None,
             "fixed_sft": None,
-            "fixed_none": None,
+            "ref": None,
+            "ref_sft": None,
             "start": None,
             "base": None,
             "rl": None,
@@ -286,19 +335,13 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 digest = hashlib.sha256(raw).hexdigest()
                 sft.carded(f, len(rows), digest, sft.card(sft.CARD))
                 x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
+            xs = rows
             if t >= 3:
                 # its fixed-size sample as collected and carded
                 x["k0"], xs = fixed(c, k, rows)
-                f = Path(dd) / sampled(v, t, k)
-                raw = augment.lines(xs)
-                if not xs and f.exists():
-                    raise ValueError(f"{f}: exists, the sample has no rows")
-                if xs:
-                    if not f.exists() or f.read_bytes() != raw:
-                        raise ValueError(f"{f}: not the sample, run with --collect=True")
-                    digest = hashlib.sha256(raw).hexdigest()
-                    sft.carded(f, len(xs), digest, sft.card(sft.CARD))
-                    x["fixed"] = {"path": str(f), "rows": len(xs), "sha256": digest}
+                x["fixed"] = kept(Path(dd) / sampled(v, t, k), xs, "sample")
+            # its k0 rows' reference as collected and carded
+            x["ref"] = kept(Path(dd) / referred(v, t, k), reference(c, k, xs), "reference")
             for s in earlier(v, t):
                 p = Path(state(where(root, v, s))["chains"][k]["rl"])
                 h = {"run": sha(p / "run.json"), "proofs": sha(p / "proofs.jsonl")}
@@ -335,17 +378,20 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             args += [f"--device={dev}", f"--ft_peak={c['ft_peak']}"]
             sft.train(sft.configure([*args, f"--aug_file={seeded(v, t, k)}", f"--out_dir={o}"]))
             x["sft"], start = str(o), o / "ckpt.pt"
-            # its none arm: the same steps on training rows alone, collapse's reference
+            # its none arm: the same steps on training rows alone, forgetting's reference
             q = d / f"none-{k}"
             sft.train(sft.configure([*args, f"--none_rows={x['data']['rows']}", f"--out_dir={q}"]))
             x["none"] = str(q)
-            # from round 3 the same on its fixed-size sample, collapse's measure, and its none arm
+            # from round 3 the same on its fixed-size sample, collapse's measure
             if x["fixed"]:
-                ps = [d / f"fixed-sft-{k}", d / f"fixed-none-{k}"]
-                fa = f"--aug_file={sampled(v, t, k)}"
-                sft.train(sft.configure([*args, fa, f"--out_dir={ps[0]}"]))
-                sft.train(sft.configure([*args, f"--none_rows={x['k0']}", f"--out_dir={ps[1]}"]))
-                x["fixed_sft"], x["fixed_none"] = map(str, ps)
+                p, fa = d / f"fixed-sft-{k}", f"--aug_file={sampled(v, t, k)}"
+                sft.train(sft.configure([*args, fa, f"--out_dir={p}"]))
+                x["fixed_sft"] = str(p)
+            # and on its k0 rows' reference, collapse's reference
+            if x["ref"]:
+                p, fa = d / f"ref-sft-{k}", f"--aug_file={referred(v, t, k)}"
+                sft.train(sft.configure([*args, fa, f"--out_dir={p}"]))
+                x["ref_sft"] = str(p)
         x["start"] = {"path": str(start), "sha256": sha(start)}
         save(d / "round.json", run)
         # the rung's config but for these keys, so b is the same in every chain

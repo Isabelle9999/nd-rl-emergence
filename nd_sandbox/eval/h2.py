@@ -10,7 +10,7 @@ and without those a rewarded rollout covered, and reached at step 0, and the fir
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
 and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1;
 every fine-tune at one ft_peak, the peak sweep's choice, from the sweep's init, of its recipe but
-arm, files, steps and none_rows, on its training and validation files
+arm, files, steps and none_rows, of its system and code, on its training and validation files
 
 python -m nd_sandbox.eval.h2 <runs dir> --ft_sweep <choice file> --out=<dir>"""
 

@@ -250,7 +250,14 @@ runs read with their round and seed; per round the theorems in S, the
 pooled proofs, the drops by the leak rule, the proofs after it and after
 deduplication, the theorems solved at step 0 and the rows kept; and the
 file's SHA-256. A seed with no rows gets its card, the file listed with 0
-lines and not written, and no file.
+lines and not written, and no file. The card's file table also lists,
+from round 3, the seed's sample of K0 rows (`-k0.jsonl`), and from round
+2 the reference of its K0 rows, round 2's file or the sample
+(`-ref.jsonl`): the same theorems in the same order, each row's text the
+proof that theorem's row holds in the bucket file of the RL run that
+found it, the oracle's, through `check` and the truth table, a theorem
+without one refused (`measures.md`, Compounding); each with its lines and
+SHA-256, or with 0 lines and not written.
 
 ## The build
 

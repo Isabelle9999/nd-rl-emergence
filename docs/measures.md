@@ -278,16 +278,22 @@ that end might score lower. It writes the table,
 the chosen peak, the SHA-256 of the init checkpoint and of every run file
 it read, and the recipe: the first run's config but `ft_peak`, seed,
 output directory, learning rate, arm, augmentation and its validation
-file, `max_iters`, `lr_decay_iters`, `warmup_iters` and `none_rows`, and
-the SHA-256 of its training and validation files, which every run
+file, `max_iters`, `lr_decay_iters`, `warmup_iters` and `none_rows`, the
+SHA-256 of its training and validation files, its commit, and its device,
+GPU, determinism and library versions, which every run
 matches by the checks above; it refuses runs that record no training or
 validation file. Every H2 and H3 fine-tune then runs
 at `--ft_peak=<the chosen peak>`, and the H2 and H3 tables take the
 choice file as `--ft_sweep` and refuse a fine-tune at another peak or
 from another init than the choice file's, or whose config but those keys,
-or whose training or validation file, differs from the recipe, naming
-what differs, so a peak tuned under another batch size, weight decay or
-data is never read; a choice file that names no
+whose training or validation file, or whose device, GPU, determinism or
+library versions differ from the recipe, or at another commit than the
+recipe's where `git diff` between the two lists a file a fine-tune runs,
+`nd_sandbox/bounds.py` or a file under `nd_sandbox/logic`,
+`nd_sandbox/data` or `nd_sandbox/model`, or `configs/sft_m.py`, naming
+what differs, so a peak tuned under another batch size, weight decay,
+data, training code or system is never read; the H3 table refuses a
+`none` arm the same way; a choice file that names no
 run file, whose run files changed, other than what a sweep of its runs
 directory gives now, or that chose none; and fine-tunes at more than one
 peak.
@@ -377,8 +383,13 @@ discoveries' rows, so the same steps and learning rates on training rows
 alone, forgetting's reference (Outcomes). From round 3 seed k also
 fine-tunes it the same way on a uniform sample of K0 of its rows, K0 its
 round 2 discovery rows, drawn by its seed and the round and kept in file
-order, beside a `none` arm of K0 rows; with fewer rows than K0, or with
-K0 0, it runs neither. A seed with
+order; with fewer rows than K0, or with K0 0, it runs none. Beside its
+fine-tune on K0 rows, round 2's own and from round 3 the sample's, it runs
+a reference arm (`ref-sft-<k>`), the same fine-tune on a file of the same
+rows' theorems in the same order with each row's text the proof that
+theorem's row holds in the bucket file of the RL run that found it, the
+oracle's, through `check` and the truth table, collapse's reference
+(Outcomes); a theorem whose row holds no proof is refused. A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
 its baseline and RL start from the init as in round 1 and its probe from
@@ -397,15 +408,18 @@ through `check` and the truth table, theorems solved at step 0 left out;
 with the leak rule and deduplication of `data.md`'s round discoveries, a
 later round's new skeleton of an earlier round's theorem kept. The files,
 one per seed (`h3-<t>-<k>.jsonl`, `h3-<variant>-<t>-<k>.jsonl` from round
-3), and from round 3 each seed's sample of K0
-(`h3-<variant>-<t>-<k>-k0.jsonl`), are written and their cards printed by
-one collect step, none written on a refusal and none for a seed with no
-rows or no sample, and the cards must be in
+3), from round 3 each seed's sample of K0
+(`h3-<variant>-<t>-<k>-k0.jsonl`), and from round 2 the reference of
+each seed's K0 rows (that file's name ending `-ref.jsonl`), are written
+and their cards printed by one collect step, none written on a refusal
+and none for a seed with no rows, no sample or no reference, and the
+cards must be in
 `data.md` and committed before the round trains: the round refuses a tree
 with uncommitted changes before it writes or runs anything, an init
-other than round 1's, a file other than the collection or the sample or
-not in the card, a file for a seed whose collection has no rows or that
-draws no sample, and a commit that changes
+other than round 1's, a file other than the collection, the sample or the
+reference or not in the card, a file for a seed whose collection has no
+rows, that draws no sample or that has no reference, and a commit that
+changes
 any file but `docs/data.md` since round t − 1's.
 
 After every chain's RL, each start checkpoint is sampled with the rung's
@@ -429,7 +443,9 @@ changed since the previous round, whether the round finished, and per
 chain its seed, the runs it read with the SHA-256 of their run and proof
 files, its discoveries file with its rows and SHA-256, its supervised
 run and its `none` arm, from round 3 its K0 and its sample with its rows
-and SHA-256 and that sample's fine-tune and `none` arm, or none, its start
+and SHA-256 and that sample's fine-tune, or none, from round 2 its K0
+rows' reference with its rows and SHA-256 and its reference arm, or none,
+its start
 checkpoint with its SHA-256, its
 baseline or none, its RL
 run and its probes; a round directory is never reused.
@@ -499,12 +515,16 @@ fine-tune's but for its output, no augmentation and `none_rows` its
 chain's discovery rows, or with another
 init, training or validation file; a K0 or a sample before round 3, from
 round 3 a K0 other than the chain's round 2 discovery rows, a sample's
-fine-tune and `none` arm missing when the chain's rows reach a K0 above 0
-or present otherwise, a sample of other than K0 rows, and a sample's
-fine-tune or `none` arm refused as the chain's fine-tune and `none` arm
-are, on the sample's file and K0 rows; a fine-tune or `none` arm whose
-evals do not run from iteration 0 to its last step; and fine-tunes at more
-than one `ft_peak` across the variants.
+fine-tune missing when the chain's rows reach a K0 above 0 or present
+otherwise, a sample of other than K0 rows, and a sample's fine-tune
+refused as the chain's fine-tune is, on the sample's file and K0 rows; a
+reference or reference arm missing beside a K0 file, round 2's
+discoveries or from round 3 the sample, or present without one, a
+reference arm refused as that K0 fine-tune is, on the reference's file,
+and a reference or K0 file whose bytes are not the SHA-256 the round file
+records or whose theorems differ in key or order; a fine-tune, `none` arm
+or reference arm whose evals do not run from iteration 0 to its last
+step; and fine-tunes at more than one `ft_peak` across the variants.
 
 Per round it reports the rung and its kind, nesting for n2 and n3 and
 length for a bucket ending in `long`, and solved, accepted any (c > 0 at
@@ -564,9 +584,9 @@ them, those whose bound is below, not measured unless the round's reach is
 measured and the round before probed exactly the seeds 0 to `SEEDS` − 1,
 each comparison measured. The compute per round is the RL checker calls
 (B per chain), the eval, baseline and probe samples, each one checker
-call, and the fine-tune rows (steps times rows a step), the `none` arms'
-and the samples' pairs with them, each per round and cumulative over the
-variant's rounds.
+call, and the fine-tune rows (steps times rows a step), the `none` arms',
+the samples' fine-tunes' and the reference arms' with them, each per round
+and cumulative over the variant's rounds.
 `h3-reach.svg` plots solved per round, the mean and each chain, each
 chain's fraction of RL-test theorems both bounded and solved, and the
 fraction of chains reaching;
@@ -593,14 +613,24 @@ how many rows were discovered as well as what they are. Collapse is
 therefore read at a fixed size, K0, each chain's round 2 discovery rows,
 set before any round that collapse reads: round 2's fine-tune is on its
 K0 rows, and from round 3 the chain's fine-tune on a uniform sample of K0
-of the round's rows (above) gives its forgetting at K0. A round with
+of the round's rows (above). Fixing the rows does not fix what they are:
+round 2's discoveries are of rung 2's theorems and round 3's of rung 3's,
+the length rung's proofs are longer, and the loss is a mean over target
+tokens, so longer rows take a larger share of every update and cause more
+forgetting whatever their quality. The chain's forgetting at K0 is
+therefore that K0 fine-tune's rise less its reference arm's, the same
+fine-tune on the oracle's proof of each of the same theorems, so the rung
+and the length cancel and what is left is how much more the discoveries
+forget than reference proofs of the same theorems; the `none` arm of the
+same steps cancels in the difference and is not read. A round with
 fewer rows than K0, and a chain with K0 0, has it not measured. From
 round 3 a chain's rise is its forgetting at K0 less its round 2
-forgetting; per variant and round the table gives the mean of the
+forgetting at K0; per variant and round the table gives the mean of the
 chains' rises with a 95% t interval over the chains, the interval its
 other measures use, not measured unless the seeds are exactly 0 to
 `SEEDS` − 1 and every chain has a rise, and the variant collapses at that
-round when the interval lies wholly above 0. Per chain it lists K0, the
+round when the interval lies wholly above 0, and else reads not detected.
+Per chain it lists K0, the
 forgetting at K0 and the rise, with no verdict: an interval over one
 chain's eval batches holds the eval noise alone, not which discoveries
 the chain trained on, which dominates, so a chain alone has no interval.
@@ -626,9 +656,14 @@ three measures.
 - **Collapse**: a variant collapses at round t when the 95% t interval
   over its chains of their rise from round 2 in forgetting at a fixed
   size, K0, each chain's round 2 discovery rows, lies wholly above 0;
-  forgetting is the rise in loss on the original validation file a
-  fine-tune causes beyond a `none` arm of the same steps, and the H3
-  table measures it from round 3 (Compounding).
+  forgetting at K0 is the rise in loss on the original validation file a
+  fine-tune on K0 discoveries causes beyond a reference arm on the
+  oracle's proofs of the same theorems, and the H3 table measures it from
+  round 3 (Compounding). An interval that reaches 0 is not evidence
+  against collapse: with three chains, t has 2 degrees of freedom and the
+  mean rise must exceed about 2.48 times the chains' standard deviation
+  before it is detected, so the table reads such a round not detected,
+  never no.
 
 ## Detection
 

@@ -17,6 +17,7 @@ from nd_sandbox.eval import sweep
 from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, P_SAMPLES, P_TEMPERATURE, SEEDS
 from nd_sandbox.eval.sweep import PEAKS, RATES
 from nd_sandbox.model import sft
+from nd_sandbox.rl.grpo import SYSTEM
 
 INIT = "runs/sft-m/ckpt.pt"
 # accepted counts of four rl-train theorems at steps 0, 2 and 4
@@ -466,9 +467,10 @@ def test_ft_main(tmp_path: Path):
     assert json.loads(choice.read_bytes()) == f == sweep.ft(root)
     assert (tmp_path / "a" / "ft.md").read_bytes() == sweep.ft_md(f).encode()
     # the choice file: its peak, init and recipe, the first run's config but what a fine-tune may
-    # change and its files, while its run files stand and give it again
+    # change, its files, commit and system, while its run files stand and give it again
     recipe = {"config": {"init": init, "aug_share": AUG_SHARE, "aug_passes": AUG_PASSES}}
     recipe |= {"train": sha("train.jsonl"), "val": sha("val.jsonl")}
+    recipe |= {"commit": "1" * 40, "system": dict.fromkeys(SYSTEM)}
     assert sweep.peak(choice) == (0.5, sha("sft-m"), recipe)
     raw = choice.read_bytes()
     tamper = (("chosen", 2.0), ("init_sha256", sha("x")), ("root", str(tmp_path / "a")))
@@ -491,3 +493,42 @@ def test_ft_main(tmp_path: Path):
     sweep.main([str(root), "--ft", f"--out={tmp_path / 'b'}"])
     with pytest.raises(ValueError, match=r"ft\.json: no peak chosen"):
         sweep.peak(tmp_path / "b" / "ft.json")
+
+
+def test_ft_tied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a fine-tune of the sweep's recipe: its system the sweep's, and at another commit only with
+    # no file changed since that a fine-tune runs, as git lists them
+    init = ft_base(tmp_path)
+    recipe = sweep.ft(ft_runs(tmp_path / "runs", init))["recipe"]
+    calls: list[tuple[str, ...]] = []
+    out = {"diff": "nd_sandbox/model/sft.py"}
+
+    def git(*a: str) -> str:
+        calls.append(a)
+        return out["diff"]
+
+    monkeypatch.setattr(sft, "git", git)
+    s = ft_make(init, 0.5, 0, 1.0, 1.0)
+    sweep.tied("x", s, recipe)
+    assert calls == []
+    s["commit"] = "2" * 40
+    out["diff"] = "docs/data.md\nconfigs/h3_accumulate.py\nnd_sandbox/eval/h3.py\nnd_sandbox/rl/a"
+    sweep.tied("x", s, recipe)
+    assert calls == [("diff", "--name-only", "1" * 40, "2" * 40)]
+    code = (
+        "nd_sandbox/bounds.py",
+        "nd_sandbox/logic/verifier.py",
+        "nd_sandbox/data/tokenizer.py",
+        "nd_sandbox/model/gpt.py",
+        "configs/sft_m.py",
+    )
+    for f in code:
+        out["diff"] = f"docs/data.md\n{f}"
+        msg = f"x: of other recipe than the peak sweep's: {f}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            sweep.tied("x", s, recipe)
+    out["diff"] = ""
+    for k, v in (("gpu", "other"), ("deterministic", True), ("versions", {"torch": "0"})):
+        msg = f"x: of other recipe than the peak sweep's: {k}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            sweep.tied("x", {**s, k: v}, recipe)

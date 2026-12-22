@@ -8,8 +8,9 @@ the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py a
 share and passes, on one system: per peak of PEAKS the mean over the contract's seeds of the mean
 of the last validation loss and the generator arm's held-out validation loss; the chosen peak has
 the lowest, ties to the smaller, none unless every peak ran at every seed, beside it the recipe,
-the runs' config but what a fine-tune may change and their training and validation files,
-its choice file read back only while a sweep of its directory gives it again
+the runs' config but what a fine-tune may change, their training and validation files, commit and
+system, a fine-tune at another commit tied only where nothing it runs changed since, its choice
+file read back only while a sweep of its directory gives it again
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>
 python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>"""
@@ -49,6 +50,14 @@ RECIPE = (
     "lr_decay_iters",
     "warmup_iters",
     "none_rows",
+)
+# what a fine-tune runs: sft, what it imports and its config file
+CODE = (
+    "nd_sandbox/bounds.py",
+    "nd_sandbox/logic/",
+    "nd_sandbox/data/",
+    "nd_sandbox/model/",
+    "configs/sft_m.py",
 )
 FT_COLUMNS = ("peak", "seed", "steps", "val at 0", "val", "aug_val at 0", "aug_val", "loss")
 FT_PEAK = ("peak", "seeds", "mean loss", "chosen")
@@ -239,12 +248,14 @@ def ft(root: Path) -> Run:
         # the lowest, then the smaller peak
         chosen = min(peaks, key=lambda y: (y["mean"], y["peak"]))["peak"]
     h0 = runs[0][1]["init"]["sha256"] if runs else None
-    # the first run's config but RECIPE and its files, every run's by the checks above
+    # the first run's config but RECIPE, its files, commit and system, every run's by the checks
+    # above
     recipe = None
     if runs:
         r0 = runs[0][1]
         recipe = {"config": {k: v for k, v in r0["config"].items() if k not in RECIPE}}
         recipe |= {k: r0["data"][k]["sha256"] for k in ("train", "val")}
+        recipe |= {"commit": r0["commit"], "system": {y: r0.get(y) for y in SYSTEM}}
     return {
         "root": root.as_posix(),
         "skipped": skipped,
@@ -305,10 +316,18 @@ def left(name: str, ck: Path, h: str) -> Run:
 
 
 def tied(name: str, s: Run, recipe: Run) -> None:
-    # a fine-tune of the sweep's recipe: its config but RECIPE, its training and validation files
+    # a fine-tune of the sweep's recipe: its config but RECIPE, its training and validation files,
+    # its system, and at another commit than the sweep's only with no file of CODE changed
     c, want = {k: v for k, v in s["config"].items() if k not in RECIPE}, recipe["config"]
     ks = sorted(k for k in c.keys() | want.keys() if c.get(k) != want.get(k))
     ks += [k for k in ("train", "val") if s["data"][k]["sha256"] != recipe[k]]
+    ks += [y for y in SYSTEM if s.get(y) != recipe["system"][y]]
+    if s["commit"] != recipe["commit"]:
+        ks += [
+            f
+            for f in sft.git("diff", "--name-only", recipe["commit"], s["commit"]).split()
+            if f.startswith(CODE)
+        ]
     if ks:
         raise ValueError(f"{name}: of other recipe than the peak sweep's: {', '.join(ks)}")
 

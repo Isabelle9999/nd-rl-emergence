@@ -109,7 +109,7 @@ def k(name: str) -> str:
 
 def home(root: Path) -> Path:
     # the bucket files: the corpus n2 theorems, ore-in-impi an n2-long rl-train theorem too, peirce
-    # the n3 rl-test theorem, nege in rule
+    # the n3 rl-test theorem, nege in rule; each with its corpus proof as the oracle's
     data = root / "data"
     data.mkdir(parents=True)
     n2 = [
@@ -119,19 +119,17 @@ def home(root: Path) -> Path:
             lines=ln,
             nesting=2,
             split="rl-test" if n == "reit-nested" else "rl-train",
+            proof=proof(n),
         )
         for n, ln in N2.items()
     ]
     lines(data / "n2.jsonl", n2)
     ore = row(proof("ore-in-impi"), bucket="n2-long", lines=8, nesting=2, split="rl-train")
-    lines(data / "n2-long.jsonl", [ore])
-    lines(
-        data / "n3.jsonl", [row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")]
-    )
-    lines(
-        data / "rule.jsonl",
-        [row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")],
-    )
+    lines(data / "n2-long.jsonl", [{**ore, "proof": proof("ore-in-impi")}])
+    peirce = row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")
+    lines(data / "n3.jsonl", [{**peirce, "proof": proof("peirce")}])
+    nege = row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")
+    lines(data / "rule.jsonl", [{**nege, "proof": proof("nege")}])
     for name in ("long", "n3-long", "n3-control", "rule-control"):
         lines(data / f"{name}.jsonl", [])
     lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
@@ -502,6 +500,35 @@ def test_collect_writes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
         rounds.main(argv(root, data, "accumulate", 1, "--collect=True"))
 
 
+def test_reference(tmp_path: Path):
+    # each k0 row's theorem with the proof its bucket file holds, not the row's, in order, from the
+    # bucket of seed k's rl run of the row's round; refused without one or with one of another
+    # theorem
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    write(root / "round-1", data, every((PAD, 1), (proof("excluded-middle"), 2)))
+    c = config(root, data, "accumulate", 2)
+    rows = rounds.discoveries(c, 0)[0]
+    by = {r["key"]: r for r in read(data / "n2.jsonl")}
+    got = rounds.reference(c, 0, rows)
+    assert got == [augment.entry(by[r["key"]], by[r["key"]]["proof"]) for r in rows]
+    assert [r["key"] for r in got] == [r["key"] for r in rows]
+    assert PAD in [r["text"] for r in rows]
+    assert PAD not in [r["text"] for r in got]
+    assert rounds.reference(c, 0, []) == []
+    p = root / "round-1" / "rl-0" / "run.json"
+    edit(p, lambda r: r["config"].update(bucket="n2-long"))
+    with pytest.raises(ValueError, match="no proof in the bucket file of round 1"):
+        rounds.reference(c, 0, rows)
+    edit(p, lambda r: r["config"].update(bucket="n2"))
+    ns = read(data / "n2.jsonl")
+    ct = k("contraposition")
+    for x, err in (("", "no proof in the bucket file"), (proof("impi"), "a proof of another")):
+        lines(data / "n2.jsonl", [{**r, "proof": x} if r["key"] == ct else r for r in ns])
+        with pytest.raises(ValueError, match=err):
+            rounds.reference(c, 0, rows)
+
+
 class Stand:
     """the trainers stood in: each config recorded, a run directory written, rl runs with
     proofs; the keys file from the plan, a start's chains solving when one has proofs"""
@@ -608,7 +635,8 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     over = {"data_dir": str(data), "device": "cpu"}
     want = sft.configure(["configs/sft_m.py"])
     # each seed's fine-tune from round 1's init on its own discoveries, at its seed, then its none
-    # arm on training rows alone for the steps of its discoveries' rows
+    # arm on training rows alone for the steps of its discoveries' rows, then its reference arm on
+    # their reference proofs
     mine = {**want, "init": str(init), **over}
     assert x.sft == [
         y
@@ -621,9 +649,15 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 "seed": s,
                 "out_dir": str(d / f"none-{s}"),
             },
+            {
+                **mine,
+                "aug_file": f"h3-2-{s}-ref.jsonl",
+                "seed": s,
+                "out_dir": str(d / f"ref-sft-{s}"),
+            },
         )
     ]
-    assert all(c["none_rows"] > 0 for c in x.sft[1::2])
+    assert all(c["none_rows"] > 0 for c in x.sft[1::3])
     # per chain rl on n2-long; after every chain, its start's baseline on n2-long at seed 0 on
     # its keys file at the file's n; then each chain's n3 probe of its last policy
     bc = rlc("configs/rl_n2_long.py", "configs/baseline.py")
@@ -653,6 +687,11 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["init"] == {"path": str(init), "sha256": sha(init)}
     for s, ch in enumerate(run["chains"]):
         f, p = data / f"h3-2-{s}.jsonl", one_runs[s]
+        # its rows' keys in order, each the proof its bucket file holds
+        g = data / rounds.referred("accumulate", 2, s)
+        by = {r["key"]: r for r in read(data / "n2.jsonl")}
+        refs = [augment.entry(by[r["key"]], by[r["key"]]["proof"]) for r in read(f)]
+        assert read(g) == refs
         assert ch == {
             "seed": s,
             "read": [
@@ -667,7 +706,9 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "sft": str(d / f"sft-{s}"),
             "none": str(d / f"none-{s}"),
             # no fixed-size fine-tune before round 3
-            **dict.fromkeys(("k0", "fixed", "fixed_sft", "fixed_none")),
+            **dict.fromkeys(("k0", "fixed", "fixed_sft")),
+            "ref": {"path": str(g), "rows": len(read(g)), "sha256": sha(g)},
+            "ref_sft": str(d / f"ref-sft-{s}"),
             "start": {"path": start[s], "sha256": sha(Path(start[s]))},
             "base": str(d / f"base-n2-long-{s}"),
             "rl": str(d / f"rl-{s}"),
@@ -747,10 +788,11 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         for k in range(SEEDS):
             rows = read(data / rounds.seeded(v, 3, k))
             f = data / rounds.sampled(v, 3, k)
+            g = data / rounds.referred(v, 3, k)
             if len(rows) < k0[k]:
-                # replace-3's seed 0 has one row: no sample, its card line says so
-                assert (v, k, f.exists()) == ("replace", 0, False)
-                assert f"| {f.name} | 0 | not written |\n" in card
+                # replace-3's seed 0 has one row: no sample, no reference, its card lines say so
+                assert (v, k, f.exists(), g.exists()) == ("replace", 0, False, False)
+                assert f"| {f.name} | 0 | not written |\n| {g.name} | 0 | not written |\n" in card
                 continue
             got = read(f)
             assert len(got) == k0[k]
@@ -758,6 +800,7 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert [r for r in rows if r in got] == got
             assert got == rounds.fixed(c, k, rows)[1]
             assert f"| {f.name} | {k0[k]} | `{sha(f)}` |\n" in card
+            assert f"| {g.name} | {k0[k]} | `{sha(g)}` |\n" in card
         x.sft.clear()
         run = rounds.main(a)
         assert isinstance(run, dict)
@@ -765,14 +808,22 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         for k, ch in enumerate(run["chains"]):
             f = data / rounds.sampled(v, 3, k)
             assert ch["k0"] == k0[k]
+            g = data / rounds.referred(v, 3, k)
             if not f.exists():
-                assert [ch[n] for n in ("fixed", "fixed_sft", "fixed_none")] == [None] * 3
+                assert not g.exists()
+                assert [ch[n] for n in ("fixed", "fixed_sft", "ref", "ref_sft")] == [None] * 4
                 continue
             assert ch["fixed"] == {"path": str(f), "rows": k0[k], "sha256": sha(f)}
-            assert (ch["fixed_sft"], ch["fixed_none"]) == tuple(
-                str(d / f"fixed-{n}-{k}") for n in ("sft", "none")
+            # the sample's keys in order, each the proof its bucket file holds
+            by = {r["key"]: r for b in ("n2", "n2-long") for r in read(data / f"{b}.jsonl")}
+            assert [r["key"] for r in read(g)] == [r["key"] for r in read(f)]
+            assert [r["text"] for r in read(g)] == [by[r["key"]]["proof"] for r in read(f)]
+            assert ch["ref"] == {"path": str(g), "rows": k0[k], "sha256": sha(g)}
+            assert (ch["fixed_sft"], ch["ref_sft"]) == (
+                str(d / f"fixed-sft-{k}"),
+                str(d / f"ref-sft-{k}"),
             )
-        # per seed its fine-tune, its none arm, then its fixed-size pair
+        # per seed its fine-tune, its none arm, then its fixed-size fine-tune and reference arm
         mine = sft.configure(["configs/sft_m.py"])
         mine |= {"init": str(init), "data_dir": str(data), "device": "cpu"}
         want: list[dict[str, Any]] = []
@@ -785,7 +836,7 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             if ch["fixed"]:
                 want += [
                     {**s, "aug_file": rounds.sampled(v, 3, k), "out_dir": ch["fixed_sft"]},
-                    {**s, "none_rows": k0[k], "out_dir": ch["fixed_none"]},
+                    {**s, "aug_file": rounds.referred(v, 3, k), "out_dir": ch["ref_sft"]},
                 ]
         assert x.sft == want
     # a sample other than the draw, or one where none is drawn, refused before anything runs
@@ -799,6 +850,19 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValueError, match=re.escape(msg)):
         rounds.main(argv(root, data, "accumulate", 3, *base))
     f.write_bytes(raw)
+    # a reference other than the sample's, or one where no sample is drawn
+    f = data / rounds.referred("accumulate", 3, 1)
+    raw = f.read_bytes()
+    f.write_bytes(raw + b"\n")
+    msg = f"{f}: not the reference, run with --collect=True"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main(argv(root, data, "accumulate", 3, *base))
+    f.write_bytes(raw)
+    g = data / rounds.referred("replace", 3, 0)
+    g.write_bytes(b"")
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the reference has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base))
+    g.unlink()
     g = data / rounds.sampled("replace", 3, 0)
     g.write_bytes(b"")
     with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the sample has no rows")):
@@ -830,7 +894,9 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # its card, no file
     assert "### h3 h3-2-1\n" in card
     assert "| h3-2-1.jsonl | 0 | not written |\n" in card
-    assert sorted(p.name for p in data.glob("h3-*")) == ["h3-2-0.jsonl", "h3-2-2.jsonl"]
+    assert "| h3-2-1-ref.jsonl | 0 | not written |\n" in card
+    got = sorted(p.name for p in data.glob("h3-*"))
+    assert got == ["h3-2-0-ref.jsonl", "h3-2-0.jsonl", "h3-2-2-ref.jsonl", "h3-2-2.jsonl"]
     md.write_text(card, encoding="utf-8")
     # a file for it refused, by the collect step and by the round
     f = data / "h3-2-1.jsonl"
@@ -854,9 +920,10 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert isinstance(run, dict)
         assert run["finished"] is True
         d = rounds.where(root, "replace", t)
-        # the other chains fine-tuned, each beside its none arm, this one not; in round 3 their
-        # fixed-size pairs too, at k0 1 of their 1 row
-        assert [c["seed"] for c in x.sft] == ([0, 0, 2, 2] if t == 2 else [0] * 4 + [2] * 4)
+        # the other chains fine-tuned, each beside its none arm and in round 2 its reference arm,
+        # this one not; in round 3 their fixed-size fine-tunes and reference arms, at k0 1 of their
+        # 1 row
+        assert [c["seed"] for c in x.sft] == ([0] * 3 + [2] * 3 if t == 2 else [0] * 4 + [2] * 4)
         if t == 3:
             assert [ch["k0"] for ch in run["chains"]] == [1, 0, 1]
             assert run["chains"][1]["fixed"] is None
@@ -1106,7 +1173,7 @@ def test_init_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert (x.sft, x.rl) == ([], [])
     run = rounds.main([*a, f"--init={init}"])
     assert isinstance(run, dict)
-    assert [c["init"] for c in x.sft] == [str(init)] * 2 * SEEDS
+    assert [c["init"] for c in x.sft] == [str(init)] * 3 * SEEDS
 
 
 def test_diff_against_last_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

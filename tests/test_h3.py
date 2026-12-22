@@ -69,6 +69,11 @@ def entry(f: str, rows: int = 12) -> dict[str, Any]:
     return {"path": f"data/{f}", "rows": rows, "sha256": hashlib.sha256(body(f, rows)).hexdigest()}
 
 
+def held(f: str, rows: int) -> dict[str, Any]:
+    # a round file's record of a data file, its one distinct text
+    return {**entry(f, rows), "texts": 1}
+
+
 # every fine-tune's validation file
 VALS = entry("val.jsonl", 10)
 
@@ -391,13 +396,13 @@ def tree(
                 {
                     "seed": k,
                     "read": read,
-                    "data": None if t == 1 else entry(f, AUG[d.name] + k) if tuned else rounds.NONE,
+                    "data": None if t == 1 else held(f, AUG[d.name] + k) if tuned else rounds.NONE,
                     "sft": str(d / f"sft-{k}") if tuned else None,
                     "none": str(d / f"none-{k}") if tuned else None,
                     "k0": k0 if t >= 3 else None,
-                    "fixed": entry(rounds.sampled(v, t, k), k0) if fx else None,
+                    "fixed": held(rounds.sampled(v, t, k), k0) if fx else None,
                     "fixed_sft": str(d / f"fixed-sft-{k}") if fx else None,
-                    "ref": entry(rounds.referred(v, t, k), k0) if rk else None,
+                    "ref": held(rounds.referred(v, t, k), k0) if rk else None,
                     "ref_sft": str(d / f"ref-sft-{k}") if rk else None,
                     "start": {"path": str(start), "sha256": digest(start)},
                     "base": None if bp is None else str(bp),
@@ -1524,12 +1529,13 @@ def test_collapse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert f"| {cell} | yes | 100 |" in text
     assert "| not measured | not measured | 100 |" in text
     head = "| both | forgetting, accumulate | k0 | forgetting at k0 over reference | rise from "
-    assert head + "round 2 |" in text
+    assert head + "round 2 | distinct texts at k0, reference |" in text
     assert "| forgetting, replace |" in text
-    # rounds 1, 2 and 3 of seed 0
-    assert "| 0.000 | not measured | not measured | not measured |" in text
-    assert "| 0.190 | 10 | 0.190 | not measured |" in text
-    assert "| 0.000 | 10 | 0.290 | 0.100 |" in text
+    # rounds 1, 2 and 3 of seed 0, each k0 file and its reference of one distinct text
+    assert "| 0.000 | not measured | not measured | not measured | not measured |" in text
+    assert "| 0.190 | 10 | 0.190 | not measured | 1, 1 |" in text
+    assert "| 0.000 | 10 | 0.290 | 0.100 | 1, 1 |" in text
+    assert [r["texts at k0"] for r in acc["round"]] == [[None] * 3, [[1, 1]] * 3, [[1, 1]] * 3]
     # round 3's rows of the length rung raising the loss as much in the reference arm, so by their
     # rung and length alone: not collapsed, where the k0 fine-tune alone reads collapsed
     long: dict[str, tuple[float, ...]] = dict.fromkeys(THREE, (1.1, 1.1, 1.1))
@@ -1649,10 +1655,11 @@ def test_sweep_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_reference_keys(tmp_path: Path):
-    # a reference file of other keys than its k0 file's, or in another order, refused
-    a = entry("h3-2-0.jsonl", 3)
+    # a reference file of other keys than its k0 file's, or in another order, refused; each file's
+    # distinct texts as the round records them, refused otherwise
+    a = held("h3-2-0.jsonl", 3)
     put(a)
-    b = {"path": "data/h3-2-0-ref.jsonl", "rows": 3}
+    b: dict[str, Any] = {"path": "data/h3-2-0-ref.jsonl", "rows": 3, "texts": 1}
     p = Path(b["path"])
     for ks in (["k0", "k1", "k3"], ["k1", "k0", "k2"]):
         p.write_bytes("".join(json.dumps({"key": x, "text": "t"}) + "\n" for x in ks).encode())
@@ -1661,7 +1668,16 @@ def test_reference_keys(tmp_path: Path):
         with pytest.raises(ValueError, match=re.escape(msg)):
             h3.keyed("r", a, b)
     p.write_bytes(body("other", 3))
-    h3.keyed("r", a, {**b, "sha256": digest(p)})
+    assert h3.keyed("r", a, {**b, "sha256": digest(p)}) == [1, 1]
+    # two distinct texts, one recorded
+    two = [{"key": f"k{i}", "text": f"t{i % 2}"} for i in range(3)]
+    p.write_bytes("".join(json.dumps(x) + "\n" for x in two).encode())
+    b["sha256"] = digest(p)
+    with pytest.raises(ValueError, match=re.escape(f"r: {p} has 2 distinct texts, the round's 1")):
+        h3.keyed("r", a, b)
+    with pytest.raises(ValueError, match=re.escape("has 1 distinct texts, the round's None")):
+        h3.keyed("r", {k: v for k, v in a.items() if k != "texts"}, b)
+    assert h3.keyed("r", a, {**b, "texts": 2}) == [1, 2]
 
 
 def test_original_val(tmp_path: Path):

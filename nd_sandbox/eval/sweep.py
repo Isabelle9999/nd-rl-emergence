@@ -6,7 +6,8 @@ the last; the chosen rate solves the most at the last eval, ties to the larger p
 smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0; or
 the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py at the contract's
 share and passes, on one system: per peak of PEAKS the mean over the contract's seeds of the mean
-of the last validation loss and the generator arm's held-out validation loss; the chosen peak has
+of the last validation loss and the generator arm's held-out validation loss, each over its value
+at iter 0; the chosen peak has
 the lowest, ties to the smaller, none unless every peak ran at every seed, beside it the recipe,
 the runs' config but what a fine-tune may change, their training and validation files, commit and
 system, a fine-tune at another commit tied only where nothing it runs changed since, its choice
@@ -231,8 +232,8 @@ def ft(root: Path) -> Run:
                 "val": e["val"],
                 "aug_val0": e0["aug_val"],
                 "aug_val": e["aug_val"],
-                # the mean of the two losses
-                "loss": (e["val"] + e["aug_val"]) / 2,
+                # the mean of the two losses, each over its start, so neither scale dominates
+                "loss": (e["val"] / e0["val"] + e["aug_val"] / e0["aug_val"]) / 2,
             }
         )
     if len(commits) > 1:

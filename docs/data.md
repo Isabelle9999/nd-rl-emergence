@@ -253,10 +253,12 @@ file's SHA-256. A seed with no rows gets its card, the file listed with 0
 lines and not written, and no file. The card's file table also lists,
 from round 3, the seed's sample of K0 rows (`-k0.jsonl`), and from round
 2 the reference of its K0 rows, round 2's file or the sample
-(`-ref.jsonl`): the same theorems in the same order, each row's text the
-proof that theorem's row holds in the bucket file of the RL run that
-found it, the oracle's, through `check` and the truth table, a theorem
-without one refused (`measures.md`, Compounding); each with its lines and
+(`-ref.jsonl`): the same theorems in the same order, each row's text an
+oracle proof of its theorem, a theorem's rows cycling over the proof its
+row holds in the bucket file of the RL run that found it and the oracle's
+proofs of its other skeletons, through `check` and the truth table, a
+theorem without one, or with one the oracle does not find, refused
+(`measures.md`, Compounding); each with its lines and
 SHA-256, or with 0 lines and not written.
 
 ## The build

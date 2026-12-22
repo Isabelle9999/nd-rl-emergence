@@ -291,31 +291,32 @@ def test_ft_choice(tmp_path: Path):
     init = ft_base(tmp_path)
     root = ft_runs(tmp_path / "a", init)
     f = sweep.ft(root)
-    # the mean of the two losses, so means 2.55, 2.05, 2.15 and 3.05: the lowest
+    # the mean of the two losses each over its start 9, so means 2.55, 2.05, 2.15 and 3.05 over 9:
+    # the lowest
     assert f["chosen"] == 0.5
     assert [(y["peak"], y["seeds"]) for y in f["peaks"]] == [(x, SEEDS) for x in PEAKS]
-    means = [2.55, 2.05, 2.15, 3.05]
+    means = [2.55 / 9, 2.05 / 9, 2.15 / 9, 3.05 / 9]
     assert [y["mean"] for y in f["peaks"]] == pytest.approx(means)
     assert len(f["runs"]) == len(PEAKS) * SEEDS
     one = {"peak": 0.1, "seed": 1, "steps": 9, "val0": 9.0, "val": 2.1, "aug_val0": 9.0}
-    assert f["runs"][1] == {**one, "aug_val": 3.0, "loss": (2.1 + 3.0) / 2}
+    assert f["runs"][1] == {**one, "aug_val": 3.0, "loss": pytest.approx((2.1 / 9 + 3.0 / 9) / 2)}
     assert f["sha256"] == {p.as_posix(): digest(p) for p in root.rglob("run.json")}
     assert (f["root"], f["init_sha256"]) == (root.as_posix(), sha("sft-m"))
     assert f["skipped"] == []
     text = sweep.ft_md(f)
     head = "| peak | seed | steps | val at 0 | val | aug_val at 0 | aug_val | loss |\n"
     assert text.startswith(head + "|---|---|---|---|---|---|---|---|\n")
-    assert "| 0.1 | 1 | 9 | 9.0000 | 2.1000 | 9.0000 | 3.0000 | 2.5500 |" in text
-    assert "| 0.5 | 3 of 3 | 2.0500 | yes |" in text
-    assert "| 2.0 | 3 of 3 | 3.0500 |  |" in text
+    assert "| 0.1 | 1 | 9 | 9.0000 | 2.1000 | 9.0000 | 3.0000 | 0.2833 |" in text
+    assert "| 0.5 | 3 of 3 | 0.2278 | yes |" in text
+    assert "| 2.0 | 3 of 3 | 0.3389 |  |" in text
     assert text.endswith("\n\nchosen: 0.5, of 0.1, 0.5, 1.0, 2.0\n")
     # a tie: the smaller peak, at the grid's edge
     tie = {**LOSS, 0.1: LOSS[0.5]}
     f = sweep.ft(ft_runs(tmp_path / "b", init, tie))
     assert f["chosen"] == 0.1
     assert sweep.ft_md(f).endswith("\n\nchosen: 0.1, of 0.1, 0.5, 1.0, 2.0, at the grid's edge\n")
-    # a small validation loss doubled and a large held-out one halved: their plain mean picks 2.0,
-    # where each over its start would pick 0.5
+    # a small validation loss doubled and a large held-out one halved: their plain mean would pick
+    # 2.0, each over its start picks 0.5
     probe = {0.1: (0.027, 1.0), 0.5: (0.030, 0.8), 1.0: (0.040, 0.6), 2.0: (0.054, 0.5)}
     sc = tmp_path / "scale"
     for x, (v, a) in probe.items():
@@ -324,7 +325,7 @@ def test_ft_choice(tmp_path: Path):
     rel = {x: v / 0.0268 + a / 1.2 for x, (v, a) in probe.items()}
     assert min(rel, key=lambda x: rel[x]) == 0.5
     assert min(probe, key=lambda x: sum(probe[x])) == 2.0
-    assert sweep.ft(sc)["chosen"] == 2.0
+    assert sweep.ft(sc)["chosen"] == 0.5
     # a run missing: that peak without a mean, none chosen
     (root / "ft-2.0-1" / "run.json").unlink()
     f = sweep.ft(root)

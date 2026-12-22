@@ -267,7 +267,10 @@ beside the init that did not leave that checkpoint, or a learning rate
 other than `ft_peak` times that run file's; a peak outside `PEAKS`, a seed
 outside 0 to `SEEDS` − 1, a peak and seed run twice, and a first eval
 not at iteration 0. Each run scores the mean of its last validation loss
-and its last `aug_val`, so the loss on the larger scale weighs more;
+over its first and its last `aug_val` over its first, so forgetting and
+adapting weigh alike whatever their scales: the validation loss is far
+smaller than a loss on generator proofs, and in a plain mean a doubling
+of it would count for less than a small fall in `aug_val`;
 each peak scores the mean of
 that over its seeds, none unless every seed ran. The
 chosen peak has the lowest mean, a tie going to the smaller peak, and
@@ -386,10 +389,16 @@ round 2 discovery rows, drawn by its seed and the round and kept in file
 order; with fewer rows than K0, or with K0 0, it runs none. Beside its
 fine-tune on K0 rows, round 2's own and from round 3 the sample's, it runs
 a reference arm (`ref-sft-<k>`), the same fine-tune on a file of the same
-rows' theorems in the same order with each row's text the proof that
-theorem's row holds in the bucket file of the RL run that found it, the
-oracle's, through `check` and the truth table, collapse's reference
-(Outcomes); a theorem whose row holds no proof is refused. A seed with
+rows' theorems in the same order with each row's text an oracle proof of
+its theorem, through `check` and the truth table, collapse's reference
+(Outcomes). A theorem's rows are its discoveries of distinct skeletons, so
+it can have several; its i-th row takes the i-th of the proof its row holds
+in the bucket file of the RL run that found it, then the oracle's proofs
+of its other skeletons, cycling when there are fewer, so that a theorem
+found by more skeletons has more distinct reference texts too and a
+change in skeletons per theorem between rounds moves both arms. A theorem
+whose row holds no proof, or a proof the oracle does not find, is refused.
+A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
 its baseline and RL start from the init as in round 1 and its probe from
@@ -441,10 +450,11 @@ baseline's settings; the last round probes none. `round.json` in the
 round's directory names the init checkpoint with its SHA-256, the files
 changed since the previous round, whether the round finished, and per
 chain its seed, the runs it read with the SHA-256 of their run and proof
-files, its discoveries file with its rows and SHA-256, its supervised
-run and its `none` arm, from round 3 its K0 and its sample with its rows
-and SHA-256 and that sample's fine-tune, or none, from round 2 its K0
-rows' reference with its rows and SHA-256 and its reference arm, or none,
+files, its discoveries file with its rows, SHA-256 and distinct texts,
+its supervised run and its `none` arm, from round 3 its K0 and its sample
+with its rows, SHA-256 and distinct texts and that sample's fine-tune, or
+none, from round 2 its K0 rows' reference with its rows, SHA-256 and
+distinct texts and its reference arm, or none,
 its start
 checkpoint with its SHA-256, its
 baseline or none, its RL
@@ -522,7 +532,8 @@ reference or reference arm missing beside a K0 file, round 2's
 discoveries or from round 3 the sample, or present without one, a
 reference arm refused as that K0 fine-tune is, on the reference's file,
 and a reference or K0 file whose bytes are not the SHA-256 the round file
-records or whose theorems differ in key or order; a fine-tune, `none` arm
+records, whose distinct texts are not the count it records, or whose
+theorems differ in key or order; a fine-tune, `none` arm
 or reference arm whose evals do not run from iteration 0 to its last
 step; and fine-tunes at more than one `ft_peak` across the variants.
 
@@ -619,7 +630,8 @@ the length rung's proofs are longer, and the loss is a mean over target
 tokens, so longer rows take a larger share of every update and cause more
 forgetting whatever their quality. The chain's forgetting at K0 is
 therefore that K0 fine-tune's rise less its reference arm's, the same
-fine-tune on the oracle's proof of each of the same theorems, so the rung
+fine-tune on oracle proofs of the same theorems, as many distinct per
+theorem as the oracle's skeletons allow up to its rows (above), so the rung
 and the length cancel and what is left is how much more the discoveries
 forget than reference proofs of the same theorems; the `none` arm of the
 same steps cancels in the difference and is not read. A round with
@@ -631,7 +643,9 @@ other measures use, not measured unless the seeds are exactly 0 to
 `SEEDS` − 1 and every chain has a rise, and the variant collapses at that
 round when the interval lies wholly above 0, and else reads not detected.
 Per chain it lists K0, the
-forgetting at K0 and the rise, with no verdict: an interval over one
+forgetting at K0, the rise, and the distinct texts of the K0 file and of
+its reference, which differ where the oracle has fewer skeletons of a
+theorem than its discoveries, with no verdict: an interval over one
 chain's eval batches holds the eval noise alone, not which discoveries
 the chain trained on, which dominates, so a chain alone has no interval.
 

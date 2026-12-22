@@ -103,6 +103,11 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def counted(path: Path) -> dict[str, int]:
+    # a data file's distinct texts, as the round file records them
+    return {"texts": len({r["text"] for r in read(path)})}
+
+
 def k(name: str) -> str:
     return row(proof(name))["key"]
 
@@ -501,9 +506,9 @@ def test_collect_writes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
 
 
 def test_reference(tmp_path: Path):
-    # each k0 row's theorem with the proof its bucket file holds, not the row's, in order, from the
-    # bucket of seed k's rl run of the row's round; refused without one or with one of another
-    # theorem
+    # each k0 row's theorem with an oracle proof, not the row's, in order, from the bucket of seed
+    # k's rl run of the row's round; refused without a bucket proof, with one of another theorem
+    # or with one the oracle does not find
     data = home(tmp_path)
     root = tmp_path / "h3"
     write(root / "round-1", data, every((PAD, 1), (proof("excluded-middle"), 2)))
@@ -516,13 +521,29 @@ def test_reference(tmp_path: Path):
     assert PAD in [r["text"] for r in rows]
     assert PAD not in [r["text"] for r in got]
     assert rounds.reference(c, 0, []) == []
+    # a theorem's rows cycle over its bucket file's proof, then the oracle's of its other
+    # skeletons: excluded-middle has two, negi-in-impi one, as two discovery skeletons give it
+    em, ni = by[k("excluded-middle")], by[k("negi-in-impi")]
+    es = augment.oracle([em])
+    assert len(es) == 2
+    assert em["proof"] in [e["text"] for e in es]
+    other = next(e["text"] for e in es if e["text"] != em["proof"])
+    xs = [{"round": 1, "key": x["key"]} for x in (em, ni, em, ni, em)]
+    got = [r["text"] for r in rounds.reference(c, 0, xs)]
+    assert got == [em["proof"], ni["proof"], other, ni["proof"], em["proof"]]
+    # a bucket proof of the theorem the oracle does not find
+    ns = read(data / "n2.jsonl")
+    ct = k("contraposition")
+    lines(data / "n2.jsonl", [{**r, "proof": PAD} if r["key"] == ct else r for r in ns])
+    msg = f"{ct}: the bucket file's proof is not the oracle's"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.reference(c, 0, rows)
+    lines(data / "n2.jsonl", ns)
     p = root / "round-1" / "rl-0" / "run.json"
     edit(p, lambda r: r["config"].update(bucket="n2-long"))
     with pytest.raises(ValueError, match="no proof in the bucket file of round 1"):
         rounds.reference(c, 0, rows)
     edit(p, lambda r: r["config"].update(bucket="n2"))
-    ns = read(data / "n2.jsonl")
-    ct = k("contraposition")
     for x, err in (("", "no proof in the bucket file"), (proof("impi"), "a proof of another")):
         lines(data / "n2.jsonl", [{**r, "proof": x} if r["key"] == ct else r for r in ns])
         with pytest.raises(ValueError, match=err):
@@ -702,12 +723,12 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     "proofs": sha(p / "proofs.jsonl"),
                 }
             ],
-            "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f)},
+            "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f), **counted(f)},
             "sft": str(d / f"sft-{s}"),
             "none": str(d / f"none-{s}"),
             # no fixed-size fine-tune before round 3
             **dict.fromkeys(("k0", "fixed", "fixed_sft")),
-            "ref": {"path": str(g), "rows": len(read(g)), "sha256": sha(g)},
+            "ref": {"path": str(g), "rows": len(read(g)), "sha256": sha(g), **counted(g)},
             "ref_sft": str(d / f"ref-sft-{s}"),
             "start": {"path": start[s], "sha256": sha(Path(start[s]))},
             "base": str(d / f"base-n2-long-{s}"),
@@ -813,12 +834,12 @@ def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 assert not g.exists()
                 assert [ch[n] for n in ("fixed", "fixed_sft", "ref", "ref_sft")] == [None] * 4
                 continue
-            assert ch["fixed"] == {"path": str(f), "rows": k0[k], "sha256": sha(f)}
+            assert ch["fixed"] == {"path": str(f), "rows": k0[k], "sha256": sha(f), **counted(f)}
             # the sample's keys in order, each the proof its bucket file holds
             by = {r["key"]: r for b in ("n2", "n2-long") for r in read(data / f"{b}.jsonl")}
             assert [r["key"] for r in read(g)] == [r["key"] for r in read(f)]
             assert [r["text"] for r in read(g)] == [by[r["key"]]["proof"] for r in read(f)]
-            assert ch["ref"] == {"path": str(g), "rows": k0[k], "sha256": sha(g)}
+            assert ch["ref"] == {"path": str(g), "rows": k0[k], "sha256": sha(g), **counted(g)}
             assert (ch["fixed_sft"], ch["ref_sft"]) == (
                 str(d / f"fixed-sft-{k}"),
                 str(d / f"ref-sft-{k}"),

@@ -3,8 +3,9 @@ round 2, seed k fine-tunes the size m model at seed k on its own discoveries of 
 (accumulate) or of the last one (replace), collected as s is, and beside it for the same steps on
 training rows alone, or with none starts from the size m model as in round 1; from round 3 also on
 a uniform sample of k0 of those rows, k0 its round 2 rows, none below k0; from round 2 also on its
-k0 rows, round 2's or the sample, with each row's text the proof its theorem's bucket file holds,
-the reference arm; then runs rl at seed k; after every chain's rl, each start once as the
+k0 rows, round 2's or the sample, with each row's text an oracle proof of its theorem, a theorem's
+rows cycling over its bucket file's proof and the oracle's of its other skeletons, the reference
+arm; then runs rl at seed k; after every chain's rl, each start once as the
 rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
 solve none; then each chain's final policy samples the next rung; the discoveries written and
 carded before the round trains, a round file per round naming each chain's runs and the runs it
@@ -117,27 +118,41 @@ def fixed(c: dict[str, Any], k: int, rows: list[Row]) -> tuple[int, list[Row]]:
 
 
 def reference(c: dict[str, Any], k: int, rows: list[Row]) -> list[Row]:
-    # each row's theorem with the proof its bucket file holds, the oracle's, the bucket of seed k's
-    # rl run of the round that found it, in their order, each checked; refused without one
+    # each row's theorem with an oracle proof, the bucket of seed k's rl run of the round that
+    # found it, in their order, each checked: a theorem's i-th row the i-th of the proof its bucket
+    # file holds then the oracle's of its other skeletons, cycling, so a theorem's distinct texts
+    # follow its rows'; refused without a bucket proof or with one the oracle does not find
     root, data, v = Path(c["out_dir"]), Path(c["data_dir"]), c["variant"]
     by: dict[int, dict[str, Row]] = {}
+    ps: dict[tuple[int, str], list[Row]] = {}
+    seen: Counter[str] = Counter()
     out: list[Row] = []
     for x in rows:
-        s = x["round"]
+        s, key = x["round"], x["key"]
         if s not in by:
             p = Path(state(where(root, v, s))["chains"][k]["rl"])
             b = augment.run(p)["config"]["bucket"]
             by[s] = {y["key"]: y for y in augment.read(data / f"{b}.jsonl")}
-        y = by[s].get(x["key"], {})
-        if not y.get("proof"):
-            raise ValueError(f"{x['key']}: no proof in the bucket file of round {s}")
-        augment.sound(y["proof"], seq(y))
-        out.append(augment.entry(y, y["proof"]))
+        if (s, key) not in ps:
+            y = by[s].get(key, {})
+            if not y.get("proof"):
+                raise ValueError(f"{key}: no proof in the bucket file of round {s}")
+            augment.sound(y["proof"], seq(y))
+            es = augment.oracle([y])
+            if y["proof"] not in [e["text"] for e in es]:
+                raise ValueError(f"{key}: the bucket file's proof is not the oracle's")
+            es = [augment.entry(y, y["proof"]), *(e for e in es if e["text"] != y["proof"])]
+            for e in es[1:]:
+                augment.sound(e["text"], seq(y))
+            ps[s, key] = es
+        es = ps[s, key]
+        out.append(es[seen[key] % len(es)])
+        seen[key] += 1
     return out
 
 
 def kept(f: Path, rows: list[Row], what: str) -> dict[str, Any] | None:
-    # f as collected and carded, none with no rows
+    # f as collected and carded with its distinct texts, none with no rows
     raw = augment.lines(rows)
     if not rows:
         if f.exists():
@@ -147,7 +162,8 @@ def kept(f: Path, rows: list[Row], what: str) -> dict[str, Any] | None:
         raise ValueError(f"{f}: not the {what}, run with --collect=True")
     digest = hashlib.sha256(raw).hexdigest()
     sft.carded(f, len(rows), digest, sft.card(sft.CARD))
-    return {"path": str(f), "rows": len(rows), "sha256": digest}
+    texts = len({x["text"] for x in rows})
+    return {"path": str(f), "rows": len(rows), "sha256": digest, "texts": texts}
 
 
 def state(d: Path) -> dict[str, Any]:
@@ -323,18 +339,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"init sha256 {init['sha256']}, round 1's {first}")
         for k, x in enumerate(chains):
             rows = discoveries(c, k)[0]
-            f = Path(dd) / seeded(v, t, k)
-            raw = augment.lines(rows)
-            if not rows:
-                if f.exists():
-                    raise ValueError(f"{f}: exists, the collection has no rows")
-                x["data"] = dict(NONE)
-            else:
-                if not f.exists() or f.read_bytes() != raw:
-                    raise ValueError(f"{f}: not the collection, run with --collect=True")
-                digest = hashlib.sha256(raw).hexdigest()
-                sft.carded(f, len(rows), digest, sft.card(sft.CARD))
-                x["data"] = {"path": str(f), "rows": len(rows), "sha256": digest}
+            x["data"] = kept(Path(dd) / seeded(v, t, k), rows, "collection") or dict(NONE)
             xs = rows
             if t >= 3:
                 # its fixed-size sample as collected and carded

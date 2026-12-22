@@ -22,7 +22,8 @@ its none arm's, the same steps on training rows alone beside it, of its config, 
 without a fine-tune, on every row its variant reads, and at k0 rows, its round 2 rows: the rise of
 its fine-tune on them, round 2's own and from round 3 one on a uniform sample of k0 of its rows,
 none below k0, less that of its reference arm, fine-tuned alike on the same keys in order, each
-row the proof its bucket file holds; from round 3 per chain its rise at k0 from round 2, and over
+row an oracle proof of its theorem, each file's distinct texts beside it as the round file records
+them; from round 3 per chain its rise at k0 from round 2, and over
 the chains their mean with a 95% t interval, collapsed when that lies above 0 and else not
 detected, none unless every chain of the contract's seeds has one; per variant the chains that
 compounded, reaching their rung at every round to ROUNDS with discoveries at every round from 2,
@@ -106,6 +107,7 @@ PER = (
     "k0",
     "forgetting at k0 over reference",
     "rise from round 2",
+    "distinct texts at k0, reference",
 )
 CONTROL = ("round", "rung", "reached", "reached from sft-m alone")
 NEXT = ("round", "rung", "kind", "seed", "n", "c", "p", "upper", "saturation / B", "below", "point")
@@ -209,17 +211,24 @@ def forget(pair: Sequence[tuple[str, Run]]) -> float:
     return ups[0] - ups[1]
 
 
-def keyed(sn: str, a: Run, b: Run) -> None:
-    # a reference file b of k0 file a's keys in order, each the bytes its sha256 records
+def keyed(sn: str, a: Run, b: Run) -> list[int]:
+    # a reference file b of k0 file a's keys in order, each the bytes its sha256 records; each
+    # file's distinct texts, as the round records them
     ks: list[list[str]] = []
+    ts: list[int] = []
     for x in (a, b):
         p = Path(x["path"])
         got = rounds.sha(p) if p.is_file() else None
         if got != x["sha256"]:
             raise ValueError(f"{sn}: {p} has sha256 {got}, the round's {x['sha256']}")
-        ks.append([y["key"] for y in augment.read(p)])
+        rows = augment.read(p)
+        ks.append([y["key"] for y in rows])
+        ts.append(len({y["text"] for y in rows}))
+        if ts[-1] != x.get("texts"):
+            raise ValueError(f"{sn}: {p} has {ts[-1]} distinct texts, the round's {x.get('texts')}")
     if ks[0] != ks[1]:
         raise ValueError(f"{sn}: on other keys than {a['path']}, in order")
+    return ts
 
 
 def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tuple[Run, list[Run]]:
@@ -332,7 +341,7 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                         f"{d.name}: {p.parent.name}/{p.name}/{f} changed since it was read"
                     )
         c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "rows": 0, "k0": None}
-        c |= {"sft": None, "none": None, "fixed": None, "ref": None}
+        c |= {"sft": None, "none": None, "fixed": None, "ref": None, "texts": None}
         out.append(c)
         fx = [x[p] for p in ("k0", "fixed", "fixed_sft")]
         if t < 3 and fx != [None] * 3:
@@ -387,7 +396,7 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
             # as its k0 fine-tune is, on the same keys
             rs = read(d, x["ref_sft"])
             tuned(*rs, r["commit"], first, k, rounds.referred(v, t, k), x["ref"], cards)
-            keyed(rs[0], kd, x["ref"])
+            c["texts"] = keyed(rs[0], kd, x["ref"])
             c["ref"] = rs
     # per start one baseline or none, none only when its chains solve no rl-test theorem at
     # their last eval; each chain's want those keys, as h1 reads them
@@ -674,6 +683,7 @@ def h3(
                     "forgetting": ds,
                     "k0": [ch["k0"] for ch in chs],
                     "at k0": at,
+                    "texts at k0": [ch["texts"] for ch in chs],
                     "collapse": col,
                     "collapse interval": cv,
                     "collapsed": up,
@@ -771,14 +781,16 @@ def md(f: Run) -> str:
                 f"| {r['t']} | {m['seed']} | {m['rows']} | {m['B']} | {m['solved']:.3f} | "
                 f"{m['accepted any']:.3f} | {m['start']:.3f} | "
                 + " | ".join(figures.cell(z, k) for k in PER[7:10])
-                + f" | {g:.3f} | {'not measured' if n is None else n} | {num(a)} | {num(q)} |"
-                for m, z, g, n, a, q in zip(
+                + f" | {g:.3f} | {'not measured' if n is None else n} | {num(a)} | {num(q)} | "
+                + ("not measured |" if u is None else f"{u[0]}, {u[1]} |")
+                for m, z, g, n, a, q, u in zip(
                     r["runs"],
                     r["reach"]["rows"],
                     r["forgetting"],
                     r["k0"],
                     r["at k0"],
                     r["collapse"],
+                    r["texts at k0"],
                     strict=True,
                 )
             ]

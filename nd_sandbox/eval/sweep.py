@@ -4,10 +4,11 @@ configs/lr_sweep.py, evaluated on the prompted rl-train theorems alone; per
 run the rl-train theorems solved at each eval and at the last, and p, the mean accepted fraction at
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
 smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0; or
-the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py: per peak of PEAKS
-the mean over the contract's seeds of the last validation loss and the generator arm's held-out
-validation loss, averaged; the chosen peak has the lowest, ties to the smaller, none unless every
-peak ran at every seed
+the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py at the contract's
+share and passes: per peak of PEAKS the mean over the contract's seeds of the last validation loss
+and the generator arm's held-out validation loss, each over its own at iter 0, averaged; the chosen
+peak has the lowest, ties to the smaller, none unless every peak ran at every seed, its choice file
+read back only while a sweep of its directory gives it again
 
 python -m nd_sandbox.eval.sweep <runs dir> --out=<dir>
 python -m nd_sandbox.eval.sweep <runs dir> --ft --out=<dir>"""
@@ -20,8 +21,10 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
+import torch
+
 from nd_sandbox.data.augment import FILES, GEN_VAL
-from nd_sandbox.eval.contract import SEEDS
+from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, SEEDS
 from nd_sandbox.eval.figures import Run, load, solved, tests
 from nd_sandbox.model import sft
 
@@ -33,7 +36,7 @@ FREE = ("learning_rate", "out_dir")
 PEAKS = (0.1, 0.5, 1.0, 2.0)
 # what a fine-tune of the peak sweep may change, its learning_rate checked against its peak
 FT_FREE = ("ft_peak", "seed", "out_dir", "learning_rate")
-FT_COLUMNS = ("peak", "seed", "steps", "val", "aug_val", "loss")
+FT_COLUMNS = ("peak", "seed", "steps", "val at 0", "val", "aug_val at 0", "aug_val", "loss")
 FT_PEAK = ("peak", "seeds", "mean loss", "chosen")
 COLUMNS = (
     "rate",
@@ -173,11 +176,11 @@ def ft(root: Path) -> Run:
             raise ValueError(f"{name}: other data than {n0}")
         for v in r["data"].values():
             sft.carded(Path(v["path"]), v["rows"], v["sha256"], cards)
+        got, want = (c.get("aug_share"), c.get("aug_passes")), (AUG_SHARE, AUG_PASSES)
+        if got != want:
+            raise ValueError(f"{name}: share and passes {got}, the contract's {want}")
         # the peak against the base run file beside the init, that checkpoint's
-        bp = Path(c["init"]).parent / "run.json"
-        b = json.loads(bp.read_text(encoding="utf-8"))
-        if b.get("checkpoint_sha256") != h:
-            raise ValueError(f"{name}: {bp} left sha256 {b.get('checkpoint_sha256')}, the init {h}")
+        b = left(name, Path(c["init"]), h)
         x, s, lr = c["ft_peak"], c["seed"], b["config"]["learning_rate"]
         if c["learning_rate"] != x * lr:
             raise ValueError(f"{name}: learning_rate {c['learning_rate']}, not {x} times {lr}")
@@ -187,15 +190,20 @@ def ft(root: Path) -> Run:
             )
         if any((y["peak"], y["seed"]) == (x, s) for y in rows):
             raise ValueError(f"{name}: a second run at peak {x}, seed {s}")
-        e = r["evals"][-1]
+        e0, e = r["evals"][0], r["evals"][-1]
+        if e0["iter"] != 0:
+            raise ValueError(f"{name}: first eval at iter {e0['iter']}, not 0")
         rows.append(
             {
                 "peak": x,
                 "seed": s,
                 "steps": c["max_iters"],
+                "val0": e0["val"],
                 "val": e["val"],
+                "aug_val0": e0["aug_val"],
                 "aug_val": e["aug_val"],
-                "loss": (e["val"] + e["aug_val"]) / 2,
+                # each loss over its own start, so neither scale outweighs the other
+                "loss": (e["val"] / e0["val"] + e["aug_val"] / e0["aug_val"]) / 2,
             }
         )
     if len(commits) > 1:
@@ -210,14 +218,23 @@ def ft(root: Path) -> Run:
     if all(y["mean"] is not None for y in peaks):
         # the lowest, then the smaller peak
         chosen = min(peaks, key=lambda y: (y["mean"], y["peak"]))["peak"]
-    return {"skipped": skipped, "runs": rows, "peaks": peaks, "chosen": chosen, "sha256": sums}
+    h0 = runs[0][1]["init"]["sha256"] if runs else None
+    return {
+        "root": root.as_posix(),
+        "skipped": skipped,
+        "runs": rows,
+        "peaks": peaks,
+        "chosen": chosen,
+        "init_sha256": h0,
+        "sha256": sums,
+    }
 
 
 def ft_md(f: Run) -> str:
     out = ["| " + " | ".join(FT_COLUMNS) + " |", "|" + "---|" * len(FT_COLUMNS)]
     out += [
-        f"| {y['peak']} | {y['seed']} | {y['steps']} | {y['val']:.4f} | {y['aug_val']:.4f} | "
-        f"{y['loss']:.4f} |"
+        f"| {y['peak']} | {y['seed']} | {y['steps']} | {y['val0']:.4f} | {y['val']:.4f} | "
+        f"{y['aug_val0']:.4f} | {y['aug_val']:.4f} | {y['loss']:.4f} |"
         for y in f["runs"]
     ]
     out += ["", "| " + " | ".join(FT_PEAK) + " |", "|" + "---|" * len(FT_PEAK)]
@@ -228,22 +245,53 @@ def ft_md(f: Run) -> str:
     want = ", ".join(map(str, PEAKS))
     if f["chosen"] is not None:
         note = f"chosen: {f['chosen']}, of {want}"
+        if f["chosen"] in (PEAKS[0], PEAKS[-1]):
+            note += ", at the grid's edge"
     else:
         note = f"no peak chosen: the sweep asks every peak of {want} at seeds 0 to {SEEDS - 1}"
     return "\n".join([*out, "", note, ""])
 
 
-def peak(path: Path) -> float:
-    # a choice file's peak, its run files unchanged since
+def left(name: str, ck: Path, h: str) -> Run:
+    # the run file beside ck, which left the checkpoint of sha256 h: by its checkpoint_sha256, or
+    # from before that key by the checkpoint's own iter, best loss and config
+    p = ck.parent / "run.json"
+    b: Run = json.loads(p.read_text(encoding="utf-8"))
+    if "checkpoint_sha256" in b:
+        if b["checkpoint_sha256"] != h:
+            raise ValueError(
+                f"{name}: its base run {p} left checkpoint sha256 {b['checkpoint_sha256']}, the "
+                f"fine-tune {h}"
+            )
+        return b
+    got = hashlib.sha256(ck.read_bytes()).hexdigest()
+    if got != h:
+        raise ValueError(f"{name}: {ck} has sha256 {got}, the fine-tune {h}")
+    k = torch.load(ck, map_location="cpu")
+    if (k["iter_num"], k["best_val_loss"], k["config"]) != (
+        b["best_iter"],
+        b["best_val_loss"],
+        b["config"],
+    ):
+        raise ValueError(f"{name}: {ck} not the best eval and config of its base run {p}")
+    return b
+
+
+def peak(path: Path) -> tuple[float, str]:
+    # a choice file's peak and init, its run files unchanged since and the sweep over them its own
     f = json.loads(path.read_text(encoding="utf-8"))
+    if not f["sha256"]:
+        raise ValueError(f"{path}: no run files")
     for p, h in f["sha256"].items():
         q = Path(p)
         got = hashlib.sha256(q.read_bytes()).hexdigest() if q.is_file() else None
         if got != h:
             raise ValueError(f"{path}: {p} has sha256 {got}, the choice {h}")
+    if ft(Path(f["root"])) != f:
+        raise ValueError(f"{path}: not the sweep of {f['root']}")
     if f["chosen"] is None:
         raise ValueError(f"{path}: no peak chosen")
-    return f["chosen"]
+    return f["chosen"], f["init_sha256"]
 
 
 def main(argv: Sequence[str] | None = None) -> Run:

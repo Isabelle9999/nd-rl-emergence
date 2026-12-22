@@ -16,12 +16,14 @@ rl-test fraction solved, any accepted at the last eval and at step 0 with a 95% 
 contract's seeds, the chains that reached the round's rung as h1 has it against their own start's
 baseline and those that plateaued, each as a fraction of chains, and the plateaued chains whose
 policy of the round before has p on the rung below SATURATION / B, with the exact upper bound
-beside it; from round 2 collapse, each chain's fine-tune's last validation loss less round 1's
-start's at its best eval with a 95% t interval, and collapsed when that lies above 0 and its mean
-above the round before's; per variant the chains that compounded, reaching their rung at every
-round to ROUNDS with discoveries at every round from 2, and their rungs per round; the checker
-calls and fine-tune rows per round and cumulative; every fine-tune at one ft_peak, the peak
-sweep's choice, re-warmed over 1% of its steps
+beside it; per chain its forgetting, its fine-tune's rise in validation loss from its start less
+its none arm's, the same steps on training rows alone beside it, of its config, init and files, 0
+without a fine-tune, and from round 2 collapse, each chain's rise in forgetting from the round
+before with a 95% t interval, collapsed when that lies above 0; per variant the chains that
+compounded, reaching their rung at every round to ROUNDS with discoveries at every round from 2,
+and their rungs per round; the checker calls and fine-tune rows, the none arms' too, per round
+and cumulative; every fine-tune at one ft_peak, the peak sweep's choice, from its init, re-warmed
+over 1% of its steps
 
 python -m nd_sandbox.eval.h3 <runs dir> --ft_sweep <choice file> --out=<dir> [--control <h1 runs
 dir> ...]"""
@@ -55,6 +57,8 @@ FREE = ("seed", "out_dir", "init")
 RUNG = ("bucket", "eval_take")
 # and a fine-tune from the other rounds' and chains' of its variant
 TUNED = ("seed", "out_dir", "aug_file", "max_iters", "lr_decay_iters", "warmup_iters")
+# and its none arm from it
+NONE = ("out_dir", "aug_file", "none_rows")
 COLUMNS = (
     "round",
     "rung",
@@ -138,8 +142,11 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
         runs, skip = figures.load(d)
     except ValueError as e:
         raise ValueError(f"{d.name}: {e}") from e
+    for x in chs:
+        if (x["sft"] is None) != (x["none"] is None):
+            raise ValueError(f"{d.name}: seed {x['seed']} has one of a fine-tune and its none arm")
     # the supervised runs alone have no first events
-    sub = sorted(Path(x["sft"]).name for x in chs if x["sft"])
+    sub = sorted(Path(p).name for x in chs for p in (x["sft"], x["none"]) if p)
     if skip != sub:
         raise ValueError(f"{d.name}: run files without first events {skip}, not {sub}")
     bn = {Path(x["base"]).name for x in chs if x["base"]}
@@ -218,7 +225,8 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                     raise ValueError(
                         f"{d.name}: {p.parent.name}/{p.name}/{f} changed since it was read"
                     )
-        c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "sft": None, "rows": 0}
+        c = {"seed": k, "rl": (n, y), "base": base, "next": ps, "rows": 0}
+        c |= {"sft": None, "none": None}
         out.append(c)
         if t == 1:
             if x["sft"] is not None or x["data"] is not None or h != r["init"]["sha256"]:
@@ -256,7 +264,21 @@ def chain(root: Path, v: str, t: int, cards: dict[tuple[str, int], str]) -> tupl
                 f"sha256 {w['sha256']}"
             )
         sft.carded(Path(a["path"]), a["rows"], a["sha256"], cards)
-        c.update(sft=(sn, s), rows=w["rows"])
+        # its none arm: its fine-tune's config, init and files, on training rows alone for the
+        # steps of its discoveries' rows
+        nn = f"{d.name}/{Path(x['none']).name}"
+        z = json.loads((d / Path(x["none"]).name / "run.json").read_text(encoding="utf-8"))
+        if z.get("clean") is not True or z.get("stopped") != "max_iters":
+            raise ValueError(f"{nn}: unfinished or not from a clean tree")
+        if z["commit"] != r["commit"]:
+            raise ValueError(f"{nn}: at commit {z['commit']}, the round's {r['commit']}")
+        zc = z["config"]
+        mine, want = ({a: y for a, y in q.items() if a not in NONE} for q in (zc, sc))
+        if (zc["aug_file"], zc["none_rows"], mine) != ("", w["rows"], want):
+            raise ValueError(f"{nn}: not {sn}'s config on training rows alone for its {w['rows']}")
+        if (z["init"], z["data"]) != (s["init"], {a: s["data"][a] for a in ("train", "val")}):
+            raise ValueError(f"{nn}: other init or data than {sn}'s")
+        c.update(sft=(sn, s), none=(nn, z), rows=w["rows"])
     # per start one baseline or none, none only when its chains solve no rl-test theorem at
     # their last eval; each chain's want those keys, as h1 reads them
     starts: dict[str, list[int]] = {}
@@ -326,8 +348,10 @@ def part(k: int | None, n: int) -> str:
     return f"{k} of {n}" + (f" ({k / n:.2f})" if n else "")
 
 
-def h3(root: Path, ctl: Sequence[Path] = (), peak: float | None = None) -> Run:
-    # peak: the sweep's, every fine-tune's ft_peak when given
+def h3(
+    root: Path, ctl: Sequence[Path] = (), peak: float | None = None, init: str | None = None
+) -> Run:
+    # peak and init: the sweep's, every fine-tune's ft_peak and init sha256 when given
     n, skipped = found(root)
     cards = sft.card(sft.CARD)
     cs = control(ctl)
@@ -389,11 +413,15 @@ def h3(root: Path, ctl: Sequence[Path] = (), peak: float | None = None) -> Run:
                 if peak is not None and fp != peak:
                     raise ValueError(f"{sn}: ft_peak {fp}, the sweep's {peak}")
                 peaks.add(fp)
+                g = s["init"]["sha256"]
+                if init is not None and g != init:
+                    raise ValueError(f"{sn}: from init sha256 {g}, the sweep's {init}")
                 tune = {a: y for a, y in c.items() if a not in TUNED}
                 tune |= {"train": s["data"]["train"]["sha256"], "val": s["data"]["val"]["sha256"]}
                 if cfg.setdefault("sft", tune) != tune:
                     raise ValueError(f"{sn}: other fine-tune than its variant's")
-                ft += c["max_iters"] * c["batch_size"] * c["gradient_accumulation_steps"]
+                # it and its none arm, the same steps
+                ft += 2 * c["max_iters"] * c["batch_size"] * c["gradient_accumulation_steps"]
             ms = [{**measure(ch["rl"][1]), "rows": ch["rows"]} for ch in chs]
             # none unless the seeds are the contract's
             ok = [m["seed"] for m in ms] == list(range(SEEDS))
@@ -473,34 +501,25 @@ def h3(root: Path, ctl: Sequence[Path] = (), peak: float | None = None) -> Run:
                         raise ValueError(f"{yn}: init sha256 {h}, round 1's {first}")
                 g = figures.found(figures.rows(gs, want))
                 ctrl = {"seeds": len(gs), "found": g["found"], "fraction": g["fraction"]}
-            # collapse: each chain's fine-tune's last validation loss less round 1's start's at
-            # its best eval, on one validation file, 0 without a fine-tune; collapsed when wholly
-            # above 0 and above the round before's, 0 at round 2; none at round 1
+            # forgetting: each chain's fine-tune's rise in validation loss from its own start, on
+            # its own batches, less its none arm's over the same steps, 0 without a fine-tune;
+            # collapse: per chain its rise from the round before's, 0 at round 1, with a 95%
+            # interval, collapsed when wholly above 0; none at round 1
+            ds: list[float] = []
+            for ch in chs:
+                ups: list[float] = []
+                for sn, s in [p for p in (ch["sft"], ch["none"]) if p is not None]:
+                    it = [e["iter"] for e in s["evals"]]
+                    if (it[0], it[-1]) != (0, s["config"]["max_iters"]):
+                        raise ValueError(f"{sn}: evals at {it}, not 0 to its last step")
+                    ups.append(s["evals"][-1]["val"] - s["evals"][0]["val"])
+                # both or neither, as chain has them
+                ds.append(ups[0] - ups[1] if ups else 0.0)
+            prev = rs[-1]["forgetting"] if rs else None
             col = up = None
-            if t >= 2:
-                i = rounds.state(where(root, v, 1))["init"]
-                p = Path(i["path"]).parent / "run.json"
-                s0 = json.loads(p.read_text(encoding="utf-8"))
-                if s0.get("checkpoint_sha256") != i["sha256"]:
-                    raise ValueError(
-                        f"{p}: checkpoint sha256 {s0.get('checkpoint_sha256')}, round 1's init "
-                        f"{i['sha256']}"
-                    )
-                v0 = next(e["val"] for e in s0["evals"] if e["iter"] == s0["best_iter"])
-                ds: list[float] = []
-                for ch in chs:
-                    if ch["sft"] is None:
-                        ds.append(0.0)
-                        continue
-                    sn, s = ch["sft"]
-                    a, w = s["data"]["val"]["sha256"], s0["data"]["val"]["sha256"]
-                    if a != w:
-                        raise ValueError(f"{sn}: validation sha256 {a}, round 1's start's {w}")
-                    ds.append(s["evals"][-1]["val"] - v0)
-                col = h2.interval(ds) if ok else None
-                last = rs[-1]["collapse"] if t > 2 else {"mean": 0.0}
-                if col is not None and last is not None:
-                    up = col["low"] > 0 and col["mean"] > last["mean"]
+            if ok and prev is not None and len(prev) == len(ds):
+                col = h2.interval([a - b for a, b in zip(ds, prev, strict=True)])
+                up = col["low"] > 0
             rs.append(
                 {
                     "t": t,
@@ -516,6 +535,7 @@ def h3(root: Path, ctl: Sequence[Path] = (), peak: float | None = None) -> Run:
                     "reach": reach,
                     "plateau": plateau,
                     "saturation": sat,
+                    "forgetting": ds,
                     "collapse": col,
                     "collapsed": up,
                     "cost": cost,
@@ -670,7 +690,7 @@ def main(argv: Sequence[str] | None = None) -> Run:
     a.add_argument("--control", type=Path, nargs="+", default=[], help="h1 rung run directories")
     a.add_argument("--ft_sweep", type=Path, required=True, help="the peak sweep's ft.json")
     args = a.parse_args(argv)
-    f = h3(args.runs, args.control, sweep.peak(args.ft_sweep))
+    f = h3(args.runs, args.control, *sweep.peak(args.ft_sweep))
     reach, nxt = draw(f)
     files = {"h3.md": md(f), "h3.json": json.dumps(f, indent=2) + "\n"}
     files |= {"h3-reach.svg": reach, "h3-next.svg": nxt}

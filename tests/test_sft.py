@@ -931,6 +931,10 @@ def test_finetune_refuses(tmp_path: Path):
         # the none arm without the rl arm's card line, or with two
         ((f"--init={ck}", "--arm=none"), ValueError, "h2-rl.jsonl: 0 card lines", None, ""),
         ((f"--init={ck}",), ValueError, "h2-rl.jsonl: 2 card lines, the none arm needs", None, two),
+        # rows for the none arm's steps without init, beside an augmentation, or below 0
+        (("--none_rows=5",), ValueError, "none_rows 5 without init", None, ""),
+        ((*over, "--none_rows=5"), ValueError, "none_rows 5: below 0, or with aug_file", None, ""),
+        ((f"--init={ck}", "--none_rows=-1"), ValueError, "none_rows -1: below 0", None, ""),
     ]
     for i, (args, err, msg, init, lines) in enumerate(cases):
         if init is not None:
@@ -960,7 +964,8 @@ def test_none_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     none = train(cfg(tmp_path, *ten, "--arm=none", f"--out_dir={tmp_path / 'none'}"))
     # the same steps and learning rates, on training rows alone
     assert none["config"]["max_iters"] == 10
-    assert [s["lr"] for s in steps[10:]] == [s["lr"] for s in steps[:10]]
+    none_steps = steps[10:]
+    assert [s["lr"] for s in none_steps] == [s["lr"] for s in steps[:10]]
     assert len(seen) == 10
     assert all(len(x) == 10 and max(x) < 10 for x in seen)
     assert set(none["data"]) == {"train", "val"}
@@ -968,3 +973,13 @@ def test_none_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # the steps count micro-batches: 28 draws, 6 a step
     acc = ("--gradient_accumulation_steps=2", f"--out_dir={tmp_path / 'acc'}")
     assert train(cfg(tmp_path, *ten, "--arm=none", *acc))["config"]["max_iters"] == 5
+    # rows given: their steps, not the card line's, on training rows alone, the same schedule
+    seen.clear()
+    del steps[:]
+    rows = train(cfg(tmp_path, *ten, "--none_rows=7", f"--out_dir={tmp_path / 'rows'}"))
+    assert (rows["config"]["max_iters"], rows["config"]["warmup_iters"]) == (10, 1)
+    assert [s["lr"] for s in steps] == [s["lr"] for s in none_steps]
+    assert all(len(x) == 10 and max(x) < 10 for x in seen)
+    assert set(rows["data"]) == {"train", "val"}
+    more = train(cfg(tmp_path, *ten, "--none_rows=14", f"--out_dir={tmp_path / 'more'}"))
+    assert more["config"]["max_iters"] == 19

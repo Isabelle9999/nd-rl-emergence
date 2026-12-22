@@ -47,6 +47,8 @@ arm = ""
 aug_file = ""
 aug_share = 0.3
 aug_passes = 4
+# with init and no aug_file, the rows its steps count; 0: the rl arm's card line
+none_rows = 0
 # with init, the peak lr as a multiple of the init run's learning_rate
 ft_peak = 1.0
 # '' none; else with init, its loss recorded beside val as aug_val
@@ -280,9 +282,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     cards = card(CARD)
     carded(tf, c["train_size"], tr_sum, cards)
     carded(vf, len(va[1]) - 1, va_sum, cards)
-    for x in ("aug_file", "aug_val_file"):
+    for x in ("aug_file", "aug_val_file", "none_rows"):
         if c[x] and not c["init"]:
             raise ValueError(f"{x} {c[x]} without init")
+    if c["none_rows"] < 0 or (c["none_rows"] and c["aug_file"]):
+        raise ValueError(f"none_rows {c['none_rows']}: below 0, or with aug_file {c['aug_file']!r}")
     aug: dict[str, Any] = {}
     # the losses estimated, any augmentation's validation last
     splits = {"train": tr, "val": va}
@@ -302,6 +306,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             # after the training rows, drawn by index
             mix = (np.concatenate([tr[0], at]), np.concatenate([tr[1], ao[1:] + len(tr[0])]))
             aug = {"aug": {"path": str(af), "rows": na, "tokens": len(at), "sha256": a_sum}}
+        elif c["none_rows"]:
+            # the steps of an augmentation of these rows, on training rows alone
+            n = c["none_rows"]
         else:
             # the none arm: the rl arm's rows, as its card line lists them
             ns = [m for f, m in cards if f == FILES["rl"]]

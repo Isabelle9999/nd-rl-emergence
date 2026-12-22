@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 
-from nd_sandbox.data.augment import FILES
-from nd_sandbox.eval import h2
+from nd_sandbox.data.augment import FILES, GEN_VAL
+from nd_sandbox.eval import h2, sweep
 from nd_sandbox.eval.contract import AUG_PASSES, AUG_SHARE, P_SAMPLES, P_TEMPERATURE, SEEDS
+from nd_sandbox.eval.sweep import PEAKS
 from nd_sandbox.model import sft
 from nd_sandbox.rl import grpo
 
@@ -86,7 +87,7 @@ def base(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPat
     # the base run behind INIT, at the end of its schedule, and its checkpoint, the one sup
     # records and the one the run file left, from a directory of its own
     monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
-    cfg = {"max_epochs": 10, "max_iters": 100, "lr_decay_iters": 100}
+    cfg = {"max_epochs": 10, "max_iters": 100, "lr_decay_iters": 100, "learning_rate": 1e-3}
     r = {"config": cfg, "clean": True, "stopped": "max_iters", "epochs": 10.0}
     r["checkpoint_sha256"] = sha("sft-m")
     write(Path(), str(Path(INIT).parent), r)
@@ -142,14 +143,24 @@ def sup(
 
 
 def choice(tmp: Path, peak: float | None = PEAK) -> Path:
-    # the peak sweep's choice file over one run file of its own
-    p = tmp / "sweep" / "ft-0" / "run.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("{}", encoding="utf-8")
-    f = tmp / "sweep" / "ft.json"
-    sums = {p.as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()}
-    f.write_text(json.dumps({"chosen": peak, "sha256": sums}), encoding="utf-8")
-    return f
+    # the peak sweep from INIT and its choice file, peak the lowest; none chosen, a run missing
+    root = tmp / f"sweep-{peak}"
+    for x in PEAKS:
+        for s in range(SEEDS):
+            if peak is None and (x, s) == (PEAKS[-1], 0):
+                continue
+            c = {"seed": s, "out_dir": f"runs/sweep/ft-{x}-{s}", "init": INIT, "arm": "gen"}
+            c |= {"aug_file": FILES["gen"], "aug_val_file": GEN_VAL, "aug_share": AUG_SHARE}
+            c |= {"aug_passes": AUG_PASSES, "ft_peak": x, "learning_rate": x * 1e-3, "max_iters": 9}
+            y = 1.0 if x == peak else 2.0
+            r = {"config": c, "commit": "1" * 40, "clean": True, "stopped": "max_iters", "seed": s}
+            r["init"] = {"path": INIT, "sha256": sha("sft-m")}
+            r["data"] = {"aug": {"path": f"data/{FILES['gen']}", "rows": AUG, "sha256": sha("gen")}}
+            r["evals"] = [{"iter": 0, "val": 3.0, "aug_val": 3.0}, {"iter": 9, "val": y}]
+            r["evals"][1]["aug_val"] = y
+            write(root, f"ft-{x}-{s}", r)
+    sweep.main([str(root), "--ft", f"--out={root}"])
+    return root / "ft.json"
 
 
 def tree(root: Path, arms: tuple[str, ...] = h2.ARMS, seeds: int = SEEDS) -> None:
@@ -420,11 +431,15 @@ def test_ft_peak_refused(tmp_path: Path):
         h2.main([str(root), out])
     f = choice(tmp_path)
     assert h2.main([str(root), out, f"--ft_sweep={f}"]) == h2.h2(root, PEAK)
-    with pytest.raises(ValueError, match=r"sweep.ft\.json: no peak chosen"):
+    # a sweep from another init than the fine-tunes'
+    msg = f"-0-n3: its supervised run from init {sha('sft-m')}, the sweep's {sha('x')}"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h2.h2(root, PEAK, sha("x"))
+    with pytest.raises(ValueError, match=r"sweep-None.ft\.json: no peak chosen"):
         h2.main([str(root), out, f"--ft_sweep={choice(tmp_path, None)}"])
-    (tmp_path / "sweep" / "ft-0" / "run.json").write_text("{ }", encoding="utf-8")
-    f.write_text(f.read_text(encoding="utf-8").replace("null", str(PEAK)), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"ft-0/run\.json has sha256 [0-9a-f]{64}, the choice"):
+    p = tmp_path / "sweep-1.0" / "ft-1.0-0" / "run.json"
+    p.write_bytes(p.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match=r"ft-1\.0-0/run\.json has sha256 [0-9a-f]{64}, the"):
         h2.main([str(root), out, f"--ft_sweep={f}"])
     with pytest.raises(ValueError, match=r"h2-gen-0-n3: its supervised run at ft_peak 1\.0, the"):
         h2.main([str(root), out, f"--ft_sweep={choice(tmp_path, 2.0)}"])

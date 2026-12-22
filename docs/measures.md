@@ -198,6 +198,11 @@ replacement, to the end of the cosine schedule, with no early stopping, and
 keeps the checkpoint at the lowest validation loss, so that a run on more
 data is not cut short of its schedule; its run file records the SHA-256
 of the checkpoint it leaves (`checkpoint_sha256`), as does a fine-tune's.
+A run file written before that key is tied to the checkpoint beside it by
+the checkpoint's contents instead: its SHA-256 must be the one the
+fine-tune recorded, and its iteration, validation loss and config must be
+the run file's `best_iter`, `best_val_loss` and `config`; the peak sweep
+and the H2 table read a base run file either way.
 A base run that stopped short of
 that schedule, early or with `epochs` below its config's `max_epochs`, or
 with an `lr_decay_iters` other than its `max_iters`, is refused by the
@@ -222,7 +227,8 @@ K augmentation rows, and its last batch may hold fewer. The arms `rl`,
 `oracle` and `gen` each train on their
 augmentation of `data.md`; the arm `none` trains on training rows alone
 for the steps of an arm whose K is the row count the card lists for
-`h2-rl.jsonl`, with the same learning-rate schedule. The arms are equal in
+`h2-rl.jsonl`, or `none_rows` when it is set, with the same learning-rate
+schedule. The arms are equal in
 rows, and their tokens are reported. The `gen` arm holds generator proofs
 of other theorems at nesting up to 2, not of S, because the generator
 cannot target a sequent and the split rows keep no generator text; it
@@ -251,20 +257,29 @@ refuses a run unfinished or from a dirty tree, or not fine-tuned; runs at
 more than one commit; a config that differs from the first run's but for
 `ft_peak`, seed, output directory and learning rate, or that is off the
 generator arm, its file or its validation file; another init checkpoint
-or other data by SHA-256, or data the card does not list; a base run file
+or other data by SHA-256, or data the card does not list; a share and
+passes other than the contract's; a base run file
 beside the init that did not leave that checkpoint, or a learning rate
 other than `ft_peak` times that run file's; a peak outside `PEAKS`, a seed
-outside 0 to `SEEDS` − 1, and a peak and seed run twice. Each run scores
-the mean of its last validation loss and its last `aug_val`, and each
-peak the mean of that over its seeds, none unless every seed ran. The
+outside 0 to `SEEDS` − 1, a peak and seed run twice, and a first eval
+not at iteration 0. Each run scores the mean of its last validation loss
+over its validation loss at iteration 0 and its last `aug_val` over its
+`aug_val` at iteration 0, so each loss counts by its relative change and
+neither outweighs the other by its scale; each peak scores the mean of
+that over its seeds, none unless every seed ran. The
 chosen peak has the lowest mean, a tie going to the smaller peak, and
-none is chosen unless every peak ran at every seed. It writes the table,
-`ft.md`, and the choice file, `ft.json`: the runs, the chosen peak and
-the SHA-256 of every run file it read. Every H2 and H3 fine-tune then runs
+none is chosen unless every peak ran at every seed; a chosen peak at
+either end of `PEAKS` is marked as at the grid's edge, since a peak past
+that end might score lower. It writes the table,
+`ft.md`, and the choice file, `ft.json`: the runs directory, the runs,
+the chosen peak, the SHA-256 of the init checkpoint and of every run file
+it read. Every H2 and H3 fine-tune then runs
 at `--ft_peak=<the chosen peak>`, and the H2 and H3 tables take the
-choice file as `--ft_sweep` and refuse a fine-tune at another peak, a
-choice file whose run files changed or that chose none, and fine-tunes at
-more than one peak.
+choice file as `--ft_sweep` and refuse a fine-tune at another peak or
+from another init than the choice file's; a choice file that names no
+run file, whose run files changed, other than what a sweep of its runs
+directory gives now, or that chose none; and fine-tunes at more than one
+peak.
 
 `python -m nd_sandbox.eval.h2 runs/h2 --ft_sweep <ft.json> --out <dir>`
 builds the H2 table
@@ -323,8 +338,9 @@ Supervised training refuses an augmentation or an `aug_val_file` without
 and digest, an init
 checkpoint of another size than the config's, an init without a finished
 run file with a best eval beside it, a share that rounds to no row of a
-batch, and for `none` a card without exactly one line for `h2-rl.jsonl`,
-all before it trains.
+batch, for `none` a card without exactly one line for `h2-rl.jsonl`
+unless `none_rows` is set, and `none_rows` without `init`, beside an
+augmentation or below 0, all before it trains.
 
 ## Compounding
 
@@ -342,7 +358,11 @@ original supervised model, the `sft_m.py` checkpoint, never from an
 earlier round's. Round 1 runs RL from it directly at each seed; from round
 2, seed k fine-tunes it as the H2 arms are, at seed k, on its own
 discoveries of every earlier round (`accumulate`) or of round t − 1 alone
-(`replace`), then runs RL at seed k from its fine-tuned model. A seed with
+(`replace`), then runs RL at seed k from its fine-tuned model. Beside each
+fine-tune it runs that fine-tune's `none` arm, `sft.py` with the same
+config, init and seed but no augmentation and `--none_rows` its
+discoveries' rows, so the same steps and learning rates on training rows
+alone, collapse's reference (Outcomes). A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
 its baseline and RL start from the init as in round 1 and its probe from
@@ -389,7 +409,8 @@ round's directory names the init checkpoint with its SHA-256, the files
 changed since the previous round, whether the round finished, and per
 chain its seed, the runs it read with the SHA-256 of their run and proof
 files, its discoveries file with its rows and SHA-256, its supervised
-run, its start checkpoint with its SHA-256, its baseline or none, its RL
+run and its `none` arm, its start checkpoint with its SHA-256, its
+baseline or none, its RL
 run and its probes; a round directory is never reused.
 
 `python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
@@ -442,10 +463,16 @@ another seed than its chain's, off the contract's share and passes, on
 another file, rows or SHA-256 than its chain's discoveries, or on
 discoveries the current card does not list, with other iterations than
 the steps its discoveries set, a warm-up other than 1% of those steps,
-at least 1, an `ft_peak` other than the choice file's, or with another
-config, training or validation file than the variant's other fine-tunes
-but for its seed, output, discoveries, those steps and that warm-up; and
-fine-tunes at more than one `ft_peak` across the variants.
+at least 1, an `ft_peak` or init other than the choice file's, or with
+another config, training or validation file than the variant's other
+fine-tunes but for its seed, output, discoveries, those steps and that
+warm-up; a fine-tune without its `none` arm or one without a fine-tune; a
+`none` arm unfinished, from a dirty tree, at another commit than the
+round, with another config than its fine-tune's but for its output, no
+augmentation and `none_rows` its chain's discovery rows, or with another
+init, training or validation file; a fine-tune or `none` arm whose evals
+do not run from iteration 0 to its last step; and fine-tunes at more
+than one `ft_peak` across the variants.
 
 Per round it reports the rung and its kind, nesting for n2 and n3 and
 length for a bucket ending in `long`, and solved, accepted any (c > 0 at
@@ -504,28 +531,31 @@ them, those whose bound is below, not measured unless the round's reach is
 measured and the round before probed exactly the seeds 0 to `SEEDS` − 1,
 each comparison measured. The compute per round is the RL checker calls
 (B per chain), the eval, baseline and probe samples, each one checker
-call, and the fine-tune rows (steps times rows a step), each per round and
-cumulative over the variant's rounds. `h3-reach.svg` plots solved per
-round, the mean and each chain, each chain's fraction of RL-test theorems
-both bounded and solved, and the fraction of chains reaching;
+call, and the fine-tune rows (steps times rows a step), the `none` arms'
+with them, each per round and cumulative over the variant's rounds.
+`h3-reach.svg` plots solved per round, the mean and each chain, each
+chain's fraction of RL-test theorems both bounded and solved, and the
+fraction of chains reaching;
 `h3-next.svg` plots log10 of each chain's bound on rung t + 1 at round
 t + 1, with log10(`SATURATION` / B); both mark each round with its rung
 and kind.
 
-Collapse is measured as a rise in loss on the original data over rounds,
-which data that replace the original drive and data that accumulate do
-not, so the two variants test it. From round 2, per chain, collapse is
-its fine-tune's last validation loss on the original validation file
-(the last eval's `val` in its run file) less round 1's start's: the run
-file beside round 1's init path, refused unless its `checkpoint_sha256`
-is round 1's init SHA-256 and each fine-tune's validation file is its
-own by SHA-256, read at its best eval (`best_iter`). A chain without a
-fine-tune counts 0, since its start is round 1's. Per round the table
-gives the mean over chains with its 95% interval, not measured unless the
-seeds are exactly 0 to `SEEDS` − 1 and none at round 1, and collapsed
-when the interval lies wholly above 0 and the mean exceeds the round
-before's, 0 at round 2, not measured when either is. The two losses are
-each an estimate on their run's own batches of the validation file.
+Collapse is measured as a rise over rounds in the loss on the original
+data that the discoveries cause. Every round restarts from the original
+model and replays training rows in every batch, so neither variant
+replaces the original data, and a longer fine-tune raises that loss
+whatever its rows; the measure therefore subtracts a `none` arm of the
+same steps. Per chain and round, forgetting is its fine-tune's rise in
+validation loss on the original validation file from its first eval to
+its last (`val` in its run file), less its `none` arm's rise over the
+same steps. Each rise is the difference of two estimates on one run's
+own batches, so a batch offset between chains cancels; a chain without
+a fine-tune, and every chain at round 1, counts 0. From round 2, per
+chain, collapse is its forgetting less its forgetting in the round
+before; per round the table gives the mean over chains with its 95%
+interval, not measured unless the seeds are exactly 0 to `SEEDS` − 1 in
+this round and the one before, and none at round 1, and collapsed when
+the interval lies wholly above 0.
 
 ## Outcomes
 
@@ -546,9 +576,10 @@ three measures.
   on P, P on the next rung below `SATURATION` / B (The frozen contract),
   and p is its estimate.
 - **Collapse**: a round collapses when the 95% interval of the chains'
-  rise in loss on the original validation file since round 1's start lies
-  wholly above 0 and its mean exceeds the round before's, as the H3 table
-  measures it (Compounding).
+  rise from the round before in forgetting, the rise in loss on the
+  original validation file their fine-tune causes beyond a `none` arm of
+  the same steps, lies wholly above 0, as the H3 table measures it
+  (Compounding).
 
 ## Detection
 

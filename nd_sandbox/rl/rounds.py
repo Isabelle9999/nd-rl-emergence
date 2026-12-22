@@ -1,7 +1,8 @@
 """the h3 round driver: round t climbs rung t of the ladder, each seed k an independent chain: from
 round 2, seed k fine-tunes the size m model at seed k on its own discoveries of every earlier round
-(accumulate) or of the last one (replace), collected as s is, or with none starts from the size m
-model as in round 1; then runs rl at seed k; after every chain's rl, each start once as the
+(accumulate) or of the last one (replace), collected as s is, and beside it for the same steps on
+training rows alone, or with none starts from the size m model as in round 1; then runs rl at seed
+k; after every chain's rl, each start once as the
 rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
 solve none; then each chain's final policy samples the next rung; the discoveries written and
 carded before the round trains, a round file per round naming each chain's runs and the runs it
@@ -223,6 +224,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             "read": [],
             "data": None,
             "sft": None,
+            "none": None,
             "start": None,
             "base": None,
             "rl": None,
@@ -283,11 +285,14 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             # h2's recipe at seed k: the init's optimizer, aug_share of every batch for aug_passes
             # passes, the learning rate re-warmed to ft_peak and decayed to 0
             o = d / f"sft-{k}"
-            args = [c["sft_config"], f"--init={c['init']}", f"--aug_file={seeded(v, t, k)}"]
-            args += [f"--seed={k}", f"--data_dir={dd}", f"--out_dir={o}", f"--device={dev}"]
-            args.append(f"--ft_peak={c['ft_peak']}")
-            sft.train(sft.configure(args))
+            args = [c["sft_config"], f"--init={c['init']}", f"--seed={k}", f"--data_dir={dd}"]
+            args += [f"--device={dev}", f"--ft_peak={c['ft_peak']}"]
+            sft.train(sft.configure([*args, f"--aug_file={seeded(v, t, k)}", f"--out_dir={o}"]))
             x["sft"], start = str(o), o / "ckpt.pt"
+            # its none arm: the same steps on training rows alone, collapse's reference
+            q = d / f"none-{k}"
+            sft.train(sft.configure([*args, f"--none_rows={x['data']['rows']}", f"--out_dir={q}"]))
+            x["none"] = str(q)
         x["start"] = {"path": str(start), "sha256": sha(start)}
         save(d / "round.json", run)
         # the rung's config but for these keys, so b is the same in every chain

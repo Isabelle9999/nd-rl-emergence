@@ -9,7 +9,7 @@ per seed the rl-test fraction solved at the last eval, with every theorem
 and without those a rewarded rollout covered, and reached at step 0, and the first eval whose
 rl-train solved count reaches the last one's, the rl seed its supervised seed; per arm the mean
 and a 95% t interval across seeds, none unless the seeds are exactly the contract's 0 to SEEDS - 1;
-every fine-tune at one ft_peak, the peak sweep's choice
+every fine-tune at one ft_peak, the peak sweep's choice, from the sweep's init
 
 python -m nd_sandbox.eval.h2 <runs dir> --ft_sweep <choice file> --out=<dir>"""
 
@@ -92,8 +92,8 @@ def interval(xs: Sequence[float]) -> Run:
     return {"mean": m, "low": m - w, "high": m + w}
 
 
-def h2(root: Path, peak: float | None = None) -> Run:
-    # peak: the sweep's, every fine-tune's ft_peak when given
+def h2(root: Path, peak: float | None = None, init: str | None = None) -> Run:
+    # peak and init: the sweep's, every fine-tune's ft_peak and init sha256 when given
     runs, skipped = figures.load(root)
     rows: dict[tuple[str, str, int], Run] = {}
     sizes: set[int] = set()
@@ -138,13 +138,10 @@ def h2(root: Path, peak: float | None = None) -> Run:
         if h != rec:
             raise ValueError(f"{name}: base checkpoint {bk} has sha256 {h}, the fine-tune {rec}")
         p = bk.parent / "run.json"
-        bs = json.loads(p.read_text(encoding="utf-8"))
         # the run file of that checkpoint
-        if bs.get("checkpoint_sha256") != rec:
-            raise ValueError(
-                f"{name}: its base run {p} left checkpoint sha256 {bs.get('checkpoint_sha256')}, "
-                f"the fine-tune {rec}"
-            )
+        bs = sweep.left(name, bk, rec)
+        if init is not None and rec != init:
+            raise ValueError(f"{name}: its supervised run from init {rec}, the sweep's {init}")
         ep, top = bs["epochs"], bs["config"]["max_epochs"]
         ld, mx = bs["config"]["lr_decay_iters"], bs["config"]["max_iters"]
         if bs.get("clean") is not True:
@@ -273,7 +270,7 @@ def main(argv: Sequence[str] | None = None) -> Run:
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--ft_sweep", type=Path, required=True, help="the peak sweep's ft.json")
     args = a.parse_args(argv)
-    f = h2(args.runs, sweep.peak(args.ft_sweep))
+    f = h2(args.runs, *sweep.peak(args.ft_sweep))
     files = {"h2.md": md(f), "h2.json": json.dumps(f, indent=2) + "\n"}
     args.out.mkdir(parents=True, exist_ok=True)
     for k, v in files.items():

@@ -263,9 +263,8 @@ beside the init that did not leave that checkpoint, or a learning rate
 other than `ft_peak` times that run file's; a peak outside `PEAKS`, a seed
 outside 0 to `SEEDS` − 1, a peak and seed run twice, and a first eval
 not at iteration 0. Each run scores the mean of its last validation loss
-over its validation loss at iteration 0 and its last `aug_val` over its
-`aug_val` at iteration 0, so each loss counts by its relative change and
-neither outweighs the other by its scale; each peak scores the mean of
+and its last `aug_val`, so the loss on the larger scale weighs more;
+each peak scores the mean of
 that over its seeds, none unless every seed ran. The
 chosen peak has the lowest mean, a tie going to the smaller peak, and
 none is chosen unless every peak ran at every seed; a chosen peak at
@@ -471,7 +470,8 @@ warm-up; a fine-tune without its `none` arm or one without a fine-tune; a
 round, with another config than its fine-tune's but for its output, no
 augmentation and `none_rows` its chain's discovery rows, or with another
 init, training or validation file; a fine-tune or `none` arm whose evals
-do not run from iteration 0 to its last step; and fine-tunes at more
+do not run from iteration 0 to its last step, or lack `val_batches` at
+either; and fine-tunes at more
 than one `ft_peak` across the variants.
 
 Per round it reports the rung and its kind, nesting for n2 and n3 and
@@ -550,12 +550,23 @@ validation loss on the original validation file from its first eval to
 its last (`val` in its run file), less its `none` arm's rise over the
 same steps. Each rise is the difference of two estimates on one run's
 own batches, so a batch offset between chains cancels; a chain without
-a fine-tune, and every chain at round 1, counts 0. From round 2, per
-chain, collapse is its forgetting less its forgetting in the round
-before; per round the table gives the mean over chains with its 95%
-interval, not measured unless the seeds are exactly 0 to `SEEDS` − 1 in
-this round and the one before, and none at round 1, and collapsed when
-the interval lies wholly above 0.
+a fine-tune, and every chain at round 1, counts 0. Collapse is measured
+per chain, and only for a chain fine-tuned in this round and the one
+before, so from round 3: round 1 has no fine-tune, and a forgetting of
+0 there, or in a round without discoveries, would make a level read as
+a rise. Each eval records `val_batches`, the loss on each of its
+`eval_iters` validation batches, which a chain's seed, config and files
+fix in every arm, eval and round, so per batch forgetting is the
+fine-tune's rise less the `none` arm's, and collapse is the mean over
+batches of its rise from the round before, with a 95% t interval read
+at 120 degrees of freedom, so wider than at more; a chain with 120
+batches or fewer is refused. A chain collapses when that interval lies
+wholly above 0. Per round the table gives the chains collapsed as a
+fraction of chains, not measured unless the seeds are exactly 0 to
+`SEEDS` − 1 and every chain has a collapse; per chain and round it gives
+the forgetting, the collapse interval and whether it collapsed. The
+interval holds the eval batches' noise alone, not that of training at
+another seed.
 
 ## Outcomes
 
@@ -575,10 +586,11 @@ three measures.
   as the H3 table counts it (Compounding); the contract defines saturation
   on P, P on the next rung below `SATURATION` / B (The frozen contract),
   and p is its estimate.
-- **Collapse**: a round collapses when the 95% interval of the chains'
-  rise from the round before in forgetting, the rise in loss on the
-  original validation file their fine-tune causes beyond a `none` arm of
-  the same steps, lies wholly above 0, as the H3 table measures it
+- **Collapse**: a chain collapses at round t when the 95% interval of
+  its rise from round t − 1 in forgetting, the rise in loss on the
+  original validation file its fine-tune causes beyond a `none` arm of
+  the same steps, over its own eval batches, lies wholly above 0, as the
+  H3 table measures it from round 3 and reports the fraction of chains
   (Compounding).
 
 ## Detection
@@ -1133,7 +1145,13 @@ sampled from the supervised model per theorem.
   counts only solved theorems: `--solved` refuses to write its empty list,
   the driver refuses an empty list, and the table counts both as 0 for
   every seed of such a rung that has no baseline. A baseline without a
-  list is read on every RL-test theorem as before. So the H1 table's
+  list is read on every RL-test theorem, and its seeds count on the same
+  m solved theorems, so it too bounds only at N_m or more for the rung's
+  m, and otherwise sets bounded and both to 0, its rows record `need` and
+  `bound`, `figures.json` gives the rung's `m`, and `h1.md` appends
+  `bounded family-wise over the m solved` to both tables' headings; a
+  rung where none is solved has no family, and its baseline bounds each
+  theorem alone. So the H1 table's
   baseline samples a rung's solved RL-test theorems, after RL. H3 also
   climbs `n2-long`, the plan's ladder, nesting first and length second (see
   Compounding), with a baseline per chain, since each chain starts from

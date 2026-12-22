@@ -18,8 +18,10 @@ baseline and those that plateaued, each as a fraction of chains, and the plateau
 policy of the round before has p on the rung below SATURATION / B, with the exact upper bound
 beside it; per chain its forgetting, its fine-tune's rise in validation loss from its start less
 its none arm's, the same steps on training rows alone beside it, of its config, init and files, 0
-without a fine-tune, and from round 2 collapse, each chain's rise in forgetting from the round
-before with a 95% t interval, collapsed when that lies above 0; per variant the chains that
+without a fine-tune, and its collapse when fine-tuned in the round and the one before, so from
+round 3, its rise in forgetting per eval batch with a 95% t interval, collapsed when that lies
+above 0, the chains collapsed none unless every chain of the contract's seeds has one; per
+variant the chains that
 compounded, reaching their rung at every round to ROUNDS with discoveries at every round from 2,
 and their rungs per round; the checker calls and fine-tune rows, the none arms' too, per round
 and cumulative; every fine-tune at one ft_peak, the peak sweep's choice, from its init, re-warmed
@@ -34,6 +36,7 @@ import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from statistics import mean, stdev
 
 from nd_sandbox.eval import figures, h2, sweep
 from nd_sandbox.eval.contract import (
@@ -59,6 +62,8 @@ RUNG = ("bucket", "eval_take")
 TUNED = ("seed", "out_dir", "aug_file", "max_iters", "lr_decay_iters", "warmup_iters")
 # and its none arm from it
 NONE = ("out_dir", "aug_file", "none_rows")
+# the two-sided 0.975 quantile of t at 120 degrees of freedom, as h2.T
+T120 = 1.980
 COLUMNS = (
     "round",
     "rung",
@@ -72,7 +77,6 @@ COLUMNS = (
     "plateaued",
     "saturated",
     "bound below",
-    "collapse",
     "collapsed",
     "B",
     "eval samples",
@@ -83,7 +87,21 @@ COLUMNS = (
     "cumulative calls",
     "cumulative rows",
 )
-PER = ("round", "seed", "rows", "B", "solved", "accepted any", "start", "N", "bounded", "both")
+PER = (
+    "round",
+    "seed",
+    "rows",
+    "B",
+    "solved",
+    "accepted any",
+    "start",
+    "N",
+    "bounded",
+    "both",
+    "forgetting",
+    "collapse",
+    "collapsed",
+)
 CONTROL = ("round", "rung", "reached", "reached from sft-m alone")
 NEXT = ("round", "rung", "kind", "seed", "n", "c", "p", "upper", "saturation / B", "below", "point")
 
@@ -338,6 +356,15 @@ def probe(x: Run, b: int) -> Run:
     }
 
 
+def rise(name: str, now: Sequence[float], before: Sequence[float]) -> Run:
+    # per batch, as h2.interval, t at 120 degrees of freedom, so wider at more; fewer refused
+    xs = [a - b for a, b in zip(now, before, strict=True)]
+    if len(xs) <= 120:
+        raise ValueError(f"{name}: {len(xs)} eval batches, a chain's interval needs more than 120")
+    m, w = mean(xs), T120 * stdev(xs) / math.sqrt(len(xs))
+    return {"mean": m, "low": m - w, "high": m + w}
+
+
 def samples(runs: Sequence[tuple[str, Run]]) -> int:
     return sum(v["n"] for _, x in runs for e in x["evals"] for v in e["theorem"].values())
 
@@ -362,6 +389,8 @@ def h3(
         cfg: dict[str, Run] = {}
         take: dict[str, int] = {}
         rs: list[Run] = []
+        # the round before's forgetting per batch, by seed
+        pb: dict[int, list[float]] = {}
         calls = rows = 0
         for t in range(1, n[v] + 1):
             d = where(root, v, t)
@@ -502,24 +531,39 @@ def h3(
                 g = figures.found(figures.rows(gs, want))
                 ctrl = {"seeds": len(gs), "found": g["found"], "fraction": g["fraction"]}
             # forgetting: each chain's fine-tune's rise in validation loss from its own start, on
-            # its own batches, less its none arm's over the same steps, 0 without a fine-tune;
-            # collapse: per chain its rise from the round before's, 0 at round 1, with a 95%
-            # interval, collapsed when wholly above 0; none at round 1
+            # its own batches, less its none arm's over the same steps, 0 without a fine-tune; per
+            # eval batch too, the batches its seed, config and files fix in every arm and round
             ds: list[float] = []
+            fb: dict[int, list[float]] = {}
             for ch in chs:
                 ups: list[float] = []
+                dif: list[list[float]] = []
                 for sn, s in [p for p in (ch["sft"], ch["none"]) if p is not None]:
-                    it = [e["iter"] for e in s["evals"]]
+                    ev = s["evals"]
+                    it = [e["iter"] for e in ev]
                     if (it[0], it[-1]) != (0, s["config"]["max_iters"]):
                         raise ValueError(f"{sn}: evals at {it}, not 0 to its last step")
-                    ups.append(s["evals"][-1]["val"] - s["evals"][0]["val"])
+                    b0, b1 = ev[0].get("val_batches"), ev[-1].get("val_batches")
+                    if b0 is None or b1 is None or len(b0) != len(b1):
+                        raise ValueError(f"{sn}: no validation loss per batch at iters {it}")
+                    ups.append(ev[-1]["val"] - ev[0]["val"])
+                    dif.append([y - x for x, y in zip(b0, b1, strict=True)])
                 # both or neither, as chain has them
                 ds.append(ups[0] - ups[1] if ups else 0.0)
-            prev = rs[-1]["forgetting"] if rs else None
-            col = up = None
-            if ok and prev is not None and len(prev) == len(ds):
-                col = h2.interval([a - b for a, b in zip(ds, prev, strict=True)])
-                up = col["low"] > 0
+                if dif:
+                    fb[ch["seed"]] = [x - y for x, y in zip(*dif, strict=True)]
+            # collapse: per chain fine-tuned in this round and the one before, so from round 3,
+            # its rise in forgetting per batch with a 95% interval, collapsed when wholly above 0;
+            # the chains collapsed none unless every chain of the contract's seeds has one
+            col = [
+                rise(f"{d.name}: seed {j}", fb[j], pb[j]) if j in fb and j in pb else None
+                for j in range(len(chs))
+            ]
+            k = None
+            if ok and all(x is not None for x in col):
+                k = sum(x["low"] > 0 for x in col if x is not None)
+            up = {"found": k, "fraction": None if k is None else k / len(col)}
+            pb = fb
             rs.append(
                 {
                     "t": t,
@@ -606,7 +650,7 @@ def md(f: Run) -> str:
                 f"{r['rows']} | {h2.cell(r['solved'], 3)} | {h2.cell(r['accepted any'], 3)} | "
                 f"{h2.cell(r['start'], 3)} | {part(r['reach']['found'], r['seeds'])} | "
                 f"{part(r['plateau']['found'], r['seeds'])} | {sat} | {bnd} | "
-                f"{h2.cell(r['collapse'], 3)} | {flag(r['collapsed'])} | {r['runs'][0]['B']} | "
+                f"{part(r['collapsed']['found'], r['seeds'])} | {r['runs'][0]['B']} | "
                 f"{c['evals']} | {c['base']} | {c['probes']} | {c['rows']} | {c['calls']} | "
                 f"{c['cumulative']['calls']} | {c['cumulative']['rows']} |"
             )
@@ -623,9 +667,11 @@ def md(f: Run) -> str:
             out += [
                 f"| {r['t']} | {m['seed']} | {m['rows']} | {m['B']} | {m['solved']:.3f} | "
                 f"{m['accepted any']:.3f} | {m['start']:.3f} | "
-                + " | ".join("missing" if z[k] is None else str(z[k]) for k in PER[-3:])
-                + " |"
-                for m, z in zip(r["runs"], r["reach"]["rows"], strict=True)
+                + " | ".join("missing" if z[k] is None else str(z[k]) for k in PER[7:10])
+                + f" | {g:.3f} | {h2.cell(q, 3)} | {flag(None if q is None else q['low'] > 0)} |"
+                for m, z, g, q in zip(
+                    r["runs"], r["reach"]["rows"], r["forgetting"], r["collapse"], strict=True
+                )
             ]
         out += ["", *head(NEXT)]
         for r in x["round"]:

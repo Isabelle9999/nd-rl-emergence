@@ -5,8 +5,8 @@ run the rl-train theorems solved at each eval and at the last, and p, the mean a
 the last; the chosen rate solves the most at the last eval, ties to the larger p, then to the
 smaller rate, none unless the rates run are exactly RATES and it solves more than at step 0; or
 the fine-tune peak sweep, from the supervised run files of configs/ft_sweep.py at the contract's
-share and passes: per peak of PEAKS the mean over the contract's seeds of the last validation loss
-and the generator arm's held-out validation loss, each over its own at iter 0, averaged; the chosen
+share and passes: per peak of PEAKS the mean over the contract's seeds of the mean of the last
+validation loss and the generator arm's held-out validation loss; the chosen
 peak has the lowest, ties to the smaller, none unless every peak ran at every seed, its choice file
 read back only while a sweep of its directory gives it again
 
@@ -202,8 +202,8 @@ def ft(root: Path) -> Run:
                 "val": e["val"],
                 "aug_val0": e0["aug_val"],
                 "aug_val": e["aug_val"],
-                # each loss over its own start, so neither scale outweighs the other
-                "loss": (e["val"] / e0["val"] + e["aug_val"] / e0["aug_val"]) / 2,
+                # the mean of the two losses
+                "loss": (e["val"] + e["aug_val"]) / 2,
             }
         )
     if len(commits) > 1:

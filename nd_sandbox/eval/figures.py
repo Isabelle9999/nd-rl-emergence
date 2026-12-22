@@ -7,10 +7,11 @@ with every rl-test theorem and without those a rewarded rollout covered, a count
 the contract's seeds; the solved fraction and pass@k per split against budget, rl-train without
 the theorems never prompted; the median rollouts on a theorem until its first success per class of
 the discovery order, over every prompted theorem; the rft rows counted as the h1 rows are, against
-the rl rung's baseline, at the same budget and seeds; a baseline on listed keys only on the rl-test
-theorems some rl or rft seed of its rung solves at its last eval, listed from the run files after
-the checks the table runs, its bounded marked as of the solved, none below the samples that bound
-them family-wise, and no ladder point; a rung where none is solved both 0 without a baseline
+the rl rung's baseline, at the same budget and seeds; every baseline's bounded none below the
+samples that bound the rung's solved family-wise, and marked so; a baseline on listed keys only on
+the rl-test theorems some rl or rft seed of its rung solves at its last eval, listed from the run
+files after the checks the table runs, its bounded marked as of the solved, and no ladder point; a
+rung where none is solved both 0 without a baseline
 
 python -m nd_sandbox.eval.figures <runs dir> --out=<dir>
 python -m nd_sandbox.eval.figures <runs dir> --solved=<bucket> --init=<init path> --keys=<file>"""
@@ -310,11 +311,12 @@ def h1(rl: Run, base: Run | None, drop: bool = False, want: Sequence[str] | None
     if n < b:
         raise ValueError(f"baseline N {n} below the budget {b}")
     bnd = {k for k in keep & on if bt[k]["c"] == 0}
-    if not listed:
+    if not want:
+        # none solved, or no solved keys given
         return {**row, "N": n, "bounded": len(bnd), "both": len(bnd & sol)}
-    # a seed counts on any of the m listed, the rung's solved as checked, so bounded family-wise
-    # over m; none below that
-    m = len(bt)
+    # a seed counts on any of the m solved, listed or not, so bounded family-wise over m; none
+    # below that
+    m = len(want)
     w = need(m, b)
     bnd = bnd if n >= w else set()
     bound = math.log(m / (1 - CONFIDENCE)) / n
@@ -355,8 +357,9 @@ def table(
                 "seeds": len(g),
                 "required": SEEDS,
                 "uncovered": found(rows(g, want, True)),
-                # bounded of the solved alone, family-wise over them
-                **({"of": "solved", "m": len(want)} if x is not None and "eval_keys" in x else {}),
+                # bounded family-wise over the solved, of them alone when listed
+                **({"m": len(want)} if x is not None and want else {}),
+                **({"of": "solved"} if x is not None and "eval_keys" in x else {}),
             }
         )
     return out
@@ -563,6 +566,8 @@ def md(f: Run) -> str:
             out += ["baseline on the rl-test theorems some seed of the rung solved", ""]
             fw = f"bounded of the solved, family-wise over {x['m']}"
             heads = [fw, f"{heads[1]}, {fw}"]
+        elif "m" in x:
+            heads = [f"{h}, bounded family-wise over the {x['m']} solved" for h in heads]
         for t, head in zip((x, x["uncovered"]), heads, strict=True):
             out += [head, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
             for r in t["rows"]:

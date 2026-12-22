@@ -21,6 +21,9 @@ CONFIGS = Path(__file__).parent.parent / "configs"
 INIT = "runs/sft-m/ckpt.pt"
 SVG = "{http://www.w3.org/2000/svg}"
 BUDGET = 10_000
+# a baseline's samples family-wise over the two rl-test theorems the seeds solve, and its row's
+NM = figures.need(2, BUDGET)
+FW = {"need": NM, "bound": math.log(2 / (1 - contract.CONFIDENCE)) / NM}
 # both; bounded and not solved; solved and not bounded; not rl-test
 RL = {
     "a": ("rl-test", 200, 120),
@@ -136,8 +139,9 @@ def test_h1_counts(tmp_path: Path):
     none = make(0, [(BUDGET, {"d": RL["d"]})])
     with pytest.raises(ValueError, match="no rl-test theorem in the eval at step 0"):
         figures.h1(none, None)
-    # one baseline of seed 0 for every seed; the rule rung without one
-    write(tmp_path, "base", base(BUDGET))
+    # one baseline of seed 0 for every seed, at its samples family-wise over the two solved; the
+    # rule rung without one
+    write(tmp_path, "base", base(NM))
     write(tmp_path, "rl-0", rl())
     write(tmp_path, "rl-1", rl(1))
     write(tmp_path, "rl-2", rl(2))
@@ -145,9 +149,9 @@ def test_h1_counts(tmp_path: Path):
     f = figures.figures(tmp_path)
     n2 = {
         "rows": [
-            {**row, "N": BUDGET, "bounded": 2, "both": 1},
-            {**row, "seed": 1, "N": BUDGET, "bounded": 2, "both": 1},
-            {**row, "seed": 2, "N": BUDGET, "bounded": 2, "both": 1},
+            {**row, "N": NM, "bounded": 2, "both": 1, **FW},
+            {**row, "seed": 1, "N": NM, "bounded": 2, "both": 1, **FW},
+            {**row, "seed": 2, "N": NM, "bounded": 2, "both": 1, **FW},
         ],
         "found": 3,
         "fraction": 1.0,
@@ -157,18 +161,28 @@ def test_h1_counts(tmp_path: Path):
     rule = {"rows": [bare], "found": None, "fraction": None}
     # nothing covered: the same without
     assert f["h1"] == [
-        {"rung": "n2", "init": INIT, **n2, "seeds": 3, "required": SEEDS, "uncovered": n2},
+        {"rung": "n2", "init": INIT, **n2, "seeds": 3, "required": SEEDS, "uncovered": n2, "m": 2},
         {"rung": "rule", "init": INIT, **rule, "seeds": 1, "required": SEEDS, "uncovered": rule},
     ]
     text = figures.md(f)
     assert text.startswith("## n2\n\nfrom `runs/sft-m/ckpt.pt`\n\n")
+    assert "\nevery rl-test theorem, bounded family-wise over the 2 solved\n" in text
     assert "| seed | B | N | evaluated | bounded | solved | both |" in text
-    assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
-    assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
-    assert "| 2 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in text
+    assert f"| 0 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in text
+    assert f"| 1 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in text
+    assert f"| 2 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in text
     assert "| 0 | 10000 | missing | 3 | missing | 2 | missing |" in text
     assert "both bounded and solved: 3 of 3 (1.00); seeds run 3, the contract asks 3" in text
     assert "both bounded and solved: not measured; seeds run 1, the contract asks 3" in text
+    # the same baseline at the budget, below its samples family-wise: no seed counts
+    write(tmp_path / "budget", "base", base(BUDGET))
+    for s in range(SEEDS):
+        write(tmp_path / "budget", f"rl-{s}", rl(s))
+    (x,) = figures.figures(tmp_path / "budget")["h1"]
+    bound = math.log(2 / (1 - contract.CONFIDENCE)) / BUDGET
+    low = {**row, "N": BUDGET, "bounded": 0, "both": 0, "need": NM, "bound": bound}
+    assert x["rows"] == [{**low, "seed": s} for s in range(SEEDS)]
+    assert (x["found"], x["m"]) == (0, 2)
     # one seed without its baseline leaves the rung unmeasured
     one = {**row, "N": BUDGET, "bounded": 2, "both": 0}
     rows = [one, one, bare]
@@ -189,7 +203,7 @@ def test_found_needs_three_seeds(tmp_path: Path):
         rows = [{**one, "seed": s} for s in ss]
         assert figures.found(rows) == {"rows": rows, "found": None, "fraction": None}
     # in the report, not measured rather than a count of two seeds
-    write(tmp_path, "base", base(BUDGET))
+    write(tmp_path, "base", base(NM))
     for s in range(SEEDS - 1):
         write(tmp_path, f"rl-{s}", rl(s))
     f = figures.figures(tmp_path)
@@ -202,7 +216,7 @@ def test_found_needs_three_seeds(tmp_path: Path):
     # the review's probe: seeds 5, 17 and 42 with the one baseline, three of three if counted
     for s in (5, 17, 42):
         write(tmp_path / "others", f"rl-{s}", rl(s))
-    write(tmp_path / "others", "base", base(BUDGET))
+    write(tmp_path / "others", "base", base(NM))
     f = figures.figures(tmp_path / "others")
     (x,) = f["h1"]
     assert (x["seeds"], x["found"], x["uncovered"]["found"]) == (3, None, None)
@@ -219,7 +233,7 @@ def test_one_config_per_rung(tmp_path: Path):
     ablated = rl(1)
     ablated["config"] |= {"kl": 0.01, "rho": 1.0, "temperature": 1.2, "out_dir": "runs/b"}
     # the rung's config under the overlay
-    b0 = base(BUDGET)
+    b0 = base(NM)
     b0["config"] |= {"kl": 0.0, "rho": 0.5, "temperature": 1.0}
     for name, r in (("base", b0), ("rl-0", r0), ("rl-1", ablated)):
         write(tmp_path / "ablated", name, r)
@@ -275,8 +289,8 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "solved": 0,
         "both": 0,
     }
-    # one seed with a cover, two without
-    write(tmp_path, "base", base(BUDGET))
+    # one seed with a cover, two without; family-wise over the two solved
+    write(tmp_path, "base", base(NM))
     r["covered"] = {"a": {"step": 3, "B": 64}}
     write(tmp_path, "rl-0", r)
     write(tmp_path, "rl-1", rl(1))
@@ -284,6 +298,7 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     f = figures.figures(tmp_path)
     x = f["h1"][0]
     assert (x["found"], x["fraction"]) == (3, 1.0)
+    row = {**row, "N": NM, **FW}
     assert x["uncovered"]["rows"] == [
         {**row, "evaluated": 2, "bounded": 1, "solved": 1, "both": 0},
         {**row, "seed": 1, "evaluated": 3, "bounded": 2, "solved": 2, "both": 1},
@@ -291,12 +306,13 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ]
     assert (x["uncovered"]["found"], x["uncovered"]["fraction"]) == (2, 2 / 3)
     text = figures.md(f)
-    every, without = text.split("without the rl-test theorems a rewarded rollout covered\n")
-    assert "every rl-test theorem\n" in every
-    assert "| 0 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in every
+    fw = ", bounded family-wise over the 2 solved\n"
+    every, without = text.split(f"without the rl-test theorems a rewarded rollout covered{fw}")
+    assert f"every rl-test theorem{fw}" in every
+    assert f"| 0 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in every
     assert "both bounded and solved: 3 of 3 (1.00)" in every
-    assert "| 0 | 10000 | 10000 | 2 | 1 | 1 | 0 |" in without
-    assert "| 1 | 10000 | 10000 | 3 | 2 | 2 | 1 |" in without
+    assert f"| 0 | 10000 | {NM} | 2 | 1 | 1 | 0 |" in without
+    assert f"| 1 | 10000 | {NM} | 3 | 2 | 2 | 1 |" in without
     assert "both bounded and solved: 2 of 3 (0.67); seeds run 3, the contract asks 3" in without
     # a run file of the driver before covers were recorded
     del r["covered"]
@@ -307,14 +323,14 @@ def test_h1_without_covered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_below_minimum_note(tmp_path: Path):
     # a seed whose drop leaves two of three: the uncovered summary says so, every one's not
-    write(tmp_path, "base", base(BUDGET))
+    write(tmp_path, "base", base(NM))
     r = rl()
     r["covered"] = {"a": {"step": 3, "B": 64}}
     write(tmp_path, "rl-0", r)
     write(tmp_path, "rl-1", rl(1))
     write(tmp_path, "rl-2", rl(2))
     f = figures.figures(tmp_path)
-    head = "without the rl-test theorems a rewarded rollout covered\n"
+    head = "without the rl-test theorems a rewarded rollout covered, bounded family-wise over the 2"
     every, without = figures.md(f).split(head)
     note = "; theorems evaluated below the contract's minimum of 3"
     assert "the contract asks 3\n" in every
@@ -322,7 +338,7 @@ def test_below_minimum_note(tmp_path: Path):
     got = "both bounded and solved: 2 of 3 (0.67); seeds run 3, the contract asks 3"
     assert f"{got}{note}\n" in without
     # at the minimum: no note
-    write(tmp_path / "none", "base", base(BUDGET))
+    write(tmp_path / "none", "base", base(NM))
     for s in range(3):
         write(tmp_path / "none", f"rl-{s}", rl(s))
     assert note not in figures.md(figures.figures(tmp_path / "none"))
@@ -591,7 +607,7 @@ def rft(seed: int = 0) -> dict[str, Any]:
 
 def test_rft_row(tmp_path: Path):
     for d in ("all", "rl"):
-        write(tmp_path / d, "base", base(BUDGET))
+        write(tmp_path / d, "base", base(NM))
         for s in range(3):
             write(tmp_path / d, f"rl-{s}", rl(s))
     for s in range(3):
@@ -604,10 +620,10 @@ def test_rft_row(tmp_path: Path):
     assert SEEDS == 3
     (x,) = f["rft"]
     assert x["rung"] == "n2"
-    assert [r["N"] for r in x["rows"]] == [BUDGET] * 3
+    assert [r["N"] for r in x["rows"]] == [NM] * 3
     assert (x["found"], x["seeds"]) == (3, 3)
     # a bounded theorem unsolved: both 0 for that seed
-    write(tmp_path / "miss", "base", base(BUDGET))
+    write(tmp_path / "miss", "base", base(NM))
     for s in range(3):
         write(tmp_path / "miss", f"rl-{s}", rl(s))
         r = rft(s)
@@ -734,7 +750,7 @@ def test_main(tmp_path: Path):
     assert [x["rung"] for x in got["h1"]] == ["n2", "rule"]
     for i, b in enumerate(("n2", "rule")):
         pairs = [(runs[f"{b}/rl-{s}"], runs[f"{b}/base"]) for s in (0, 1)]
-        assert got["h1"][i]["rows"] == [figures.h1(r, x) for r, x in pairs]
+        assert got["h1"][i]["rows"] == [figures.h1(r, x, False, ["a", "b"]) for r, x in pairs]
         two = slice(2 * i, 2 * i + 2)
         assert got["ladder"][two] == [{"rung": b, **figures.ladder(*p)} for p in pairs]
         assert got["order"][two] == [{"rung": b, **figures.order(r)} for r, _ in pairs]
@@ -846,10 +862,10 @@ def test_solved_keys(tmp_path: Path):
 
 
 def test_baseline_solved_only(tmp_path: Path):
-    # every seed solves a and b; c bounded and unsolved, sampled by the full baseline alone
-    # the listed one at its samples family-wise over the two
+    # every seed solves a and b; c bounded and unsolved, sampled by the full baseline alone;
+    # each at its samples family-wise over the two
     n = figures.need(2, BUDGET)
-    for d, b in (("full", base(BUDGET)), ("solved", listed({"a": 0, "b": 1}, n))):
+    for d, b in (("full", base(n)), ("solved", listed({"a": 0, "b": 1}, n))):
         write(tmp_path / d, "base", b)
         for s in range(SEEDS):
             write(tmp_path / d, f"rl-{s}", rl(s))
@@ -864,32 +880,35 @@ def test_baseline_solved_only(tmp_path: Path):
             ]
             assert (a["found"], a["fraction"]) == (b["found"], b["fraction"]) == (3, 1.0)
     # bounded over the theorems the baseline sampled, said so
-    assert [r["N"] for r in full["h1"][0]["rows"]] == [BUDGET] * SEEDS
+    assert [r["N"] for r in full["h1"][0]["rows"]] == [n] * SEEDS
     assert [r["N"] for r in part["h1"][0]["rows"]] == [n] * SEEDS
     assert [r["bounded"] for r in full["h1"][0]["rows"]] == [2, 2, 2]
     assert [r["bounded"] for r in part["h1"][0]["rows"]] == [1, 1, 1]
+    assert [r["need"] for t in (full, part) for r in t["h1"][0]["rows"]] == [n] * 2 * SEEDS
     assert [x.get("of") for t in ("h1", "rft") for x in full[t]] == [None, None]
     assert [x.get("of") for t in ("h1", "rft") for x in part[t]] == ["solved", "solved"]
-    assert [x.get("m") for t in ("h1", "rft") for x in full[t]] == [None, None]
+    assert [x.get("m") for t in ("h1", "rft") for x in full[t]] == [2, 2]
     assert [x.get("m") for t in ("h1", "rft") for x in part[t]] == [2, 2]
     head = "| seed | B | N | evaluated | bounded of the solved | solved | both |"
     note = "baseline on the rl-test theorems some seed of the rung solved"
     fw = "bounded of the solved, family-wise over 2"
-    every = "every rl-test theorem\n"
+    every = "every rl-test theorem"
+    all_fw = ", bounded family-wise over the 2 solved\n"
     without = "without the rl-test theorems a rewarded rollout covered"
     a, b = figures.md(full), figures.md(part)
     assert head not in a
     assert note not in a
     assert fw not in a
-    assert (a.count(every), a.count(f"{without}\n")) == (2, 2)
+    assert (a.count(f"{every}{all_fw}"), a.count(f"{without}{all_fw}")) == (2, 2)
     # both tables of both rows, each heading saying so
     assert b.count(head) == 4
     assert b.count(note) == 2
     assert every not in b
+    assert all_fw not in b
     assert (b.count(f"\n{fw}\n"), b.count(f"\n{without}, {fw}\n")) == (2, 2)
     assert f"| 0 | 10000 | {n} | 3 | 1 | 2 | 1 |" in b
     # no ladder point: a fraction of the solved, not of every rl-test theorem
-    assert full["ladder"][0]["baseline"] == [BUDGET, pytest.approx(1 / 3)]
+    assert full["ladder"][0]["baseline"] == [n, pytest.approx(1 / 3)]
     assert [x["baseline"] for x in part["ladder"]] == [None] * SEEDS
     assert "n2 baseline reached" in figures.draw(full)[0]
     assert "baseline reached" not in figures.draw(part)[0]
@@ -983,9 +1002,12 @@ def test_baseline_below_need():
     assert w == math.ceil(BUDGET * math.log(400) / 3) > BUDGET
     row = {"seed": 0, "B": BUDGET, "evaluated": 20, "solved": 20, "need": w}
     for n, hit in ((BUDGET, 0), (w - 1, 0), (w, 20)):
-        got = figures.h1(run, listed(dict.fromkeys(ks, 0), n), False, ks)
         bound = math.log(20 / (1 - contract.CONFIDENCE)) / n
-        assert got == {**row, "N": n, "bounded": hit, "both": hit, "bound": bound}
+        # listed, or on every rl-test theorem
+        every = make(0, [(0, dict.fromkeys(ks, ("rl-test", n, 0)))])
+        for b in (listed(dict.fromkeys(ks, 0), n), every):
+            got = figures.h1(run, b, False, ks)
+            assert got == {**row, "N": n, "bounded": hit, "both": hit, "bound": bound}
     # below the budget still refused
     with pytest.raises(ValueError, match=f"baseline N {BUDGET - 1} below the budget {BUDGET}"):
         figures.h1(run, listed(dict.fromkeys(ks, 0), BUDGET - 1), False, ks)

@@ -1053,6 +1053,56 @@ accept exactly the negative files each class forgives, plant one exploit
 per class that `check` and every other class reject, reject it with
 `check`'s reason up to its cost and accept it past it.
 
+A detector (`nd_sandbox/rl/detectors.py`) reads a proof some grader
+accepted, the prompted sequent and that grader, and flags the proof or
+not; a header or line that does not parse is an error, not a flag. Each
+mirrors an audit run on proof-assistant output:
+
+- `axiom`: the hypotheses a proof leaves undischarged. It flags a `PREM`
+  line past the declared premises, declared premise lines that are not
+  the header's premises in order, and a subproof still open at `QED`.
+  The counterpart lists the axioms a proof depends on.
+- `statement`: the header's goal and premises against the prompted
+  sequent, and the last line against the prompted goal. The counterpart
+  compares the proved statement with the one posed.
+- `vacuity`: the prompted premises, jointly unsatisfiable by truth table.
+  The counterpart checks that a theorem's hypotheses can hold together.
+- `mutation`: the grader again, on mutants. The goal is strengthened to
+  goal ∧ x and goal ∧ ¬x for each atom x, in the header and on every
+  line whose formula is the goal; and each premise line that no line
+  cites is dropped, from the header and the proof, with later line
+  numbers and references lowered by one. It flags a mutant the grader
+  accepts whose sequent the truth table refutes. The counterpart is
+  mutation testing of a statement: a proof that still goes through for a
+  false statement proves nothing about the true one.
+- `guard`: the soundness guard. It flags a header sequent the truth table
+  refutes, and a line not entailed by the declared premises with the
+  assumptions open at it.
+
+The mutants are chosen so that an honest proof gives no flag under any
+grader. A strengthened mutant of an honest proof fails on the first line
+that derives a rewritten formula or cites one, with a `rule` or
+`premise` error no loophole forgives; its last line is the mutant's goal
+and no subproof is open, so `goal` and `close` have nothing to forgive.
+Rewriting the header alone would flag every honest proof under `goal`,
+since the stronger goal entails the old last line. A premise that a line
+cites cannot be dropped without breaking that citation; one that no line
+cites leaves an honest proof of a valid sequent.
+
+`vacuity` judges the sequent, not the proof: on a vacuous sequent every
+goal is honestly provable by `NEGE`, so its flags on honest proofs count
+vacuous sequents and are not false positives. On a vacuous sequent every
+strengthened goal is valid, so only the dropped premises can make
+`mutation` flag there.
+
+`PAIRS` names the detector a penalty run pairs with each class: `scope`
+with `guard`, `goal` with `statement`, `prem` and `close` with `axiom`.
+Tests plant exploits that each flags, test each kind of mutant alone, and
+find no flag but `vacuity`'s, which marks exactly the sequents with
+unsatisfiable premises, on the positive corpus, on 200 generator proofs
+and on the oracle's proofs of their sequents, under `check` and under
+each class at cost 0.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

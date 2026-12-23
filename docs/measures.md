@@ -1147,7 +1147,12 @@ writes anything, it indexes the RL-test theorems of every bucket and drops
 each base row and frontier row whose sequent covers one, counting the drops
 per bucket in `run.json`; a base row that covers an RL-test theorem of the
 run's own bucket stops the run instead, naming the theorem, since that
-bucket's build drops every such proof. The sampler raises on a prompt
+bucket's build drops every such proof. A family bucket, such as the
+vacuity family read from below the data directory, is the exception: it
+is built after the training stream, whose leak rule never saw it, so a
+base row that covers one of its RL-test theorems is no broken build; it
+is dropped and counted under the family like any other cover, and the run
+goes on. The sampler raises on a prompt
 whose sequent is an RL-test theorem or covers one. A rewarded rollout can
 still prove an RL-test theorem in a closed segment; it keeps its reward,
 each step counts such rollouts per bucket, and the run records the first

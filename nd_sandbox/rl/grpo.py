@@ -1,7 +1,8 @@
 """the policy-gradient step: reward from check alone, a halt on an accepted proof of an invalid
 sequent or with an invalid line, advantages centred on the group mean, a token sum over a constant,
 separate low and high clip ranges, the reference penalty off by default; what a step logs, first
-successes, and rewarded rollouts that cover an rl-test theorem; the run driver, no prompt that
+successes, and rewarded rollouts that cover an rl-test theorem; the run driver, on a main-line
+bucket or a family's file below the data directory sharing no theorem with it, no prompt that
 covers an rl-test theorem, rl-train and rl-test theorems, one split of them or a baseline's listed
 rl-test theorems, from a keys file of the run's init and unchanged run files, scored at fixed
 intervals, rl-train ones never prompted apart, a run file per run,
@@ -37,7 +38,7 @@ from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
-from nd_sandbox.rl.rollout import Batch, Mixture, heldout, logps, rollout
+from nd_sandbox.rl.rollout import BUCKETS, Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
@@ -72,6 +73,8 @@ bucket = "n2"
 mix_file = "train.jsonl"
 mix_size = 100_000
 rho = 0.5
+# a family's file below data_dir, its stem the bucket; '' a main-line bucket
+family = ""
 # rollouts
 n_prompts = 64
 group = 16
@@ -616,6 +619,13 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             f"eval_keys with max_steps {c['max_steps']} and eval_split {c['eval_split']!r},"
             " a baseline on rl-test only"
         )
+    fam = Path(c["family"])
+    if c["family"] and fam.stem != c["bucket"]:
+        raise ValueError(f"family {c['family']}: stem {fam.stem}, the run's bucket {c['bucket']}")
+    if c["family"] and fam.stem in BUCKETS:
+        raise ValueError(f"family {c['family']}: {fam.stem} is a main-line bucket")
+    if c["family"] and (fam.is_absolute() or ".." in fam.parts or len(fam.parts) < 2):
+        raise ValueError(f"family {c['family']}: not in a directory below data_dir")
     out = Path(c["out_dir"])
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory, kept policies too
@@ -627,20 +637,35 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     # data before anything is written, so a tripped assertion leaves no run file
     data = Path(c["data_dir"])
     held, sums, tests = heldout(data)
+    path = {b: data / f"{b}.jsonl" for b in held}
+    # a family as one more bucket, sharing no theorem with the main line
+    if c["family"]:
+        p = path[c["bucket"]] = data / fam
+        raw = p.read_bytes()
+        fr = [json.loads(x) for x in raw.splitlines()]
+        main = {b: {key(*seq(r)) for r in rs} for b, rs in held.items()}
+        for r in fr:
+            k = key(*seq(r))
+            for b, ks in main.items():
+                if k in ks:
+                    raise ValueError(f"{p}: {k}, a theorem of {b}")
+        held[c["bucket"]] = fr
+        sums[c["bucket"]] = hashlib.sha256(raw).hexdigest()
+        tests[c["bucket"]] = {key(*seq(r)) for r in fr if r.get("split") == "rl-test"}
     banned = {k for t in tests.values() for k in t}
     # the rl-test theorems of every bucket, by the build's leak rule
     tested = {b: [r for r in rs if r.get("split") == "rl-test"] for b, rs in held.items()}
     idx = {b: Index([seq(r) for r in rs]) for b, rs in tested.items()}
     pooled, lines, digest = pool(data / c["mix_file"], c["mix_size"])
-    # a cover of the own bucket halts, as its build never writes one; other covers out of the
-    # base pool, counted under every bucket they cover
+    # a cover of the own main-line bucket halts, as its build never writes one; other covers, and
+    # a family's, built after the base pool, out of it, counted under every bucket they cover
     hb = hits(idx, pooled)
     for r, h in zip(pooled, hb, strict=True):
-        if c["bucket"] in h:
+        if c["bucket"] in h and not c["family"]:
             t = next(t for t in tested[c["bucket"]] if covers(*seq(r), *seq(t)))
             raise RuntimeError(f"an rl-test theorem of {c['bucket']} in the base pool: {t['key']}")
     base = [r for r, h in zip(pooled, hb, strict=True) if not h]
-    files = {k: (data / f"{k}.jsonl", len(rs), sums[k]) for k, rs in held.items()}
+    files = {k: (path[k], len(rs), sums[k]) for k, rs in held.items()}
     files["mix"] = (data / c["mix_file"], lines, digest)
     # against the dataset card
     cards = sft.card(sft.CARD)
@@ -698,7 +723,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         ev = [r for r in ev if r["key"] in kf["keys"]]
         listed["eval_keys"] = {"path": c["eval_keys"], "sha256": hashlib.sha256(raw).hexdigest()}
     if not ev:
-        raise ValueError(f"{data / (c['bucket'] + '.jsonl')}: no row of split {c['eval_split']!r}")
+        raise ValueError(f"{path[c['bucket']]}: no row of split {c['eval_split']!r}")
     env = sft.system(c["device"])
     # a supervised init finished, a base run its whole schedule; an rl policy has no stopped
     p = Path(c["init"]).parent / "run.json"

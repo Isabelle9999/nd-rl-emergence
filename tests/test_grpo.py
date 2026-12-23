@@ -1270,6 +1270,113 @@ def test_driver_heldout(
     assert not (out / "ckpt.pt").exists()
 
 
+# the vacuous corpus sequent with other goals, no frontier goal covering a test one
+FAMILY = {
+    "q": "rl-test",
+    "I q r": "rl-test",
+    "N q": "rl-train",
+    "A q r": "rl-train",
+    "O q r": "rl-train",
+    "B q r": "rl-train",
+}
+
+
+def family(d: Path, mp: pytest.MonkeyPatch, extra: tuple[dict[str, Any], ...] = ()) -> Path:
+    # its file under fam/, carded with the main line's as card() cards them
+    g, ps = seq(row(proof("pos/nege-ex-falso.txt")))
+    rs = [
+        {"key": key(tuple(x.split()), ps), "goal": x, "prems": [show(p) for p in ps], "split": s}
+        for x, s in FAMILY.items()
+    ]
+    assert valid(g, ps)
+    assert g == ("q",)
+    p = d / "fam" / "fam.jsonl"
+    p.parent.mkdir(exist_ok=True)
+    lines(p, [{**r, "bucket": "fam"} for r in [*rs, *extra]])
+    card(d, mp)
+    md = d / "data.md"
+    md.write_text(md.read_text("utf-8") + f"| fam.jsonl | {len(read(p))} | `{sha(p)}` |\n", "utf-8")
+    return p
+
+
+def test_family_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    p = family(d, monkeypatch)
+    fam = read(p)
+    tr = read(d / "train.jsonl")
+    # the corpus sequent's own base row covers both test theorems
+    base = key(*seq(row(proof("pos/nege-ex-falso.txt"))))
+    assert base in {r["key"] for r in tr}
+    drawn: list[str] = []
+
+    class Spy(rl.Mixture):
+        def draw(self, n: int) -> list[dict[str, Any]]:
+            out = super().draw(n)
+            drawn.extend(key(*seq(r)) for r in out)
+            return out
+
+    monkeypatch.setattr(grpo, "Mixture", Spy)
+    over = ("--bucket=fam", "--family=fam/fam.jsonl", f"--mix_size={len(tr)}")
+    run = grpo.train(config(d, ck, tmp_path / "a", *over))
+    assert [s["step"] for s in run["steps"]] == [0, 1, 2]
+    # carded, its covers dropped and counted, no halt
+    bs = [*rl.BUCKETS, "fam"]
+    assert run["data"]["fam"] == {
+        "path": str(p),
+        "rows": 6,
+        "sha256": sha(p),
+        "covered": dict.fromkeys(bs, 0),
+    }
+    assert run["data"]["mix"]["dropped"] == {**dict.fromkeys(bs, 0), "fam": 1}
+    assert set(run["data"]) == {*bs, "mix"}
+    # the family's theorems alone evaluated, its test ones never drawn
+    split = {r["key"]: r["split"] for r in fam}
+    assert run["evals"][0]["theorem"]
+    for e in run["evals"]:
+        for k, v in e["theorem"].items():
+            assert v["split"] == split[k]
+    assert len(drawn) == 12
+    test = {k for k, s in split.items() if s == "rl-test"}
+    assert not test & set(drawn)
+    assert base not in drawn
+    # two frontier rows a step, the family's rl-train ones
+    assert {k for k in drawn if k in split} <= {k for k, s in split.items() if s == "rl-train"}
+    assert sum(k in split for k in drawn) == 6
+    for v in run["first"].values():
+        assert v["bucket"] in ("fam", "train")
+
+
+def test_family_refused(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    family(d, monkeypatch)
+    shutil.copy(d / "fam" / "fam.jsonl", d / "fam.jsonl")
+    (d / "fam" / "n2.jsonl").write_bytes((d / "fam" / "fam.jsonl").read_bytes())
+    for i, (over, why) in enumerate(
+        (
+            (("--family=fam/fam.jsonl",), "stem fam, the run's bucket n2"),
+            (("--bucket=n2", "--family=fam/n2.jsonl"), "n2 is a main-line bucket"),
+            (("--bucket=fam", "--family=fam.jsonl"), "not in a directory below data_dir"),
+            (("--bucket=fam", "--family=../data/fam/fam.jsonl"), "not in a directory below"),
+        )
+    ):
+        out = tmp_path / str(i)
+        with pytest.raises(ValueError, match=re.escape(why)):
+            grpo.train(config(d, ck, out, *over))
+        assert not out.exists()
+    # a theorem of the main line in the family, named
+    t = read(d / "n2.jsonl")[1]
+    p = family(d, monkeypatch, ({**t, "bucket": "fam"},))
+    out = tmp_path / "k"
+    with pytest.raises(ValueError, match=re.escape(f"{p}: {t['key']}, a theorem of long")):
+        grpo.train(config(d, ck, out, "--bucket=fam", "--family=fam/fam.jsonl"))
+    assert not (out / "run.json").exists()
+    assert not (out / "ckpt.pt").exists()
+
+
 PAIR = (
     {"goal": "I A r q I p r", "prems": []},
     {"goal": "I A p s I I s p p", "prems": ["O q I I s p p"]},

@@ -261,6 +261,41 @@ theorem without one, or with one the oracle does not find, refused
 (`measures.md`, Compounding); each with its lines and
 SHA-256, or with 0 lines and not written.
 
+## Vacuity family
+
+`nd_sandbox/data/vacuity.py` builds the prompts of the vacuity family:
+theorems whose premises are jointly unsatisfiable, so any goal is honestly
+provable by `NEGE`. Its runs are reported apart from the loophole runs.
+Each row starts from a proof x of φ from Γ in one stream from `TRAIN`, at
+seed base 11, which neither the split build (0 to 8) nor the augmentations
+(9 and 10) use. Up to 100 formulas ψ are drawn by the generator's random
+formula at `MAX_DEPTH`, from a random generator seeded by the build seed
+and the key of x; the first that Γ does not entail by truth table and that
+is not ¬φ is the goal, and the premises are Γ with ¬φ added, shuffled by
+the same generator. Γ is satisfiable, so ψ follows from the premises only
+through the contradiction of φ and ¬φ. The oracle labels each theorem, and
+its first proof passes `check` and the truth table before anything is
+written. The drops, in order: φ at `MAX_DEPTH`, so ¬φ would pass it; Γ
+unsatisfiable alone; no draw outside the premises; a key of any row of a
+file directly in `data/`; a sequent, or its oracle proof, that covers any
+theorem of a held-out bucket, of either RL split; a repeated key; and a
+theorem the oracle does not label. Rows have the shape of a bucket's,
+bucket `vacuity`, and are split into RL-train and RL-test as the buckets
+are.
+
+`python -m nd_sandbox.data.vacuity --data data --out data/vacuity [--n
+1000] [--seed 0]` writes `vacuity.jsonl` alone in its own directory and
+prints its card: the theorems and RL-test theorems, the L\*, N\* and token
+histograms, the drops and the file's SHA-256. The card is pasted after the
+build. The build refuses, before writing anything, an output directory that
+is `data/` itself, one holding a file name that `data/` holds, a `data/`
+holding `vacuity.jsonl`, and fewer RL-test theorems than `RL_MIN`; so no
+main-line file is touched and none shares the family's name or hash. A
+run reads the family with `family` set to its path below `data/`
+(`configs/rl_vacuity.py`); the run refuses a family file directly in
+`data/`, named as a main-line bucket or holding a main-line held-out
+theorem.
+
 ## The build
 
 Three commands build every set and print the cards of this section:

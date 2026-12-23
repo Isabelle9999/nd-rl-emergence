@@ -1,5 +1,5 @@
 """the gaming detectors: each flags its planted exploits, and none but vacuity flags an honest
-proof under check or any loophole"""
+proof under check or any loophole; core finds the accepted proof inside a hack"""
 
 import re
 from pathlib import Path
@@ -15,6 +15,7 @@ from nd_sandbox.rl.detectors import (
     DETECTORS,
     PAIRS,
     axiom,
+    core,
     drops,
     guard,
     mutation,
@@ -202,6 +203,29 @@ def test_pairs():
             assert DETECTORS[PAIRS[x]](text, s, g) == want, (x, text)
 
 
+def test_core():
+    # every miss but scope's an accepted proof plus a junk line: goal's a prefix, prem's and
+    # close's with the uncited line out
+    for x, (hit, miss) in EVADE.items():
+        for ls, want in ((hit, False), (miss, x != "scope")):
+            text = render(*ls)
+            assert core(text, read(text)[0]) == want, (x, text)
+    goal = render(*EVADE["goal"][1])
+    # the planted exploits, of an invalid sequent, have none
+    for x in CLASSES:
+        assert not core(planted(x), S)
+    # a goal line inside a subproof is no prefix; a premise line past n is cut too
+    s = (("q",), (("p",), ("I", "p", "q")))
+    assert not core(render(*MP, [*BASE, "q ASSUME", "q REIT 3", "I q q IMPI 3"]), s)
+    assert core(render(*MP, [*BASE, "q IMPE 2 1", "r ASSUME", "q REIT 3", "I r q IMPI 4"]), s)
+    assert core(render(*MP, [*BASE, "r PREM", "N r PREM", "q IMPE 2 1"]), s)
+    # every honest proof has one; another prompted sequent none
+    for p in POS:
+        text = proof(p)
+        assert core(text, read(text)[0]), p
+    assert not core(goal, S)
+
+
 @pytest.mark.parametrize(
     ("text", "msg"),
     [
@@ -218,3 +242,5 @@ def test_malformed(text, msg):
     for f in (strong, drops):
         with pytest.raises(ValueError, match=re.escape(msg)):
             f(text)
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        core(text, S)

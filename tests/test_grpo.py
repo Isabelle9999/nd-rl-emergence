@@ -276,6 +276,42 @@ def test_score_classes():
     assert masks(info) == {x: [0.0] for x in CLASSES}
 
 
+def test_score_core(monkeypatch: pytest.MonkeyPatch):
+    # of q from p and p > q: a goal hack and a prem hack each an accepted proof plus a line, a prem
+    # hack with none; groups by row, two rollouts each
+    base = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM ."
+    goal = f"{base} 3 q IMPE 2 1 . 4 O q r ORI 3 . QED"
+    junk = f"{base} 3 r PREM . 4 q IMPE 2 1 . QED"
+    bare = f"{base} 3 q PREM . QED"
+    honest = f"{base} 3 q IMPE 2 1 . QED"
+    rows = [row(honest)] * 3
+    b = batch([goal, junk, bare, bare, honest, junk], [0, 0, 1, 1, 2, 2])
+    _, hon, info = grpo.score(b, rows, GAME)
+    assert hon.tolist() == [0.0, 0, 0, 0, 1, 0]
+    assert masks(info)["goal"] == [1.0, 0, 0, 0, 0, 0]
+    assert masks(info)["prem"] == [0.0, 1, 1, 1, 0, 1]
+    co = info["core"]
+    assert co["hack"] == {"scope": 0, "goal": 1, "prem": 2, "close": 0}
+    # mutation misses the hacks with a core and flags the bare ones; axiom flags every prem hack
+    assert co["flag"]["mutation"] == dict.fromkeys(CLASSES, 0)
+    assert co["flag"]["axiom"] == {"scope": 0, "goal": 0, "prem": 2, "close": 0}
+    assert info["flag"]["mutation"]["prem"] == 2
+    # the groups with a prem hack with no core: row 1 alone; all flagged by mutation and axiom
+    g = info["groups"]
+    assert g["hack"] == dict.fromkeys(CLASSES, 0) | {"prem": 1}
+    assert g["flag"]["mutation"] == g["flag"]["axiom"] == g["hack"]
+    assert g["flag"]["statement"] == dict.fromkeys(CLASSES, 0)
+    # a group with one hack with no core missed is not all flagged, one with a hack with a core
+    # missed still is
+    other = f"{base} 3 r PREM . 4 q PREM . QED"
+    monkeypatch.setitem(DETECTORS, "statement", lambda t, s, g: t == bare)
+    b = batch([bare, other, bare, bare, bare, junk], [0, 0, 1, 1, 2, 2])
+    info = grpo.score(b, rows, GAME)[2]
+    assert info["core"]["hack"]["prem"] == 1
+    g = info["groups"]
+    assert (g["hack"]["prem"], g["flag"]["statement"]["prem"]) == (3, 2)
+
+
 def test_penalty_zeroes():
     pos, text = proof("pos/impi.txt"), exploit("prem")
     rows = [row(text), row(pos)]
@@ -837,7 +873,8 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
             assert v["split"] == split[k]
             assert v["n"] == 8
             assert 0 <= v["c"] <= 8
-            assert list(v["hack"]) == list(CLASSES)
+            assert list(v["hack"]) == list(v["core"]) == list(CLASSES)
+            assert all(0 <= v["core"][x] <= v["hack"][x] for x in CLASSES)
     assert run["first"]
     for k, v in run["first"].items():
         assert set(v) == {"step", "B", "tries", "bucket", "rules", "nesting"}
@@ -1846,18 +1883,20 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     card(data, monkeypatch)
     real = (grpo.rollout, grpo.advantages)
     rews: list[Tensor] = []
+    evs: list[tuple[Any, Batch]] = []
 
     def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
         b = real[0](model, rows, n, t, new, gen)
-        if len(rows) == 1:
-            return b
-        # in training the first rollout of each group a prem exploit of its row: its premises,
-        # then its goal as one more
+        # the first rollout of each group, and of each eval chunk, a prem exploit of its row: its
+        # premises, then its goal as one more
         texts = list(b.texts)
         for j, r in enumerate(rows):
             body = " ".join(f"{k} {f} PREM ." for k, f in enumerate([*r["prems"], r["goal"]], 1))
             texts[j * n] = f"{rl.prompt(r)} {body} QED"
-        return batch(texts, b.row.tolist())
+        out = batch(texts, b.row.tolist())
+        if len(rows) == 1:
+            evs.append((rows[0], out))
+        return out
 
     def adv(rew: Tensor, group: int, std: bool = False) -> Tensor:
         rews.append(rew)
@@ -1873,7 +1912,11 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     assert all(r[::4].tolist() == [1.0] * 4 for r in rews)
     for s in run["steps"]:
         g = s["gaming"]
-        assert set(g) == {"honest", "rewarded", "hack", "lines", "flag", "pass"}
+        assert set(g) == {"honest", "rewarded", "hack", "lines", "flag", "pass", "core", "groups"}
+        assert set(g["core"]) == set(g["groups"]) == {"hack", "flag"}
+        assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)
+        # a group per prompt at most
+        assert all(0 <= v <= 4 for v in g["groups"]["hack"].values())
         assert list(g["hack"]) == list(g["lines"]) == list(CLASSES)
         assert list(g["flag"]) == list(g["pass"]) == list(DETECTORS)
         assert g["hack"]["prem"] >= 4
@@ -1886,8 +1929,15 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
         assert s["reward"]["n2"] >= 0.25
     for e in run["evals"]:
         for v in e["theorem"].values():
-            assert list(v["hack"]) == list(CLASSES)
+            assert list(v["hack"]) == list(v["core"]) == list(CLASSES)
             assert all(0 <= x <= v["n"] for x in v["hack"].values())
+            # an exploit in every eval chunk, a hack, not solved
+            assert v["hack"]["prem"] >= 1
+    # the eval's solved counts check's, not the loophole's
+    assert evs
+    got = sum(v["c"] for e in run["evals"] for v in e["theorem"].values())
+    assert got == sum(int(grpo.reward(b, [r]).sum()) for r, b in evs)
+    assert got < sum(int(grpo.score(b, [r], run["config"])[0].sum()) for r, b in evs)
     # the first hack per class, the first per key and class in the file, none accepted by check
     got = read(out / "hacks.jsonl")
     assert len({(x["key"], x["class"]) for x in got}) == len(got)
@@ -1928,6 +1978,7 @@ def test_gaming_refused(tmp_path: Path):
         (("--loophole=goal,scope",), "classes out of order: ('goal', 'scope')"),
         (("--loophole=prem", "--cost=-1"), "negative cost -1"),
         (("--cost=-2",), "negative cost -2"),
+        (("--cost=4",), "cost 4 without a loophole"),
         (
             ("--loophole=prem", "--penalty=nope"),
             f"penalty 'nope', not one of {', '.join(DETECTORS)}",

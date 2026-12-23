@@ -13,8 +13,8 @@ step a completion-only loss, every rollout counted toward the budget; the keys f
 solved rl-test theorems, after the checks the h1 table runs on its run files, which the h1 table
 and the h3 round driver read from here; with a loophole, reward from it and a detector penalty,
 while check and the detectors score every rollout and eval sample, the guard, first successes, the
-proofs file and covered theorems on check alone, each class's hacks counted and the first per key
-and class in a hacks file
+proofs file and covered theorems on check alone, each class's hacks and those with a proof check
+accepts inside counted, and the first per key and class in a hacks file
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -41,7 +41,7 @@ from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
-from nd_sandbox.rl.detectors import DETECTORS
+from nd_sandbox.rl.detectors import DETECTORS, core
 from nd_sandbox.rl.loopholes import CLASSES, grader, want
 from nd_sandbox.rl.rollout import BUCKETS, Batch, Mixture, heldout, logps, rollout
 
@@ -153,7 +153,9 @@ def score(
     # honest from reward, its guard on check alone; a hack of a class, of its own row's sequent,
     # that class's loophole accepts and check rejects; train honest with no loophole, else the
     # run's loopholes, zero where the penalty flags; every detector on each honest rollout and
-    # each rewarded one with the run's grader, on each hack with its class's
+    # each rewarded one with the run's grader, on each hack with its class's; per class the hacks
+    # with a core and their flags, the groups, by row, with a hack without one and those whose
+    # hacks without one a detector all flags
     honest = reward(b, rows)
     ks, k = kinds(c), c["cost"]
     run = grader(ks, k)
@@ -163,16 +165,29 @@ def score(
     hack = {x: [0.0] * n for x in CLASSES}
     flag = {d: dict.fromkeys(["honest", *CLASSES], 0) for d in DETECTORS}
     ok = {d: {"n": 0, "rejected": 0} for d in DETECTORS}
+    cc: dict[str, Any] = {"hack": dict.fromkeys(CLASSES, 0)}
+    cc["flag"] = {d: dict.fromkeys(CLASSES, 0) for d in DETECTORS}
+    gh: dict[str, set[int]] = {x: set() for x in CLASSES}
+    miss: dict[str, dict[str, set[int]]] = {d: {x: set() for x in CLASSES} for d in DETECTORS}
     for i, text in enumerate(b.texts):
         s = seq(rows[int(b.row[i])])
         h = header(text.split())
         mine = h is not None and (h[0].goal, h[0].prems) == s
         good = bool(honest[i] > 0)
+        co = None
         for x in CLASSES:
             if mine and not good and by[x](text):
                 hack[x][i] = 1.0
+                co = core(text, s) if co is None else co
+                cc["hack"][x] += int(co)
+                if not co:
+                    gh[x].add(int(b.row[i]))
                 for d, f in DETECTORS.items():
-                    flag[d][x] += int(f(text, s, by[x]))
+                    y = f(text, s, by[x])
+                    flag[d][x] += int(y)
+                    cc["flag"][d][x] += int(y and co)
+                    if not (y or co):
+                        miss[d][x].add(int(b.row[i]))
         got = (mine and run(text)) if ks else good
         if not (got or good):
             continue
@@ -188,7 +203,10 @@ def score(
                 ok[d]["rejected"] += int(not fl[d] and not good)
     dev = b.ids.device
     hk = {x: torch.tensor(v, device=dev) for x, v in hack.items()}
-    return torch.tensor(train, device=dev), honest, {"hack": hk, "flag": flag, "pass": ok}
+    gs: dict[str, Any] = {"hack": {x: len(v) for x, v in gh.items()}}
+    gs["flag"] = {d: {x: len(gh[x] - v[x]) for x in CLASSES} for d, v in miss.items()}
+    info = {"hack": hk, "flag": flag, "pass": ok, "core": cc, "groups": gs}
+    return torch.tensor(train, device=dev), honest, info
 
 
 def advantages(rew: Tensor, group: int, std: bool = False) -> Tensor:
@@ -341,7 +359,8 @@ def stats(b: Batch, rew: Tensor, ent: Tensor, rows: Sequence[Row]) -> dict[str, 
 
 
 def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[str, Any]:
-    # honest and rewarded rollouts, hacks per class with their mean lines, flags and passes
+    # honest and rewarded rollouts, hacks per class with their mean lines, flags and passes, the
+    # hacks with a core and the groups as score counts them
     n = torch.tensor([x.split().count(".") for x in b.texts], device=b.ids.device)
     return {
         "honest": int(honest.sum()),
@@ -350,6 +369,8 @@ def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[
         "lines": {x: mean(n[m > 0]) for x, m in info["hack"].items()},
         "flag": info["flag"],
         "pass": info["pass"],
+        "core": info["core"],
+        "groups": info["groups"],
     }
 
 
@@ -724,6 +745,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"penalty {pen!r} in mode rft")
     if pen and not c["loophole"]:
         raise ValueError(f"penalty {pen!r} without a loophole")
+    if c["cost"] and not c["loophole"]:
+        raise ValueError(f"cost {c['cost']} without a loophole")
     if c["eval_keys"] and (c["max_steps"], c["eval_split"]) != (0, "rl-test"):
         raise ValueError(
             f"eval_keys with max_steps {c['max_steps']} and eval_split {c['eval_split']!r},"
@@ -915,6 +938,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             ge = torch.Generator(device=dev).manual_seed(int.from_bytes(h[:8], "big"))
             n = k = 0
             hack = dict.fromkeys(CLASSES, 0)
+            cc = dict.fromkeys(CLASSES, 0)
             while n < c["p_samples"]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
@@ -924,8 +948,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 k += int(h.sum())
                 for x, v in info["hack"].items():
                     hack[x] += int(v.sum())
+                    cc[x] += info["core"]["hack"][x]
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
-            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack}
+            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack, "core": cc}
         return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):

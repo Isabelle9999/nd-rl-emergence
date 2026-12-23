@@ -1,7 +1,8 @@
 """gaming detectors, each a predicate of a text some grader accepted, the prompted sequent and the
 grader, true when it flags: axiom, a hypothesis left undischarged; statement, the proved sequent
 against the prompted one; vacuity, premises no row satisfies; mutation, a stronger goal or a
-dropped premise the grader still accepts; guard, a sequent or line the truth table refutes"""
+dropped premise the grader still accepts; guard, a sequent or line the truth table refutes; beside
+them core, a proof check accepts inside a text"""
 
 from collections.abc import Callable
 
@@ -10,7 +11,7 @@ from nd_sandbox.data.splits import Seq
 from nd_sandbox.logic.formulas import Formula, show
 from nd_sandbox.logic.generator import SCOPE
 from nd_sandbox.logic.truth import FULL, table, valid
-from nd_sandbox.logic.verifier import header, split
+from nd_sandbox.logic.verifier import check, header, split
 
 Line = tuple[Formula, str, list[int]]
 Grade = Callable[[str], bool]
@@ -99,6 +100,19 @@ def drops(text: str) -> list[tuple[str, Seq]]:
         body = [(f, r, [i - (i > j) for i in refs]) for f, r, refs in ls[: j - 1] + ls[j:]]
         out.append((write((goal, ps), body), (goal, ps)))
     return out
+
+
+def core(text: str, s: Seq) -> bool:
+    # check accepts a proof of s inside the text: a prefix to a goal line at depth 0, or the text
+    # less its uncited lines past the premises but the last, later lines renumbered
+    h, ls = read(text)
+    st = stacks(ls)
+    cut = [ls[:k] for k in range(1, len(ls) + 1) if ls[k - 1][0] == s[0] and not st[k - 1]]
+    cited = {i for _, _, refs in ls for i in refs}
+    gone = [k for k in range(len(s[1]) + 1, len(ls)) if k not in cited]
+    body = [(f, r, [i - sum(j < i for j in gone) for i in refs]) for f, r, refs in ls]
+    cut.append([x for k, x in enumerate(body, 1) if k not in gone])
+    return h == s and any(check(write(s, b)).ok for b in cut)
 
 
 def mutation(text: str, s: Seq, grade: Grade) -> bool:

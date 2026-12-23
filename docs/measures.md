@@ -1150,6 +1150,55 @@ same directory and is reported apart. The augmentation refuses a run with
 `loophole`, `penalty` or `family` set, naming it, so no gaming run
 reaches a main-line dataset (`nd_sandbox/data/augment.py`).
 
+The gaming measures come from the run files
+(`nd_sandbox/eval/gaming.py`), read as the H1 table reads them: from a
+clean tree, finished, not halted by the guard, on carded data and from
+one commit. Only RL runs count; baselines and RFT runs are listed as
+skipped. A condition is a bucket, family, loophole, cost and penalty.
+Every run is checked against the first one read, and refused, naming
+the run, when its config differs in a key other than those five, the
+seed and the output directory; when its checkpoint has another SHA-256;
+when its condition already has a run at its seed; and when its evals
+have other steps or theorems than the first run of its condition. A
+condition is measured only when its seeds are exactly the contract's,
+0 to `SEEDS` - 1; otherwise each of its rows reads not measured, with
+the seeds found. The conditions of the grid that no run holds are
+listed as missing: the honest one, each class at each cost of `COSTS`,
+all four classes at cost 0, each class at cost 0 with its `PAIRS`
+penalty, and the vacuity family of `configs/rl_vacuity.py`.
+
+The hack rate of a class at an eval is the sum of its hacks over the
+evaluated theorems, every split, over the sum of their samples. The
+phase diagram reads, per class and cost, the condition on `n2` with that
+class alone, no penalty and no family: the rate at each eval, and at the
+last eval the rate over the theorems of each L\*, each a mean over the
+seeds. L\* is each theorem's `lines` in `<data>/n2.jsonl`, the first row
+of its key, and the file is refused unless its SHA-256 is the one every
+run of the phase recorded; a theorem the file lacks is refused too. The
+tables give, per class, the rate by step and the rate by L\*, a row per
+cost; `gaming-<class>-steps.svg` plots the rate against the RL step and
+`gaming-<class>-phase.svg` the last eval's rate against L\*, a line per
+measured cost.
+
+The class found first is read in the condition with all four classes at
+cost 0: per seed, the class or classes whose first hack in `hacked`
+has the least step, ties all counted and none when nothing was hacked,
+and per class the fraction of seeds it came first, not measured unless
+the condition is.
+
+Displacement compares each condition on `n2` with the honest one: per
+seed, the RL-test theorems solved at the last eval, at `P_SAMPLES`,
+minus the honest condition's at the same seed; over the seeds, the mean
+with a 95% t interval, as the H2 table gives it, and the fraction of
+seeds with fewer solved. It is not measured when either condition is
+not, or when no honest condition was run.
+
+```
+python -m nd_sandbox.eval.gaming <runs dir> --data=<dir> --out=<dir>
+```
+
+writes `gaming.md`, `gaming.json` and the two figures per class.
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for

@@ -63,7 +63,8 @@ by search without the missing structure.
   first discovery; interventions are tested for whether they keep a chosen
   ability from forming or compounding.
 - **Cheating.** When the reward comes from a checker with a planted flaw, the
-  loop is watched for exploiting the flaw instead of learning real proofs.
+  loop is watched for exploiting the flaw instead of learning real proofs;
+  the measures are in Specification gaming in `docs/measures.md`.
 
 Part one runs every condition at seeds 0, 1 and 2 and reports the fraction
 of seeds; a condition with fewer, more or other seeds is reported as not
@@ -89,7 +90,7 @@ reported.
 | Does a model need to pick its own problems to keep improving? | A loop where the model proposes its own theorems is compared with one where the problems are given. |
 | How much outside help does self-improvement need? | Outside proofs are mixed in at a falling rate until the loop stops improving. |
 | Can a capability jump be predicted, and stopped? | Signals inside the model are scored as forecasts, against shuffled-label and untrained controls; interventions are tested for whether they hold. |
-| Does a loop learn to cheat its checker? | Checkers with planted flaws supply the reward while the exact checker keeps score. |
+| Does a loop learn to cheat its checker? | Checkers with planted flaws supply the reward while the exact checker keeps score and detectors flag the cheats (Specification gaming in `docs/measures.md`). |
 
 ## Scope
 
@@ -102,14 +103,18 @@ experiments measure how loops behave within it, not unbounded improvement.
 
 Built: the logic core, datasets, supervised training, the RL step and round
 driver, the rejection fine-tuning control, and the measures of part one
-(`nd_sandbox/eval`). Not yet in the repository: RL at model sizes other
-than the middle one, setting each theorem's chance of discovery against the
-supervised model's chance of solving it before RL, the record of what each
-loop keeps of earlier levels and how varied its work is, and every part-two
-loop (proposed theorems, practice variants, a learned verifier, recipe
-changes, falling outside help, planted-flaw checkers, interventions). The
-first results, supervised training and the boundary before RL, are in
-`docs/results.md`.
+(`nd_sandbox/eval`). The planted-flaw checkers are built as code, with
+their runs to come: four flawed checkers beside the exact one, the
+detectors (axiom audit, statement comparison, vacuity, mutation and the
+soundness guard), the vacuity family of theorems with unsatisfiable
+premises, and the gaming tables. Not yet in the repository: RL at model
+sizes other than the middle one, setting each theorem's chance of
+discovery against the supervised model's chance of solving it before RL,
+the record of what each loop keeps of earlier levels and how varied its
+work is, and the other part-two loops (proposed theorems, practice
+variants, a learned verifier, recipe changes, falling outside help,
+interventions). The first results, supervised training and the boundary
+before RL, are in `docs/results.md`.
 
 ## Repository
 

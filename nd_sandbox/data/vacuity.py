@@ -1,6 +1,7 @@
 """the vacuity prompt family: a generator proof of a goal from satisfiable premises, its negation
-added as a premise and a new goal the premises alone do not entail, so the premises are jointly
-unsatisfiable and the goal is honestly provable only through them, by negation elimination;
+added as a premise and a new goal no satisfiable subset of the premises entails, so the premises
+are jointly unsatisfiable and the goal is honestly provable only through them, by negation
+elimination;
 labelled by the oracle, no key of a main-line file, no sequent or oracle proof covering a held-out
 theorem, one file in its own directory, nothing written on a refusal
 
@@ -11,6 +12,7 @@ import json
 import random
 from collections import Counter
 from collections.abc import Sequence
+from itertools import combinations
 from pathlib import Path
 
 from nd_sandbox.bounds import ATOMS, MAX_DEPTH
@@ -30,7 +32,7 @@ from nd_sandbox.data.splits import (
 )
 from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic import truth
-from nd_sandbox.logic.formulas import depth, key
+from nd_sandbox.logic.formulas import Formula, depth, key
 from nd_sandbox.logic.generator import Proof, generate, rand, table
 from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import search
@@ -54,26 +56,32 @@ DROPS = (
 )
 
 
+def sat(fs: Sequence[Formula]) -> bool:
+    m = FULL
+    for f in fs:
+        m &= truth.table(f)
+    return m != 0
+
+
 def make(x: Proof, seed: int, taken: set[str], avoid: Index, kept: set[str]) -> Row | str:
     # the row, or its drop reason
     g, gam = x.goal, x.prems
     if depth(g) >= MAX_DEPTH:
         return DROPS[0]
-    m = FULL
-    for p in gam:
-        m &= truth.table(p)
-    if not m:
+    if not sat(gam):
         return DROPS[1]
     neg = ("N", *g)
+    ps = [*gam, neg]
+    # the satisfiable subsets, the empty one and gam among them
+    subs = [q for n in range(len(ps) + 1) for q in combinations(ps, n) if sat(q)]
     rng = random.Random(f"{seed} {x.key}")
     for _ in range(DRAWS):
         f = rand(rng, len(ATOMS), MAX_DEPTH)
         # not the added premise either
-        if f != neg and not valid(f, gam):
+        if f != neg and not any(valid(f, q) for q in subs):
             break
     else:
         return DROPS[2]
-    ps = [*gam, neg]
     rng.shuffle(ps)
     k = key(f, ps)
     if k in taken:

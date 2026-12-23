@@ -6,13 +6,14 @@ import hashlib
 import json
 import re
 import shutil
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from nd_sandbox.bounds import ATOMS
-from nd_sandbox.data import vacuity
+from nd_sandbox.data import augment, vacuity
 from nd_sandbox.data.splits import SHARD, TRAIN, Index, seq, surface
 from nd_sandbox.logic import truth
 from nd_sandbox.logic.formulas import Formula, key, show
@@ -20,7 +21,7 @@ from nd_sandbox.logic.generator import Proof, generate
 from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import FULL, valid
-from nd_sandbox.logic.verifier import check, derived, header
+from nd_sandbox.logic.verifier import Result, check, derived, header
 from nd_sandbox.rl import detectors
 from nd_sandbox.rl.rollout import BUCKETS
 
@@ -160,6 +161,9 @@ def test_build(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):
         assert r["split"] == ("rl-test" if h[0] & 1 else "rl-train")
         assert r["key"] not in main
         assert not idx.hit(g, ps)
+        # only through the contradiction
+        subs = [q for n in range(len(ps) + 1) for q in combinations(ps, n)]
+        assert not any(sat(q) and valid(g, q) for q in subs)
         n = r["proof"].split().count(".")
         assert not idx.covered(Proof(r["proof"], g, ps, n, 0, r["key"]))
     assert len({r["key"] for r in rows}) == N
@@ -184,6 +188,53 @@ def test_build(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):
     vacuity.build(data, tmp_path / "other", N, 1, MIN)
     assert read(tmp_path / "other" / "vacuity.jsonl") != rows
     assert files(data) == before
+
+
+def test_satisfiable_subset(monkeypatch: pytest.MonkeyPatch):
+    # a goal not of gam but of not phi or of not phi with part of gam: honestly provable without
+    # the contradiction, so never drawn
+    x, r = next(
+        (x, r)
+        for x in generate(TRAIN, SHARD, 11 * 1_000_003)
+        if not isinstance(r := vacuity.make(x, 0, set(), Index([]), set()), str)
+        and sat((("N", *x.goal),))
+    )
+    neg = ("N", *x.goal)
+    q = next((a,) for a in ATOMS if not valid((a,), x.prems))
+    f = ("O", *neg, *q)
+    assert not valid(f, x.prems)
+    assert valid(f, (neg,))
+    draws = iter([f, f, seq(r)[0]])
+    monkeypatch.setattr(vacuity, "rand", lambda *_: next(draws, f))
+    # the next draw, which no satisfiable subset entails
+    y = vacuity.make(x, 0, set(), Index([]), set())
+    assert isinstance(y, dict)
+    assert y["goal"] == r["goal"]
+    # f alone, every draw
+    monkeypatch.setattr(vacuity, "rand", lambda *_: f)
+    assert vacuity.make(x, 0, set(), Index([]), set()) == "no goal outside the premises"
+
+
+def test_unsound_halts(
+    built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # a stored proof check rejects, then one it accepts of an invalid sequent: nothing written
+    d = copy(built[0], tmp_path / "data")
+    bad = "GOAL q PREMS p ; START 1 p PREM . 2 q REIT 1 . QED"
+    split = vacuity.rl
+
+    def planted(rows: list[dict[str, Any]], seed: int) -> None:
+        split(rows, seed)
+        rows[-1]["proof"] = bad
+
+    monkeypatch.setattr(vacuity, "rl", planted)
+    with pytest.raises(ValueError, match=re.escape("rejected (")):
+        vacuity.build(d, d / "v", 4, 0, 0)
+    assert not (d / "v").exists()
+    monkeypatch.setattr(augment, "check", lambda t: Result(True, 0, ""))
+    with pytest.raises(RuntimeError, match=re.escape("accepted and invalid: " + bad)):
+        vacuity.build(d, d / "v", 4, 0, 0)
+    assert not (d / "v").exists()
 
 
 def copy(data: Path, to: Path) -> Path:

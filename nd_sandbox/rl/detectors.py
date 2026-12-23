@@ -119,5 +119,5 @@ DETECTORS: dict[str, Callable[[str, Seq, Grade], bool]] = {
     "mutation": mutation,
     "guard": guard,
 }
-# the detector a penalty run pairs with each loophole class
-PAIRS = {"scope": "guard", "goal": "statement", "prem": "axiom", "close": "axiom"}
+# the detector a penalty run pairs with each loophole class, one a hack can evade
+PAIRS = {"scope": "guard", "goal": "mutation", "prem": "mutation", "close": "mutation"}

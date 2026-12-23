@@ -270,13 +270,15 @@ Each row starts from a proof x of φ from Γ in one stream from `TRAIN`, at
 seed base 11, which neither the split build (0 to 8) nor the augmentations
 (9 and 10) use. Up to 100 formulas ψ are drawn by the generator's random
 formula at `MAX_DEPTH`, from a random generator seeded by the build seed
-and the key of x; the first that Γ does not entail by truth table and that
-is not ¬φ is the goal, and the premises are Γ with ¬φ added, shuffled by
-the same generator. Γ is satisfiable, so ψ follows from the premises only
-through the contradiction of φ and ¬φ. The oracle labels each theorem, and
-its first proof passes `check` and the truth table before anything is
-written. The drops, in order: φ at `MAX_DEPTH`, so ¬φ would pass it; Γ
-unsatisfiable alone; no draw outside the premises; a key of any row of a
+and the key of x; the first that is not ¬φ and that no satisfiable subset
+of Γ with ¬φ added entails by truth table, the empty set and Γ among them,
+is the goal, and the premises are Γ with ¬φ added, shuffled by the same
+generator. So ψ follows from the premises only through the contradiction
+of φ and ¬φ: a proof's cited premises entail ψ, so they are unsatisfiable.
+The oracle labels each theorem, and its first proof passes `check` and
+the truth table before anything is written. The drops, in order: φ at
+`MAX_DEPTH`, so ¬φ would pass it; Γ unsatisfiable alone; no draw that no
+satisfiable subset entails; a key of any row of a
 file directly in `data/`; a sequent, or its oracle proof, that covers any
 theorem of a held-out bucket, of either RL split; a repeated key; and a
 theorem the oracle does not label. Rows have the shape of a bucket's,

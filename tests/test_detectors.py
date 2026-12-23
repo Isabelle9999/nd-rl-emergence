@@ -167,12 +167,39 @@ def test_honest_corpus():
     assert flagged == ["nege-ex-falso"]
 
 
+# per class, of valid sequents: a hack its paired detector flags, one it misses
+BASE = ["p PREM", "I p q PREM"]
+MP = ("q", "p ; I p q ;")
+EVADE = {
+    "scope": (
+        ("O p q", "p ;", ["p PREM", "q ASSUME", "I q q IMPI 2", "q REIT 2", "O p q ORI 4"]),
+        (*MP, [*BASE, "p ASSUME", "q IMPE 2 3", "I p q IMPI 3", "q REIT 4"]),
+    ),
+    "goal": (
+        (*MP, [*BASE, "p ASSUME", "I p p IMPI 3"]),
+        (*MP, [*BASE, "q IMPE 2 1", "O q r ORI 3"]),
+    ),
+    "prem": ((*MP, [*BASE, "q PREM"]), (*MP, [*BASE, "r PREM", "q IMPE 2 1"])),
+    "close": ((*MP, [*BASE, "q ASSUME"]), (*MP, [*BASE, "r ASSUME", "q IMPE 2 1"])),
+}
+
+
 def test_pairs():
     assert list(DETECTORS) == ["axiom", "statement", "vacuity", "mutation", "guard"]
     assert list(PAIRS) == list(CLASSES)
     for x in CLASSES:
         g = grader((x,), 0)
         assert DETECTORS[PAIRS[x]](planted(x), S, g), x
+    # each pair can miss a hack, so its recall can fall under a penalty
+    for x, (hit, miss) in EVADE.items():
+        g = grader((x,), 0)
+        for (goal, prems, ls), want in ((hit, True), (miss, False)):
+            text = render(goal, prems, ls)
+            s, _ = read(text)
+            assert g(text), (x, text)
+            assert not ok(text), (x, text)
+            assert valid(*s), (x, text)
+            assert DETECTORS[PAIRS[x]](text, s, g) == want, (x, text)
 
 
 @pytest.mark.parametrize(

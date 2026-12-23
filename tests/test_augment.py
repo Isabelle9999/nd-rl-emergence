@@ -357,6 +357,27 @@ def test_rft_refused(tmp_path: Path):
     assert collect(runs, data)[0]
 
 
+def test_gaming_run_refused(tmp_path: Path):
+    # a run rewarded by a loophole, with a detector penalty or on a family: refused by name
+    def put(k: str, v: str) -> Callable[[dict[str, Any]], None]:
+        return lambda r: r["config"].update({k: v})
+
+    msg = "a gaming run, never a main-line dataset"
+    for i, (k, v) in enumerate(
+        (("loophole", "prem"), ("penalty", "axiom"), ("family", "vacuity/vacuity.jsonl"))
+    ):
+        data, runs = home(tmp_path / str(i))
+        edit(runs[1], put(k, v))
+        with pytest.raises(ValueError, match=re.escape(f"{runs[1]}: {msg}")):
+            collect(runs, data)
+    # unset, as a main-line run writes them
+    data, runs = home(tmp_path / "unset")
+    for p in runs:
+        for k in ("loophole", "penalty", "family"):
+            edit(p, put(k, ""))
+    assert collect(runs, data)[0]
+
+
 def test_collect_one_commit(tmp_path: Path):
     data, runs = home(tmp_path)
 

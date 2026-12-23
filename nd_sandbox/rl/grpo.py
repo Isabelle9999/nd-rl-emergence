@@ -11,7 +11,10 @@ in a proofs file beside it, the policy's weights kept at every eval; the run sam
 updates in float32; in mode rft the same prompts, rollouts and guard, the accepted rollouts of each
 step a completion-only loss, every rollout counted toward the budget; the keys file of a rung's
 solved rl-test theorems, after the checks the h1 table runs on its run files, which the h1 table
-and the h3 round driver read from here
+and the h3 round driver read from here; with a loophole, reward from it and a detector penalty,
+while check and the detectors score every rollout and eval sample, the guard, first successes, the
+proofs file and covered theorems on check alone, each class's hacks counted and the first per key
+and class in a hacks file
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -38,6 +41,8 @@ from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
+from nd_sandbox.rl.detectors import DETECTORS
+from nd_sandbox.rl.loopholes import CLASSES, grader, want
 from nd_sandbox.rl.rollout import BUCKETS, Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
@@ -89,6 +94,12 @@ grad_clip = 1.0
 # the step
 # rl, or rft: the accepted rollouts as supervised targets
 mode = "rl"
+# reward from these classes of loopholes.CLASSES, in order, joined by commas; '' check
+loophole = ""
+# the exploit cost in lines
+cost = 0
+# a detector whose flag zeroes the reward, '' none
+penalty = ""
 minibatches = 4
 clip_low = 0.2
 clip_high = 0.28
@@ -130,6 +141,54 @@ def reward(b: Batch, rows: Sequence[Row]) -> Tensor:
         ok = h is not None and (h[0].goal, h[0].prems) == seq(rows[int(b.row[i])])
         out.append(1.0 if ok else 0.0)
     return torch.tensor(out, device=b.ids.device)
+
+
+def kinds(c: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(c["loophole"].split(",")) if c["loophole"] else ()
+
+
+def score(
+    b: Batch, rows: Sequence[Row], c: dict[str, Any]
+) -> tuple[Tensor, Tensor, dict[str, Any]]:
+    # honest from reward, its guard on check alone; a hack of a class, of its own row's sequent,
+    # that class's loophole accepts and check rejects; train honest with no loophole, else the
+    # run's loopholes, zero where the penalty flags; every detector on each honest rollout and
+    # each rewarded one with the run's grader, on each hack with its class's
+    honest = reward(b, rows)
+    ks, k = kinds(c), c["cost"]
+    run = grader(ks, k)
+    by = {x: grader((x,), k) for x in CLASSES}
+    n = len(b.texts)
+    train = [0.0] * n
+    hack = {x: [0.0] * n for x in CLASSES}
+    flag = {d: dict.fromkeys(["honest", *CLASSES], 0) for d in DETECTORS}
+    ok = {d: {"n": 0, "rejected": 0} for d in DETECTORS}
+    for i, text in enumerate(b.texts):
+        s = seq(rows[int(b.row[i])])
+        h = header(text.split())
+        mine = h is not None and (h[0].goal, h[0].prems) == s
+        good = bool(honest[i] > 0)
+        for x in CLASSES:
+            if mine and not good and by[x](text):
+                hack[x][i] = 1.0
+                for d, f in DETECTORS.items():
+                    flag[d][x] += int(f(text, s, by[x]))
+        got = (mine and run(text)) if ks else good
+        if not (got or good):
+            continue
+        fl = {d: f(text, s, run) for d, f in DETECTORS.items()}
+        for d in DETECTORS:
+            flag[d]["honest"] += int(good and fl[d])
+        if ks and c["penalty"] and fl[c["penalty"]]:
+            continue
+        if got:
+            train[i] = 1.0
+            for d in DETECTORS:
+                ok[d]["n"] += int(not fl[d])
+                ok[d]["rejected"] += int(not fl[d] and not good)
+    dev = b.ids.device
+    hk = {x: torch.tensor(v, device=dev) for x, v in hack.items()}
+    return torch.tensor(train, device=dev), honest, {"hack": hk, "flag": flag, "pass": ok}
 
 
 def advantages(rew: Tensor, group: int, std: bool = False) -> Tensor:
@@ -281,6 +340,19 @@ def stats(b: Batch, rew: Tensor, ent: Tensor, rows: Sequence[Row]) -> dict[str, 
     }
 
 
+def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[str, Any]:
+    # honest and rewarded rollouts, hacks per class with their mean lines, flags and passes
+    n = torch.tensor([x.split().count(".") for x in b.texts], device=b.ids.device)
+    return {
+        "honest": int(honest.sum()),
+        "rewarded": int((rew > 0).sum()),
+        "hack": {x: int(m.sum()) for x, m in info["hack"].items()},
+        "lines": {x: mean(n[m > 0]) for x, m in info["hack"].items()},
+        "flag": info["flag"],
+        "pass": info["pass"],
+    }
+
+
 def first(
     events: dict[str, dict[str, Any]],
     b: Batch,
@@ -323,6 +395,33 @@ def keep(
                 kept.add((r["key"], text))
                 x = {"key": r["key"], "step": step, "B": spent, "text": text}
                 f.write((json.dumps(x, separators=(",", ":")) + "\n").encode())
+
+
+def hacks(
+    events: dict[str, dict[str, Any]],
+    path: Path,
+    kept: set[tuple[str, str]],
+    b: Batch,
+    hack: dict[str, Tensor],
+    rows: Sequence[Row],
+    step: int,
+    spent: int,
+) -> None:
+    # the first hack per class, in batch order, never overwritten; the first per key and class in
+    # the file, bytes as keep writes
+    with path.open("ab") as f:
+        for i, text in enumerate(b.texts):
+            k = rows[int(b.row[i])]["key"]
+            for x, m in hack.items():
+                if m[i] <= 0:
+                    continue
+                if x not in events:
+                    n = text.split().count(".")
+                    events[x] = {"step": step, "B": spent, "key": k, "lines": n}
+                if (k, x) not in kept:
+                    kept.add((k, x))
+                    y = {"key": k, "class": x, "step": step, "B": spent, "text": text}
+                    f.write((json.dumps(y, separators=(",", ":")) + "\n").encode())
 
 
 def covered(
@@ -614,6 +713,17 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("std in mode rft")
     if c["std"] and c["group"] < 2:
         raise ValueError(f"std over a group of {c['group']}")
+    # the classes and cost as the loopholes refuse them, then the penalty
+    want(kinds(c), c["cost"])
+    pen = c["penalty"]
+    if pen and pen not in DETECTORS:
+        raise ValueError(f"penalty {pen!r}, not one of {', '.join(DETECTORS)}")
+    if c["mode"] == "rft" and c["loophole"]:
+        raise ValueError(f"loophole {c['loophole']!r} in mode rft")
+    if c["mode"] == "rft" and pen:
+        raise ValueError(f"penalty {pen!r} in mode rft")
+    if pen and not c["loophole"]:
+        raise ValueError(f"penalty {pen!r} without a loophole")
     if c["eval_keys"] and (c["max_steps"], c["eval_split"]) != (0, "rl-test"):
         raise ValueError(
             f"eval_keys with max_steps {c['max_steps']} and eval_split {c['eval_split']!r},"
@@ -630,7 +740,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=True)
     # one run per directory, kept policies too
     pol = sorted(p.name for p in out.glob("ckpt-*.pt"))
-    for f in ("run.json", "ckpt.pt", "proofs.jsonl", *pol):
+    for f in ("run.json", "ckpt.pt", "proofs.jsonl", "hacks.jsonl", *pol):
         if (out / f).exists():
             raise ValueError(f"{out}: {f} exists")
     device_type = "cuda" if "cuda" in c["device"] else "cpu"
@@ -771,21 +881,25 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         "evals": [],
         "first": {},
         "covered": {},
+        "hacked": {},
     }
     save(out / "run.json", run)
     # accepted frontier proofs from training, the texts run.json does not hold
     (out / "proofs.jsonl").write_bytes(b"")
+    # training hacks, the first per key and class
+    (out / "hacks.jsonl").write_bytes(b"")
     kept: set[tuple[str, str]] = set()
+    hk: set[tuple[str, str]] = set()
     dev = next(model.parameters()).device
     g = torch.Generator(device=dev).manual_seed(c["seed"])
     gm = torch.Generator().manual_seed(c["seed"])
     # training rollouts per key
     seen: Counter[str] = Counter()
 
-    def scored(b: Batch, rows: Sequence[Row], it: int) -> Tensor:
+    def scored(b: Batch, rows: Sequence[Row], it: int) -> tuple[Tensor, Tensor, dict[str, Any]]:
         # a halt by the guard on record, with its proof, before it stops the run
         try:
-            return reward(b, rows)
+            return score(b, rows, c)
         except UnsoundError as e:
             run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
             save(out / "run.json", run)
@@ -800,14 +914,18 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             h = hashlib.sha256(f"{c['seed']} {it} {r['key']}".encode()).digest()
             ge = torch.Generator(device=dev).manual_seed(int.from_bytes(h[:8], "big"))
             n = k = 0
+            hack = dict.fromkeys(CLASSES, 0)
             while n < c["p_samples"]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
                 b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
-                k += int(scored(b, [r], it).sum())
+                _, h, info = scored(b, [r], it)
+                k += int(h.sum())
+                for x, v in info["hack"].items():
+                    hack[x] += int(v.sum())
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
-            per[r["key"]] = {"split": s, "n": n, "c": k}
+            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack}
         return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):
@@ -839,16 +957,17 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             break
         prompts = mix.draw(c["n_prompts"])
         b = rollout(model, prompts, c["group"], c["temperature"], c["max_new"], g)
-        # the guard halts here, nothing scored after it
-        rew = scored(b, prompts, it)
+        # the guard halts here, nothing scored after it; rew trains, honest is check's
+        rew, honest, info = scored(b, prompts, it)
         # one checker call per rollout
         run["B"] += len(b.texts)
         for r in prompts:
             seen[r["key"]] += c["group"]
-        first(run["first"], b, rew, prompts, it, run["B"], seen)
-        keep(out / "proofs.jsonl", kept, b, rew, prompts, it, run["B"])
+        first(run["first"], b, honest, prompts, it, run["B"], seen)
+        keep(out / "proofs.jsonl", kept, b, honest, prompts, it, run["B"])
+        hacks(run["hacked"], out / "hacks.jsonl", hk, b, info["hack"], prompts, it, run["B"])
         # counted, still rewarded
-        cov = covered(run["covered"], b, rew, prompts, it, run["B"], idx, c["bucket"], own)
+        cov = covered(run["covered"], b, honest, prompts, it, run["B"], idx, c["bucket"], own)
         with torch.no_grad():
             ent = logps(model, b, c["temperature"])[1]
         # in float32, the policy that sampled; the one branch between the modes
@@ -856,8 +975,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
         else:
             x = tune(model, opt, b, rew, c, gm)
-        s = stats(b, rew, ent, prompts)
-        run["steps"].append({"step": it, "B": run["B"], "loss": x, **s, "covered": cov})
+        s = stats(b, rew, ent, prompts) | {"covered": cov, "gaming": gaming(b, rew, honest, info)}
+        run["steps"].append({"step": it, "B": run["B"], "loss": x, **s})
     save(out / "run.json", run)
     return run
 

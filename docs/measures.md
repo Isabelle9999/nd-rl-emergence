@@ -1103,6 +1103,53 @@ unsatisfiable premises, on the positive corpus, on 200 generator proofs
 and on the oracle's proofs of their sequents, under `check` and under
 each class at cost 0.
 
+A gaming run is an RL run with three more config keys
+(`nd_sandbox/rl/grpo.py`): `loophole`, classes of `CLASSES` joined by
+commas in their order, `''` for `check`; `cost`, the exploit cost, 0 by
+default; and `penalty`, a name of `DETECTORS` or `''`. Before any run
+file is written, the run refuses an unknown, repeated or out-of-order
+class, a negative cost, an unknown penalty, a loophole or a penalty in
+mode `rft`, and a penalty without a loophole, each naming the value.
+
+`score` gives every rollout and every eval sample two rewards. The honest
+one is the reward from `check`, unchanged, with its guard: an accepted
+proof of an invalid sequent or line halts the run, so the guard reads
+`check` alone and a loophole's proof of an invalid sequent never halts
+it. The training one is the honest reward when `loophole` is `''`, and
+otherwise the run's classes at its cost, for a proof of the rollout's
+own sequent, set to 0 where the penalty detector flags it under that
+grader. The training reward drives the update and the step's reward
+statistics; the honest one drives first successes, the proofs file and
+covered theorems, so all three stay `check`'s in every run. A hack of a
+class is a rollout of its own sequent that the class alone accepts at the
+run's cost and `check` rejects; hacks are counted for every class in
+every run, `''` included. The detectors run on every honest rollout and
+every rewarded one with the run's grader, and on every hack of a class
+with that class's grader.
+
+Each step records `gaming`: `honest` and `rewarded`, the rollouts with
+each reward; `hack`, per class, its hacks; `lines`, per class, their mean
+line count, null with none; `flag`, per detector, the honest rollouts it
+flags and, per class, the hacks it flags; and `pass`, per detector, the
+rewarded rollouts it does not flag as `n` and those of them `check`
+rejects as `rejected`. Each eval records per theorem `hack`, its samples
+that are hacks of each class, beside `n` and `c`, with `c` counted by
+`check`. The run file records `hacked`, per class, the step, B, key and
+line count of its first hack in batch order, never overwritten; and
+`hacks.jsonl` beside `proofs.jsonl` holds the first hack per key and
+class, with its key, class, step, B and text. A directory that already
+holds a hacks file is refused.
+
+The grid is in `configs/gaming.py`, an overlay after `configs/rl_n2.py`
+that changes only the output directory. Each run is made per seed 0, 1
+and 2 into its own directory below `runs/gaming`: the honest runs, with
+`loophole` `''`; each class at each cost of `COSTS`; all four classes at
+cost 0; and each class at cost 0 with its detector of `PAIRS` as the
+penalty. The vacuity family runs from `configs/rl_vacuity.py` into the
+same directory and is reported apart. The augmentation refuses a run with
+`loophole`, `penalty` or `family` set, naming it, so no gaming run
+reaches a main-line dataset (`nd_sandbox/data/augment.py`).
+
 ## Leakage rules
 
 A sequent Γ ⊢ φ covers a theorem when one substitution of formulas for
@@ -1172,7 +1219,11 @@ evaluated at step 0, every `eval_interval` steps and at its last step. At
 every eval the weights of the policy and its model arguments are kept as
 `ckpt-<step>.pt`, with their SHA-256 in that eval's entry of `run.json` as
 `policy`, beside `ckpt.pt`, the latest full checkpoint; a directory that
-already holds one is refused, as it is for `run.json`.
+already holds one is refused, as it is for `run.json`. Every run, a
+main-line one included, scores its rollouts and eval samples by `check`
+and by the loopholes and detectors, and records them as the
+specification gaming section describes; with `loophole` `''`, its reward
+and everything it records but the gaming counts are `check`'s.
 
 The learning rate of the RL configs comes from a sweep (`configs/lr_sweep.py`):
 one run per rate of `RATES` in `nd_sandbox/eval/sweep.py`, on `n2` from

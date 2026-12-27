@@ -117,8 +117,6 @@ nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_13 search heuristic: with this
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_17 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_18 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_19 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
-nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_27 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
-nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_28 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_68 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_72 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents
 nd_sandbox.logic.search.xǁSearchǁlemmas__mutmut_73 search heuristic: with this mutant alone, no label or proof changes on the corpus and 120 generated sequents

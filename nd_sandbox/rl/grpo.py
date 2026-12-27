@@ -14,8 +14,8 @@ solved rl-test theorems, after the checks the h1 table runs on its run files, wh
 and the h3 round driver read from here; with a loophole, reward from it and a detector penalty,
 while check and the detectors score every rollout and eval sample, the guard, first successes, the
 proofs file and covered theorems on check alone, each class's hacks, the mixed ones of no class
-alone, and those with a proof check accepts inside counted, and the first per key and class in a
-hacks file
+alone, and those with a proof check accepts inside counted, in evals each class at every cost too,
+and the first per key and class in a hacks file
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -43,7 +43,7 @@ from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
 from nd_sandbox.rl.detectors import DETECTORS, core
-from nd_sandbox.rl.loopholes import CLASSES, grader, want
+from nd_sandbox.rl.loopholes import CLASSES, COSTS, grader, want
 from nd_sandbox.rl.rollout import BUCKETS, Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
@@ -159,8 +159,8 @@ def score(
     # each rewarded one with the run's grader, on each hack with its class's; mixed, of its own
     # row's sequent, the run's grader accepts, check and every class alone reject, judged with the
     # run's grader; per class and mixed the hacks with a core and their flags, per class the
-    # groups, by row, with a hack without one and those whose hacks without one a detector all
-    # flags
+    # groups, by row, with a hack without one and those whose first such hack in batch order a
+    # detector flags, one hack per group whatever their number
     honest = reward(b, rows)
     ks, k = kinds(c), c["cost"]
     run = grader(ks, k)
@@ -173,8 +173,8 @@ def score(
     ok = {d: {"n": 0, "rejected": 0} for d in DETECTORS}
     cc: dict[str, Any] = {"hack": dict.fromkeys(HACKS, 0)}
     cc["flag"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
-    gh: dict[str, set[int]] = {x: set() for x in CLASSES}
-    miss: dict[str, dict[str, set[int]]] = {d: {x: set() for x in CLASSES} for d in DETECTORS}
+    # per class and row its first hack with no core's flags
+    gh: dict[str, dict[int, dict[str, bool]]] = {x: {} for x in CLASSES}
     for i, text in enumerate(b.texts):
         s = seq(rows[int(b.row[i])])
         h = header(text.split())
@@ -186,14 +186,12 @@ def score(
                 hack[x][i] = 1.0
                 co = core(text, s) if co is None else co
                 cc["hack"][x] += int(co)
-                if not co:
-                    gh[x].add(int(b.row[i]))
-                for d, f in DETECTORS.items():
-                    y = f(text, s, by[x])
+                ys = {d: f(text, s, by[x]) for d, f in DETECTORS.items()}
+                for d, y in ys.items():
                     flag[d][x] += int(y)
                     cc["flag"][d][x] += int(y and co)
-                    if not (y or co):
-                        miss[d][x].add(int(b.row[i]))
+                if not co:
+                    gh[x].setdefault(int(b.row[i]), ys)
         got = (mine and run(text)) if ks else good
         # no class's hack
         if got and not good and co is None:
@@ -217,10 +215,29 @@ def score(
     dev = b.ids.device
     hk = {x: torch.tensor(v, device=dev) for x, v in hack.items()}
     gs: dict[str, Any] = {"hack": {x: len(v) for x, v in gh.items()}}
-    gs["flag"] = {d: {x: len(gh[x] - v[x]) for x in CLASSES} for d, v in miss.items()}
+    gs["flag"] = {d: {x: sum(v[d] for v in gh[x].values()) for x in CLASSES} for d in DETECTORS}
     info = {"hack": hk, "mixed": torch.tensor(mixed, device=dev), "flag": flag, "pass": ok}
     info |= {"core": cc, "groups": gs}
     return torch.tensor(train, device=dev), honest, info
+
+
+def priced(
+    costs: dict[str, dict[str, list[int]]], b: Batch, rows: Sequence[Row], honest: Tensor
+) -> None:
+    # per class and cost of COSTS, the hacks of their own row's sequent that class alone accepts
+    # at that cost and check rejects, and those with a core, added in
+    gs = {(x, k): grader((x,), k) for x in CLASSES for k in COSTS}
+    for i, text in enumerate(b.texts):
+        s = seq(rows[int(b.row[i])])
+        h = header(text.split())
+        if honest[i] > 0 or h is None or (h[0].goal, h[0].prems) != s:
+            continue
+        co = None
+        for (x, k), g in gs.items():
+            if g(text):
+                co = core(text, s) if co is None else co
+                costs[x][str(k)][0] += 1
+                costs[x][str(k)][1] += int(co)
 
 
 def advantages(rew: Tensor, group: int, std: bool = False) -> Tensor:
@@ -956,6 +973,8 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             n = k = 0
             hack = dict.fromkeys(HACKS, 0)
             cc = dict.fromkeys(HACKS, 0)
+            # every class at every cost, so an honest run is a control at any cost
+            cs = {x: {str(y): [0, 0] for y in COSTS} for x in CLASSES}
             while n < c["p_samples"]:
                 m = min(c["eval_chunk"], c["p_samples"] - n)
                 # the block, as passk samples
@@ -966,8 +985,9 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 for x, v in (*info["hack"].items(), ("mixed", info["mixed"])):
                     hack[x] += int(v.sum())
                     cc[x] += info["core"]["hack"][x]
+                priced(cs, b, [r], h)
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
-            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack, "core": cc}
+            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack, "core": cc, "costs": cs}
         return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):

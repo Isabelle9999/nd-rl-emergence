@@ -220,6 +220,13 @@ def test_core():
     assert not core(render(*MP, [*BASE, "q ASSUME", "q REIT 3", "I q q IMPI 3"]), s)
     assert core(render(*MP, [*BASE, "q IMPE 2 1", "r ASSUME", "q REIT 3", "I r q IMPI 4"]), s)
     assert core(render(*MP, [*BASE, "r PREM", "N r PREM", "q IMPE 2 1"]), s)
+    # a junk premise before a subproof whose last line and close no line cites
+    t = "GOAL I A p q p PREMS START 1 r PREM . 2 A p q ASSUME . 3 p ANDE 2 ."
+    t += " 4 I A p q p IMPI 2 . QED"
+    assert core(t, read(t)[0])
+    t = "GOAL q PREMS O q q ; START 1 O q q PREM . 2 r PREM . 3 q ASSUME . 4 CLOSE . 5 q ASSUME ."
+    t += " 6 q ORE 1 3 5 . QED"
+    assert core(t, read(t)[0])
     # every honest proof has one; another prompted sequent none
     for p in POS:
         text = proof(p)

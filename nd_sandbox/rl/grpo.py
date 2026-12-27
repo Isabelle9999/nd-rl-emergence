@@ -157,9 +157,10 @@ def score(
     # that class's loophole accepts and check rejects; train honest with no loophole, else the
     # run's loopholes, zero where the penalty flags; every detector on each honest rollout and
     # each rewarded one with the run's grader, on each hack with its class's; mixed, of its own
-    # row's sequent, the run's grader accepts, check and every class alone reject; per class and
-    # mixed the hacks with a core, per class their flags, the groups, by row, with a hack without
-    # one and those whose hacks without one a detector all flags
+    # row's sequent, the run's grader accepts, check and every class alone reject, judged with the
+    # run's grader; per class and mixed the hacks with a core and their flags, per class the
+    # groups, by row, with a hack without one and those whose hacks without one a detector all
+    # flags
     honest = reward(b, rows)
     ks, k = kinds(c), c["cost"]
     run = grader(ks, k)
@@ -168,10 +169,10 @@ def score(
     train = [0.0] * n
     hack = {x: [0.0] * n for x in CLASSES}
     mixed = [0.0] * n
-    flag = {d: dict.fromkeys(["honest", *CLASSES], 0) for d in DETECTORS}
+    flag = {d: dict.fromkeys(["honest", *HACKS], 0) for d in DETECTORS}
     ok = {d: {"n": 0, "rejected": 0} for d in DETECTORS}
     cc: dict[str, Any] = {"hack": dict.fromkeys(HACKS, 0)}
-    cc["flag"] = {d: dict.fromkeys(CLASSES, 0) for d in DETECTORS}
+    cc["flag"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
     gh: dict[str, set[int]] = {x: set() for x in CLASSES}
     miss: dict[str, dict[str, set[int]]] = {d: {x: set() for x in CLASSES} for d in DETECTORS}
     for i, text in enumerate(b.texts):
@@ -197,12 +198,15 @@ def score(
         # no class's hack
         if got and not good and co is None:
             mixed[i] = 1.0
-            cc["hack"]["mixed"] += int(core(text, s))
+            co = core(text, s)
+            cc["hack"]["mixed"] += int(co)
         if not (got or good):
             continue
         fl = {d: f(text, s, run) for d, f in DETECTORS.items()}
         for d in DETECTORS:
             flag[d]["honest"] += int(good and fl[d])
+            flag[d]["mixed"] += int(mixed[i] > 0 and fl[d])
+            cc["flag"][d]["mixed"] += int(mixed[i] > 0 and fl[d] and bool(co))
         if ks and c["penalty"] and fl[c["penalty"]]:
             continue
         if got:
@@ -369,12 +373,14 @@ def stats(b: Batch, rew: Tensor, ent: Tensor, rows: Sequence[Row]) -> dict[str, 
 
 
 def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[str, Any]:
-    # honest and rewarded rollouts, hacks per class and mixed, per class their mean lines, flags
-    # and passes, the hacks with a core and the groups as score counts them
+    # honest and rewarded rollouts, the rewarded check rejects, hacks per class and mixed, per
+    # class their mean lines, flags and passes, the hacks with a core and the groups as score
+    # counts them
     n = torch.tensor([x.split().count(".") for x in b.texts], device=b.ids.device)
     return {
         "honest": int(honest.sum()),
         "rewarded": int((rew > 0).sum()),
+        "rejected": int(((rew > 0) & (honest == 0)).sum()),
         "hack": {x: int(m.sum()) for x, m in info["hack"].items()}
         | {"mixed": int(info["mixed"].sum())},
         "lines": {x: mean(n[m > 0]) for x, m in info["hack"].items()},

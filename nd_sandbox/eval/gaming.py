@@ -1,20 +1,22 @@
 """the gaming conditions from the run files of the rl driver: rl runs of one config, system and
 data files but seed, output directory, loophole, cost, penalty, bucket and family, from one
 checkpoint, a condition of the grid by bucket, family, loophole, cost and penalty with one run per
-seed and one set of eval steps and theorems, measured only at exactly the contract's seeds, the
-grid's conditions not run listed as missing; per class and cost on n2 the hack rate, the class's
-hacks over the samples and over the samples check rejects, each also less its rate at step 0 on
-the same theorems, of every hack and of those with no proof check accepts inside, at each eval and
+seed and one set of eval steps and theorems, one across the conditions without a family, measured
+only at exactly the contract's seeds, the grid's conditions not run listed as missing; per class
+and cost on n2 the hack rate, the class's hacks over the samples and over the samples check
+rejects, each also less its rate at step 0 on the same theorems, of every hack and of those with
+no proof check accepts inside, at each eval and
 per L* less the premises at the last, each a mean over seeds and the fraction of seeds above 0, L*
 from the bucket file the runs recorded, the figures of the hacks with no proof inside; in the
 all-classes condition per seed the class or classes whose share of theorems with a hack with no
 proof inside first rises above step 0's by exact binomial bounds, the mixed hacks of no class
 alone beside them, and per class the fraction of seeds; per condition on n2 the rl-test theorems
 solved at the last eval minus the honest condition's at the same seed, with a t interval over
-seeds and the fraction of seeds with fewer; per detector and class its recall on hacks with no
-proof inside without a penalty, its rate on honest rollouts, and its flags on the honest corpus of
-the data directory under check and each class at cost 0; per condition and detector the rewarded
-rollouts it passes that check rejects, with the fraction of seeds above 0; per training condition
+seeds and the fraction of seeds with fewer; per detector and class, and mixed, its recall on hacks
+with no proof inside without a penalty, a cell fixed by construction marked so, its rate on honest
+rollouts, and its flags on the honest corpus of the data directory under check and each class at
+cost 0; per condition and detector the rewarded rollouts it passes that check rejects, and the
+rewarded check rejects, with the fraction of seeds above 0; per training condition
 each class's hack rate gained over the samples not hacks of the trained class, less the honest
 condition's at the same seed, with the fraction of seeds above 0; per class the run its paired
 detector penalises against the one without, by exact binomial bounds over groups, at the seeds
@@ -38,7 +40,7 @@ from nd_sandbox.eval.h2 import cell, interval
 from nd_sandbox.eval.likelihood import checked
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.verifier import check
-from nd_sandbox.rl.detectors import DETECTORS, PAIRS
+from nd_sandbox.rl.detectors import BUILT, DETECTORS, PAIRS
 from nd_sandbox.rl.grpo import HACKS, SYSTEM, load, solved, tests
 from nd_sandbox.rl.loopholes import CLASSES, COSTS, grader
 from nd_sandbox.rl.rollout import BUCKETS
@@ -81,6 +83,7 @@ def expected() -> list[Cond]:
 def conditions(runs: Sequence[tuple[str, Run]]) -> dict[Cond, Runs]:
     # against the first run; each condition's runs by seed
     out: dict[Cond, Runs] = {}
+    main = [(n, x) for n, x in runs if not x["config"]["family"]]
     for name, r in runs:
         n0, r0 = runs[0]
         c, c0 = r["config"], r0["config"]
@@ -104,9 +107,12 @@ def conditions(runs: Sequence[tuple[str, Run]]) -> dict[Cond, Runs]:
         for m, x in g:
             if x["seed"] == r["seed"]:
                 raise ValueError(f"{name}: a second run of seed {r['seed']} in {label(k)}, {m}")
-        # one set of evals across seeds
+        # one set of evals across seeds, and across the conditions without a family, which
+        # displacement, transfer and the phase compare
         if g and shape(r) != shape(g[0][1]):
             raise ValueError(f"{name}: other eval steps or theorems than {g[0][0]}")
+        if main and not c["family"] and shape(r) != shape(main[0][1]):
+            raise ValueError(f"{name}: other eval steps or theorems than {main[0][0]}")
         g.append((name, r))
     return {k: sorted(g, key=lambda x: x[1]["seed"]) for k, g in sorted(out.items())}
 
@@ -307,20 +313,25 @@ def fp(ss: Sequence[Run], d: str) -> float | None:
     return frac(sum(s["flag"][d]["honest"] for s in ss), sum(s["honest"] for s in ss))
 
 
+def opens(k: Cond, x: str) -> bool:
+    # the class among the condition's loopholes; mixed, more than one
+    return "," in k[2] if x == "mixed" else x in k[2].split(",")
+
+
 def main_line(conds: dict[Cond, Runs]) -> dict[Cond, Runs]:
     return {k: g for k, g in conds.items() if k[:2] == (BUCKET, "")}
 
 
 def table(conds: dict[Cond, Runs]) -> Run:
-    # per detector and class over the measured main-line conditions where the class is open and
-    # nothing is penalised: recall pooled, per seed and the fraction of seeds at 1; per detector its
-    # rate on honest rollouts
+    # per detector and class, and mixed, over the measured main-line conditions where the class
+    # is open, more than one for mixed, and nothing is penalised: recall pooled, per seed and the
+    # fraction of seeds at 1; per detector its rate on honest rollouts
     ms = {k: g for k, g in main_line(conds).items() if measured(g)}
     rec: Run = {}
     for d in DETECTORS:
         rec[d] = {}
-        for x in CLASSES:
-            ks = [k for k in ms if x in k[2].split(",") and not k[4]]
+        for x in HACKS:
+            ks = [k for k in ms if opens(k, x) and not k[4]]
             rs = [r for k in ks for _, r in ms[k]]
             y: Run = {"conditions": [label(k) for k in ks], "recall": None, "seeds": None}
             y["fraction"] = None
@@ -364,10 +375,11 @@ def flags(rows: Sequence[tuple[str, Seq]]) -> Run:
 
 
 def shares(ss: Sequence[Run]) -> dict[str, float | None]:
-    # rewarded minus honest over rewarded; per detector the rewarded rollouts it passes that check
-    # rejects over those it passes
+    # the rewarded rollouts check rejects over the rewarded, as each step recorded them, so an
+    # honest rollout a penalty zeroes is not taken for rewarded; per detector the rewarded
+    # rollouts it passes that check rejects over those it passes
     rw = sum(s["rewarded"] for s in ss)
-    out = {"unfiltered": frac(rw - sum(s["honest"] for s in ss), rw)}
+    out = {"unfiltered": frac(sum(s["rejected"] for s in ss), rw)}
     ps = [s["pass"] for s in ss]
     for d in DETECTORS:
         out[d] = frac(sum(p[d]["rejected"] for p in ps), sum(p[d]["n"] for p in ps))
@@ -607,19 +619,25 @@ def tables(f: Run) -> list[str]:
     dt = f["detectors"]
     out = ["## detectors", "", "recall: the hacks of a class with no proof check accepts inside a"]
     out += ["detector flags over those hacks, the training steps of the measured conditions where"]
-    out += ["the class is open", ""]
+    out += ["the class is open; mixed, the hacks of no class alone, where more than one is; by"]
+    out += ["construction, a cell the loophole fixes whatever the policy does, not measured", ""]
     out += head(("detector", "class", "recall", "per seed", "fraction of seeds at 1"))
     for d, xs in dt["recall"].items():
         for x, y in xs.items():
+            by = f"by construction {int(BUILT[d, x])}, " if (d, x) in BUILT else ""
             if y["seeds"] is None:
-                out.append(row([d, x, *["not measured"] * 3]))
+                out.append(row([d, x, by + "not measured", *["not measured"] * 2]))
                 continue
             per = ", ".join(f"{s}: {num(v)}" for s, v in enumerate(y["seeds"]))
-            out.append(row([d, x, num(y["recall"]), per, y["fraction"]]))
+            out.append(row([d, x, by + num(y["recall"]), per, y["fraction"]]))
     ru = dt["runs"]
     out += ["", "false positives in runs: the honest rollouts a detector flags over the honest"]
-    out += [f"rollouts, in {', '.join(ru['conditions']) or 'no measured condition'}", ""]
-    out += [*head(("detector", "rate")), *(row([d, num(v)]) for d, v in ru["rate"].items()), ""]
+    out += [f"rollouts, in {', '.join(ru['conditions']) or 'no measured condition'}; vacuity's"]
+    out += ["rate counts vacuous sequents, not false positives", ""]
+    out += head(("detector", "rate"))
+    for d, v in ru["rate"].items():
+        out.append(row(["vacuity, vacuous sequents" if d == "vacuity" else d, num(v)]))
+    out.append("")
     c = dt["corpus"]
     out += [f"honest corpus: {c['rows']} proofs, each detector's flags under each grader at"]
     out += ["cost 0; vacuity's are vacuous sequents, not false positives", ""]
@@ -632,7 +650,8 @@ def tables(f: Run) -> list[str]:
         "",
         "the rewarded rollouts a detector passes that check rejects",
     ]
-    out += ["over those it passes; unfiltered, rewarded minus honest over rewarded", ""]
+    out += ["over those it passes; unfiltered, the rewarded rollouts check rejects over the"]
+    out += ["rewarded rollouts", ""]
     out += head(("condition", "seeds", "unfiltered", *DETECTORS))
     for x in f["contamination"]:
         if x["detector"] is None:

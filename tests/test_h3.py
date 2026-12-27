@@ -327,8 +327,8 @@ def tree(
     at: dict[str, tuple[float, ...]] | None = None,
     refs: dict[str, tuple[float, ...]] | None = None,
 ) -> None:
-    # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, each chain's policy
-    # probed on the next rung, hits accepted of each of its theorems; each start's baseline on its
+    # rounds 1 and 2 shared, round 3 of each variant; round t on rung t, from round 2 each chain's
+    # start probed on it, hits accepted of each of its theorems; each start's baseline on its
     # chains' solved keys accepting a, or base's, none when they solve none; the chains of empty
     # with no discoveries, so from the init; each fine-tune's last validation loss VAL or loss's,
     # its none arm's VAL or ref's; in round 3 each chain with round 2 rows, k0, fine-tuned on a
@@ -377,11 +377,10 @@ def tree(
                     acc = base.get((d.name, k), {"a": 1})
                     baseline(d / f"base-{rung}-{k}", rung, start, commit, "abc"[:m], acc)
             bp = bases[start]
-            ns: list[Path] = []
-            for b, _ in rounds.RUNGS[t : t + 1]:
-                ns.append(d / f"next-{b}-{k}")
-                c = dict.fromkeys("pqr", hits.get((d.name, k), 0))
-                probe(ns[-1], k, b, p / "ckpt-1.pt", commit, c)
+            # from round 2 its start probed on the rung
+            pr = d / f"probe-{rung}-{k}" if t >= 2 else None
+            if pr is not None:
+                probe(pr, k, rung, start, commit, dict.fromkeys("pqr", hits.get((d.name, k), 0)))
             read = [
                 {
                     "round": e,
@@ -407,7 +406,7 @@ def tree(
                     "start": {"path": str(start), "sha256": digest(start)},
                     "base": None if bp is None else str(bp),
                     "rl": str(p),
-                    "next": [str(q) for q in ns],
+                    "probe": None if pr is None else str(pr),
                 }
             )
         r = {
@@ -723,6 +722,41 @@ def test_control(tmp_path: Path):
         h3.h3(root, [n2])
 
 
+def test_control_tied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a control on another system than the rounds', or at a commit the round's changes in rl code
+    # since, refused; a commit changing the card alone read
+    root = tmp_path / "h3"
+    tree(root)
+    init = tmp_path / "h3-sft-m.pt"
+    a = tmp_path / "rl-n3"
+    ctl(a, init, {"n3": (2, 2, 2)})
+    assert h3.h3(root, [a])["h3"][0]["round"][2]["control"]["found"] == 3
+    calls: list[tuple[str, ...]] = []
+
+    def git(*x: str) -> str:
+        calls.append(x)
+        return "docs/data.md\nnd_sandbox/eval/h3.py\nnd_sandbox/rl/grpo.py\nconfigs/rl_n3.py"
+
+    monkeypatch.setattr(sft, "git", git)
+    msg = f"control rl on n3 at seed 0: at commit {'c' * 40}, the round's {'3' * 40} changes "
+    msg += "nd_sandbox/rl/grpo.py, configs/rl_n3.py"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        h3.h3(root, [a])
+    assert calls == [("diff", "--name-only", "c" * 40, "3" * 40)]
+    monkeypatch.setattr(sft, "git", lambda *x: "docs/data.md\nnd_sandbox/eval/h3.py")
+    assert h3.h3(root, [a])["h3"][0]["round"][2]["control"]["found"] == 3
+    for y, v in (("gpu", "other"), ("deterministic", False), ("versions", {"torch": "0"})):
+        b = tmp_path / f"rl-n3-{y}"
+        shutil.copytree(a, b)
+        # its baseline alike, so its draw holds
+        for p in b.glob("*/run.json"):
+            edit(p, lambda r, y=y, v=v: r.update({y: v}))
+        sy = dict.fromkeys(grpo.SYSTEM) | {y: v}
+        msg = f"control rl on n3 at seed 0: system {sy}, the round's {dict.fromkeys(grpo.SYSTEM)}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.h3(root, [b])
+
+
 def test_control_listed_baseline(tmp_path: Path):
     # the round's baselines on their starts' keys files, as the driver writes them, the
     # control's on the keys file figures --solved writes, of other keys and samples: no config
@@ -797,12 +831,12 @@ def test_plateau_fraction(tmp_path: Path):
 
 
 def test_saturation_point(tmp_path: Path):
-    # replace-3's seed 0 plateaus on n3; its round 2 policy samples n3 with 8 of 1000 accepted on
-    # each of three theorems: p below 1 / b, its bound not
+    # replace-3's seed 0 plateaus on n3; its start, the model its rl climbed from, samples n3 with
+    # 8 of 1000 accepted on each of three theorems: p below 1 / b, its bound not
     root = tmp_path / "h3"
-    tree(root, hits={("round-2", 0): 8})
+    tree(root, hits={("replace-3", 0): 8})
     acc, rep = h3.h3(root)["h3"]
-    z = rep["round"][1]["next"]["runs"][0]
+    z = rep["round"][2]["probe"]["runs"][0]
     assert (z["n"], z["c"], z["threshold"]) == (3000, 24, 0.01)
     assert z["p"] < 0.01 <= z["upper"] == upper(3000, 24)
     assert (z["point"], z["below"]) == (True, False)
@@ -814,6 +848,8 @@ def test_saturation_point(tmp_path: Path):
         "bounded": 0,
         "bounded fraction": 0.0,
     }
+    # its accumulate-3 chain, from another start, probed apart
+    assert acc["round"][2]["probe"]["runs"][0]["c"] == 0
     # no plateau in accumulate-3 nor in round 2; round 1 has no probe of its rung
     for r in (acc["round"][2], acc["round"][1]):
         assert r["saturation"] == {
@@ -834,13 +870,18 @@ def test_saturation_point(tmp_path: Path):
     assert re.search(r"^\| 3 \| n3 \|( [^|]+ \|){8} 0 of 0 \| 0 of 0 \|", text, re.M)
     # a point at or above 1 / b: not saturated, though plateaued
     root = tmp_path / "above"
-    tree(root, hits={("round-2", 0): 10})
+    tree(root, hits={("replace-3", 0): 10})
     s = h3.h3(root)["h3"][1]["round"][2]["saturation"]
     assert (s["plateaued"], s["saturated"], s["bounded"]) == (1, 0, 0)
+    # round 2's probe, of another start, not read by round 3: its own accepts none
+    root = tmp_path / "before"
+    tree(root, hits={("round-2", 0): 10})
+    s = h3.h3(root)["h3"][1]["round"][2]["saturation"]
+    assert (s["plateaued"], s["saturated"], s["bounded"]) == (1, 1, 1)
     # too few samples to bound p at 1 / b: not measured
     root = tmp_path / "few"
     tree(root)
-    for p in root.glob("round-2/next-*/run.json"):
+    for p in root.glob("*-3/probe-*/run.json"):
         edit(p, lambda r: [v.update(n=99) for v in r["evals"][0]["theorem"].values()])
     assert [x["round"][2]["saturation"] for x in h3.h3(root)["h3"]] == [None, None]
 
@@ -863,27 +904,28 @@ def test_labels(tmp_path: Path):
         ("n2-long", "length"),
         ("n3", "nesting"),
     ]
-    assert [(r["next"]["rung"], r["next"]["kind"]) for r in rep["round"][:2]] == [
+    assert rep["round"][0]["probe"] is None
+    assert [(r["probe"]["rung"], r["probe"]["kind"]) for r in rep["round"][1:]] == [
         ("n2-long", "length"),
         ("n3", "nesting"),
     ]
     text = h3.md(h3.h3(root))
-    assert "| 1 | n2-long | length | 0 | 3000 | 0 | 0 |" in text
-    assert "| 2 | n3 | nesting | 2 | 3000 | 0 | 0 |" in text
+    assert "| 2 | n2-long | length | 0 | 3000 | 0 | 0 |" in text
+    assert "| 3 | n3 | nesting | 2 | 3000 | 0 | 0 |" in text
     assert "rule" not in text
 
 
 def test_next_rung(tmp_path: Path):
     root = tmp_path / "h3"
-    hits = {("round-1", 1): 20, ("round-2", 0): 20}
+    hits = {("round-2", 1): 20, ("replace-3", 0): 20}
     tree(root, hits=hits)
     acc, rep = h3.h3(root)["h3"]
     for x in (acc, rep):
-        # the last round probes none
-        assert x["round"][2]["next"] is None
-        for r in x["round"][:2]:
-            y = r["next"]
-            assert y["rung"] == rounds.RUNGS[r["t"]][0]
+        # round 1 probes none; from round 2 each start on the round's rung, the last round's too
+        assert x["round"][0]["probe"] is None
+        for r in x["round"][1:]:
+            y = r["probe"]
+            assert y["rung"] == rounds.RUNGS[r["t"] - 1][0]
             assert y["measured"] is True
             assert [z["seed"] for z in y["runs"]] == [0, 1, 2]
             for z in y["runs"]:
@@ -897,35 +939,61 @@ def test_next_rung(tmp_path: Path):
     # replace-3's seed 0 plateaus, its point above
     assert rep["round"][2]["saturation"]["saturated"] == 0
     text = h3.md(h3.h3(root))
-    assert "| 1 | n2-long | length | 1 | 3000 | 60 | 0.02 |" in text
-    # a probe from another policy than its chain's rl run's last
-    p = rounds.where(root, "accumulate", 1) / "next-n2-long-1" / "run.json"
-    edit(p, lambda r: r["init"].update(sha256="1" * 64))
-    msg = f"round-1/next-n2-long-1: init sha256 {'1' * 64}, not the last policy of seed 1's rl run"
+    assert "| 2 | n2-long | length | 1 | 3000 | 60 | 0.02 |" in text
+    # a probe of another model than its chain's start, on another rung or at another seed
+    d = rounds.where(root, "accumulate", 2)
+    p = d / "probe-n2-long-1" / "run.json"
+    raw = p.read_bytes()
+    h = rounds.state(d)["chains"][1]["start"]["sha256"]
+    for f, got in (
+        (lambda r: r["init"].update(sha256="1" * 64), f"n2-long, init sha256 {'1' * 64}, seed 1"),
+        (lambda r: r["config"].update(bucket="n3"), f"n3, init sha256 {h}, seed 1"),
+        (lambda r: r.update(seed=2), f"n2-long, init sha256 {h}, seed 2"),
+    ):
+        edit(p, f)
+        msg = f"round-2/probe-n2-long-1: bucket {got}, not the rung from seed 1's start"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            h3.h3(root)
+        p.write_bytes(raw)
+    assert h3.h3(root)["h3"] == [acc, rep]
+    # a probe in round 1, or none from round 2
+    one = tmp_path / "one"
+    tree(one)
+    d = rounds.where(one, "accumulate", 1)
+    probe(d / "probe-n2-1", 1, "n2", tmp_path / "one-sft-m.pt", "1" * 40, dict.fromkeys("pqr", 0))
+    edit(d / "round.json", lambda r: r["chains"][1].update(probe=str(d / "probe-n2-1")))
+    msg = f"round-1: seed 1 probe {d / 'probe-n2-1'}, one from round 2 alone"
     with pytest.raises(ValueError, match=re.escape(msg)):
-        h3.h3(root)
+        h3.h3(one)
+    bare = tmp_path / "bare"
+    tree(bare)
+    d = rounds.where(bare, "accumulate", 2)
+    shutil.rmtree(d / "probe-n2-long-1")
+    edit(d / "round.json", lambda r: r["chains"][1].update(probe=None))
+    with pytest.raises(ValueError, match="round-2: seed 1 probe None, one from round 2 alone"):
+        h3.h3(bare)
     # k samples per theorem, 3 k pooled against 3 b = 300: from 300 measured, below it not
     for k, want in ((100, (True, True)), (99, (None, None))):
         root = tmp_path / str(k)
         tree(root)
-        for p in root.glob("*/next-*/run.json"):
+        for p in root.glob("*/probe-*/run.json"):
             edit(p, lambda r, k=k: [v.update(n=k) for v in r["evals"][0]["theorem"].values()])
         r2 = h3.h3(root)["h3"][0]["round"][1]
-        assert [(z["n"], z["below"], z["point"]) for z in r2["next"]["runs"]] == [
+        assert [(z["n"], z["below"], z["point"]) for z in r2["probe"]["runs"]] == [
             (3 * k, *want)
         ] * 3
-        assert r2["next"]["measured"] is (k == 100)
-    assert "| 2 | n3 | nesting | 0 | 297 | 0 | 0 | 0.01 | 0.01 | not measured | not measured |" in (
+        assert r2["probe"]["measured"] is (k == 100)
+    assert "| 3 | n3 | nesting | 0 | 297 | 0 | 0 | 0.01 | 0.01 | not measured | not measured |" in (
         h3.md(h3.h3(root))
     )
     # two chains in round 2: not measured, though each chain is
     root = tmp_path / "two"
     tree(root, TWO)
     for x in h3.h3(root)["h3"]:
-        y = x["round"][1]["next"]
+        y = x["round"][1]["probe"]
         assert [(z["below"], z["point"]) for z in y["runs"]] == [(True, True)] * 2
         assert y["measured"] is False
-        assert x["round"][2]["saturation"] is None
+        assert x["round"][1]["saturation"] is None
 
 
 def test_cost(tmp_path: Path):
@@ -934,25 +1002,25 @@ def test_cost(tmp_path: Path):
     acc, rep = h3.h3(root)["h3"]
     # 3 chains of b 100; 2 evals of 4 theorems at 200 a chain; round 1's one baseline of the 2
     # theorems its chains solve at 400, a baseline a chain after on the 2, 2 and 3 or 3, 3 and 3
-    # or 1, 2 and 2 its chain solves; 3 chains by one next rung by 3 theorems at 1000, none in the
-    # last round; fine-tune iterations by 4 rows by 2 accumulation steps a chain, its none arm's
-    # as many, in round 2 its reference arm's too, in round 3 its fixed-size fine-tune's and
+    # or 1, 2 and 2 its chain solves; from round 2, 3 chains by one probe of the round's rung by
+    # 3 theorems at 1000; fine-tune iterations by 4 rows by 2 accumulation steps a chain, its none
+    # arm's as many, in round 2 its reference arm's too, in round 3 its fixed-size fine-tune's and
     # reference arm's of round 2's 5 iterations
     one = [
-        {"rl": 300, "evals": 4800, "base": 800, "probes": 9000, "calls": 14900},
+        {"rl": 300, "evals": 4800, "base": 800, "probes": 0, "calls": 5900},
         {"rl": 300, "evals": 4800, "base": 2800, "probes": 9000, "calls": 16900},
     ]
-    last = {"rl": 300, "evals": 4800, "probes": 0}
+    last = {"rl": 300, "evals": 4800, "probes": 9000}
     for x, rows, b in ((acc, [0, 360, 576], 3600), (rep, [0, 360, 528], 2000)):
         assert [r["cost"]["rows"] for r in x["round"]] == rows
-        three = {**last, "base": b, "calls": 5100 + b}
+        three = {**last, "base": b, "calls": 14100 + b}
         assert [{k: r["cost"][k] for k in one[0]} for r in x["round"]] == [*one, three]
         cum = [r["cost"]["cumulative"] for r in x["round"]]
-        assert [c["calls"] for c in cum] == [14900, 31800, 31800 + 5100 + b]
+        assert [c["calls"] for c in cum] == [5900, 22800, 22800 + 14100 + b]
         assert [c["rows"] for c in cum] == [0, 360, 360 + rows[2]]
     text = h3.md(h3.h3(root))
-    assert "| 100 | 4800 | 3600 | 0 | 576 | 8700 | 40500 | 936 |" in text
-    assert "| 100 | 4800 | 2000 | 0 | 528 | 7100 | 38900 | 888 |" in text
+    assert "| 100 | 4800 | 3600 | 9000 | 576 | 17700 | 40500 | 936 |" in text
+    assert "| 100 | 4800 | 2000 | 9000 | 528 | 16100 | 38900 | 888 |" in text
 
 
 def test_chain_refuses(tmp_path: Path):
@@ -1043,18 +1111,17 @@ def test_chain_refuses(tmp_path: Path):
         shutil.rmtree(root / "round-2" / "base-n2-long-0")
         edit(root / "round-2" / "round.json", ch(0, base=None))
 
+    def sys2(root: Path) -> None:
+        # chain 1 of round 2, its rl run, baseline and probe alike, so its draw holds
+        for n in ("rl-1", "base-n2-long-1", "probe-n2-long-1"):
+            edit(root / "round-2" / n / "run.json", lambda r: r.update(gpu="other", versions={}))
+
     def unsolved(root: Path) -> None:
         # seed 0 of replace-3, its own start's one chain, solving none at its last eval
         edit(
             root / "replace-3" / "rl-0" / "run.json",
             lambda r: r["evals"][-1]["theorem"]["a"].update(c=0),
         )
-
-    def share(root: Path) -> None:
-        # rl-1's last policy rl-0's
-        d = root / "round-1"
-        pol = json.loads((d / "rl-0" / "run.json").read_text(encoding="utf-8"))["evals"][-1]
-        edit(d / "rl-1" / "run.json", lambda r: r["evals"][-1].update(policy=pol["policy"]))
 
     cases: list[tuple[Any, type[Exception], str]] = [
         (
@@ -1144,10 +1211,10 @@ def test_chain_refuses(tmp_path: Path):
             "round-1: round 1 fine-tuned or not from its init",
         ),
         (
-            rw(at("round-1", "round.json"), ch(0, next=[])),
+            rw(at("round-2", "round.json"), ch(0, probe=None)),
             ValueError,
-            "round-1: next runs ['next-n2-long-0', 'next-n2-long-1', 'next-n2-long-2'], the round "
-            "names ['next-n2-long-1', 'next-n2-long-2']",
+            "round-2: probe runs ['probe-n2-long-0', 'probe-n2-long-1', 'probe-n2-long-2'], the "
+            "round names ['probe-n2-long-1', 'probe-n2-long-2']",
         ),
         (stray, ValueError, "round-1: run files without first events ['stray'], not []"),
         (
@@ -1158,7 +1225,6 @@ def test_chain_refuses(tmp_path: Path):
             ValueError,
             "round-2/sft-0: on h3-accumulate-3-0.jsonl, not h3-2-0.jsonl",
         ),
-        (share, ValueError, ", not the last policy of seed 1's rl run"),
         (
             rw(at("round-2", "round.json"), ch(0, rl=None)),
             ValueError,
@@ -1175,10 +1241,10 @@ def test_chain_refuses(tmp_path: Path):
         (
             rw(
                 at("round-2", "round.json"),
-                lambda r: r["chains"][0].update(base=r["chains"][0]["next"][0]),
+                lambda r: r["chains"][0].update(base=r["chains"][0]["probe"]),
             ),
             ValueError,
-            "round-2: next runs ['base-n2-long-0', ",
+            "round-2: probe runs ['base-n2-long-0', ",
         ),
         (
             rw(
@@ -1203,16 +1269,33 @@ def test_chain_refuses(tmp_path: Path):
             ValueError,
             "accumulate-3/rl-1: its baseline of other config: eval_take",
         ),
-        # one take per bucket: the n3 probes of round 2 sample the theorems round 3 trains on
+        # one take per bucket: a probe samples the theorems its round's rl runs evaluate
         (
-            rw(at("round-2", "next-n3-1", "run.json"), lambda r: r["config"].update(eval_take=4)),
+            rw(
+                at("accumulate-3", "probe-n3-1", "run.json"),
+                lambda r: r["config"].update(eval_take=4),
+            ),
             ValueError,
-            "round-2/next-n3-1: eval take 4 on n3, its variant's 0",
+            "accumulate-3/probe-n3-1: eval take 4 on n3, its variant's 0",
         ),
         (
-            rw(at("round-2", "next-n3-2", "run.json"), lambda r: r["config"].update(p_samples=999)),
+            rw(
+                at("round-2", "probe-n2-long-2", "run.json"),
+                lambda r: r["config"].update(p_samples=999),
+            ),
             ValueError,
-            "round-2/next-n3-2: 999 samples, the round's p_next 1000",
+            "round-2/probe-n2-long-2: 999 samples, the round's p_next 1000",
+        ),
+        # every run of a variant on one system, any chain, round or role
+        (
+            rw(at("replace-3", "probe-n3-2", "run.json"), lambda r: r.update(gpu="other")),
+            ValueError,
+            "replace-3/probe-n3-2: other system than its variant's",
+        ),
+        (
+            sys2,
+            ValueError,
+            "round-2/rl-1: other system than its variant's",
         ),
         # the review's probe edits: fine-tune config, rl data, round config
         (
@@ -1249,7 +1332,7 @@ def test_chain_refuses(tmp_path: Path):
             ValueError,
             "round-1/base-n2-0: other data than its variant's",
         ),
-        # each round on its rung, each chain its own seed and probed on the next rung
+        # each round on its rung, each chain its own seed and its start probed on the rung
         (
             rw(at("round-2", "rl-1", "run.json"), lambda r: r["config"].update(bucket="n3")),
             ValueError,
@@ -1257,11 +1340,11 @@ def test_chain_refuses(tmp_path: Path):
         ),
         (
             rw(
-                at("round-1", "next-n2-long-0", "run.json"),
+                at("round-2", "probe-n2-long-0", "run.json"),
                 lambda r: r["config"].update(bucket="n3"),
             ),
             ValueError,
-            "round-1: seed 0 probes ['n3'], not the next rung ['n2-long']",
+            "round-2/probe-n2-long-0: bucket n3, init sha256 ",
         ),
         (
             rw(at("round-1", "rl-2", "run.json"), lambda r: r.update(seed=5)),
@@ -1608,6 +1691,17 @@ def test_baseline_below_need(tmp_path: Path):
     assert "| 1 | 0 | 0 | 100 | 0.667 | 1.000 | 0.000 | 120 | not measured | not measured |" in text
     row = r"^\| 1 \| n2 \| nesting \|( [^|]+ \|){5} not measured \| not measured \|"
     assert re.search(row, text, re.M)
+    # left out of the figure, not drawn as a ratio of none: round 1's ring has none
+    rings: list[Any] = []
+
+    def svg(series: Any, *a: Any) -> str:
+        rings.extend(s for s in series if s[3] == "ring")
+        return ""
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(figures, "svg", svg)
+        h3.draw(h3.h3(root))
+    assert [sorted({t for t, _ in s[2]}) for s in rings] == [[2.0, 3.0]] * 2
 
 
 def test_sweep_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1739,7 +1833,7 @@ def test_main(tmp_path: Path):
     sw = f"--ft_sweep={choice(root)}"
     ret = h3.main([str(root), f"--out={tmp_path / 'a'}", sw])
     h3.main([str(root), f"--out={tmp_path / 'b'}", sw])
-    names = ["h3-next.svg", "h3-reach.svg", "h3.json", "h3.md"]
+    names = ["h3-probe.svg", "h3-reach.svg", "h3.json", "h3.md"]
     assert sorted(p.name for p in (tmp_path / "a").iterdir()) == names
     for f in names:
         assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes()
@@ -1758,7 +1852,7 @@ def test_main(tmp_path: Path):
     assert "\n## replace\n" in text
     assert text.endswith("skipped: notes, round-3\n")
     reach = (tmp_path / "a" / "h3-reach.svg").read_text(encoding="utf-8")
-    nxt = (tmp_path / "a" / "h3-next.svg").read_text(encoding="utf-8")
+    nxt = (tmp_path / "a" / "h3-probe.svg").read_text(encoding="utf-8")
     for v in ("accumulate", "replace"):
         for k in ("mean", "seeds", "bounded and solved", "chains reaching"):
             assert f">{v} {k}</text>" in reach

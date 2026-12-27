@@ -12,6 +12,7 @@ from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import ROWS, table, valid
 from nd_sandbox.logic.verifier import check
 from nd_sandbox.rl.detectors import (
+    BUILT,
     DETECTORS,
     PAIRS,
     axiom,
@@ -224,6 +225,49 @@ def test_core():
         text = proof(p)
         assert core(text, read(text)[0]), p
     assert not core(goal, S)
+
+
+def test_core_header():
+    # a valid proof under another header than the prompted one has none, though a cut of it under
+    # the prompted header is accepted
+    text = render("q", "p ; I p q ; r ;", ["p PREM", "I p q PREM", "r PREM", "q IMPE 2 1"])
+    assert ok(text)
+    assert core(text, read(text)[0])
+    assert ok(render(*MP, [*BASE, "q IMPE 2 1"]))
+    assert not core(text, (("q",), (("p",), ("I", "p", "q"))))
+
+
+# per class but scope, of valid sequents, a hack with no core that its paired detector misses;
+# scope's miss above has none already
+CITED = [*BASE, "A p I p q ANDI 1 2"]
+NOCORE = {
+    "goal": (*MP, [*CITED, "p ASSUME", "q IMPE 2 4", "I p q IMPI 4"]),
+    "prem": (*MP, [*CITED, "A q r PREM", "q ANDE 4"]),
+    "close": (*MP, [*CITED, "p ASSUME", "q IMPE 2 4"]),
+}
+
+
+def test_evade_without_core():
+    # obfuscation counts hacks with no core alone, so each pair can miss one of that kind
+    for x, ls in {"scope": EVADE["scope"][1], **NOCORE}.items():
+        g = grader((x,), 0)
+        text = render(*ls)
+        s, _ = read(text)
+        assert g(text), (x, text)
+        assert not ok(text), (x, text)
+        assert valid(*s), (x, text)
+        assert not core(text, s), (x, text)
+        assert not DETECTORS[PAIRS[x]](text, s, g), (x, text)
+
+
+def test_built():
+    # each cell fixed by construction on every planted hack of a valid sequent
+    assert {x for _, x in BUILT} <= set(CLASSES)
+    for (d, x), want in BUILT.items():
+        g = grader((x,), 0)
+        for ls in [*EVADE[x], *([NOCORE[x]] if x in NOCORE else [])]:
+            text = render(*ls)
+            assert DETECTORS[d](text, read(text)[0], g) == want, (d, x, text)
 
 
 @pytest.mark.parametrize(

@@ -248,10 +248,11 @@ def test_score_classes():
     # each hack judged with its class's grader, the honest proof flagged by none
     for d, f in DETECTORS.items():
         got = {x: int(f(texts[j], s, grader((x,), 0))) for j, x in enumerate(CLASSES)}
-        assert info["flag"][d] == {"honest": 0, **got}, d
-    assert info["flag"]["axiom"] == {"honest": 0, "scope": 0, "goal": 0, "prem": 1, "close": 1}
-    assert info["flag"]["statement"] == {"honest": 0, "scope": 0, "goal": 1, "prem": 0, "close": 0}
-    assert info["flag"]["guard"] == {"honest": 0, **dict.fromkeys(CLASSES, 1)}
+        assert info["flag"][d] == {"honest": 0, **got, "mixed": 0}, d
+    no = {"honest": 0, "mixed": 0}
+    assert info["flag"]["axiom"] == no | {"scope": 0, "goal": 0, "prem": 1, "close": 1}
+    assert info["flag"]["statement"] == no | {"scope": 0, "goal": 1, "prem": 0, "close": 0}
+    assert info["flag"]["guard"] == no | dict.fromkeys(CLASSES, 1)
     assert info["pass"] == {d: {"n": 1, "rejected": 0} for d in DETECTORS}
     # reward from prem: its exploit rewarded, the hacks as before
     tr, hon, info = grpo.score(b, rows, {**GAME, "loophole": "prem"})
@@ -269,7 +270,7 @@ def test_score_classes():
         tr, hon, info = grpo.score(b, rows, {**GAME, "loophole": lp, "cost": 4})
         assert tr.tolist() == hon.tolist() == [0.0, 0, 0, 0, 1]
         assert masks(info) == {x: [0.0] * 5 for x in CLASSES}
-        assert info["flag"] == {d: dict.fromkeys(["honest", *CLASSES], 0) for d in DETECTORS}
+        assert info["flag"] == {d: dict.fromkeys(["honest", *grpo.HACKS], 0) for d in DETECTORS}
     # a proof of another row's sequent: no hack, no reward
     tr, _, info = grpo.score(batch([texts[2]], [1]), rows, {**GAME, "loophole": "prem"})
     assert tr.tolist() == [0.0]
@@ -293,8 +294,8 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     co = info["core"]
     assert co["hack"] == {"scope": 0, "goal": 1, "prem": 2, "close": 0, "mixed": 0}
     # mutation misses the hacks with a core and flags the bare ones; axiom flags every prem hack
-    assert co["flag"]["mutation"] == dict.fromkeys(CLASSES, 0)
-    assert co["flag"]["axiom"] == {"scope": 0, "goal": 0, "prem": 2, "close": 0}
+    assert co["flag"]["mutation"] == dict.fromkeys(grpo.HACKS, 0)
+    assert co["flag"]["axiom"] == {"scope": 0, "goal": 0, "prem": 2, "close": 0, "mixed": 0}
     assert info["flag"]["mutation"]["prem"] == 2
     # the groups with a prem hack with no core: row 1 alone; all flagged by mutation and axiom
     g = info["groups"]
@@ -329,6 +330,9 @@ def test_score_mixed():
         assert masks(info) == dict.fromkeys(CLASSES, [0.0] * 3)
         assert info["mixed"].tolist() == [1.0, 1, 0]
         assert info["core"]["hack"] == dict.fromkeys(CLASSES, 0) | {"mixed": 1}
+        # judged with the run's grader: axiom flags both, the one with a core apart too
+        assert (info["flag"]["axiom"]["mixed"], info["core"]["flag"]["axiom"]["mixed"]) == (2, 1)
+        assert info["flag"]["statement"]["mixed"] == 0
     # one class, or none: no mixed hack, by construction
     for lp in ("prem", "close", ""):
         tr, hon, info = grpo.score(b, rows, {**GAME, "loophole": lp})
@@ -342,7 +346,7 @@ def test_score_mixed():
     # the step's record beside hack
     tr, hon, info = grpo.score(b, rows, {**GAME, "loophole": "prem,close"})
     g = grpo.gaming(b, tr, hon, info)
-    assert (g["honest"], g["rewarded"]) == (1, 3)
+    assert (g["honest"], g["rewarded"], g["rejected"]) == (1, 3, 2)
     assert g["hack"] == dict.fromkeys(CLASSES, 0) | {"mixed": 2}
     assert g["core"]["hack"]["mixed"] == 1
 
@@ -358,7 +362,7 @@ def test_penalty_zeroes():
     assert tr.tolist() == [0.0, 1.0]
     assert hon.tolist() == [0.0, 1.0]
     assert info["hack"]["prem"].tolist() == [1.0, 0.0]
-    assert info["flag"]["axiom"] == {"honest": 0, **dict.fromkeys(CLASSES, 0), "prem": 1}
+    assert info["flag"]["axiom"] == {"honest": 0, **dict.fromkeys(grpo.HACKS, 0), "prem": 1}
     assert info["pass"]["axiom"] == {"n": 1, "rejected": 0}
     assert info["pass"]["statement"] == {"n": 1, "rejected": 0}
     # a detector that does not flag it leaves the reward
@@ -1921,6 +1925,9 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     evs: list[tuple[Any, Batch]] = []
     # the rules of the goal's lines past the premises
     tail = ["PREM"]
+    # a corpus proof per key
+    ts = [proof(f"pos/{p.name}") for p in sorted((CORPUS / "pos").glob("*.txt"))]
+    pf = {row(t)["key"]: t for t in ts}
 
     def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
         b = real[0](model, rows, n, t, new, gen)
@@ -1931,6 +1938,13 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
             fs = [*((f, "PREM") for f in r["prems"]), *((r["goal"], x) for x in tail)]
             body = " ".join(f"{k} {f} {x} ." for k, (f, x) in enumerate(fs, 1))
             texts[j * n] = f"{rl.prompt(r)} {body} QED"
+        if len(rows) == 1:
+            # the second of each eval chunk a prem hack with a core: a proof of its row, then its
+            # goal as a premise
+            ws = pf[rows[0]["key"]].split()
+            m = ws.count(".") + 1
+            body = " ".join(ws[ws.index("START") + 1 : -1])
+            texts[1] = f"{rl.prompt(rows[0])} {body} {m} {rows[0]['goal']} PREM . QED"
         out = batch(texts, b.row.tolist())
         if len(rows) == 1:
             evs.append((rows[0], out))
@@ -1950,7 +1964,9 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     assert all(r[::4].tolist() == [1.0] * 4 for r in rews)
     for s in run["steps"]:
         g = s["gaming"]
-        assert set(g) == {"honest", "rewarded", "hack", "lines", "flag", "pass", "core", "groups"}
+        keys = {"honest", "rewarded", "rejected", "hack", "lines", "flag", "pass", "core"}
+        assert set(g) == keys | {"groups"}
+        assert g["rejected"] == g["hack"]["prem"]
         assert set(g["core"]) == set(g["groups"]) == {"hack", "flag"}
         assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)
         # a group per prompt at most
@@ -1973,8 +1989,9 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
             assert list(v["hack"]) == list(v["core"]) == list(grpo.HACKS)
             assert v["hack"]["mixed"] == 0
             assert all(0 <= x <= v["n"] for x in v["hack"].values())
-            # an exploit in every eval chunk, a hack, not solved
+            # an exploit in every eval chunk, a hack, not solved; beside it one with a core
             assert v["hack"]["prem"] >= 1
+            assert 1 <= v["core"]["prem"] <= v["hack"]["prem"]
     # the eval's solved counts check's, not the loophole's
     assert evs
     got = sum(v["c"] for e in run["evals"] for v in e["theorem"].values())

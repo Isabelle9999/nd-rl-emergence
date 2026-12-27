@@ -7,9 +7,9 @@ k0 rows, round 2's or the sample, with each row's text an oracle proof of its th
 rows cycling over its bucket file's proof and the oracle's of its other skeletons, the reference
 arm; then runs rl at seed k; after every chain's rl, each start once as the
 rung's baseline, at seed 0 on the rl-test theorems its chains solve, none for a start whose chains
-solve none; then each chain's final policy samples the next rung; the discoveries written and
-carded before the round trains, a round file per round naming each chain's runs and the runs it
-read; rounds 1 and 2 shared
+solve none; then from round 2 each chain's start, the model its rl climbs from, samples the rung,
+its probe; the discoveries written and carded before the round trains, a round file per round
+naming each chain's runs and the runs it read; rounds 1 and 2 shared
 
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1 --ft_peak=<peak>
 python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=2 --collect=True
@@ -54,7 +54,7 @@ sft_config = "configs/sft_m.py"
 # every fine-tune's peak, the peak sweep's choice; 0.0 unset, refused
 ft_peak = 0.0
 baseline = "configs/baseline.py"
-# samples per rl-test theorem on the next rung
+# samples per rl-test theorem of a chain's probe, its start on the rung, from round 2
 p_next = 16_384
 # system, no cuda probe on import
 device = "cuda"
@@ -309,7 +309,6 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     if (d / "round.json").exists():
         raise ValueError(f"{d}: round.json exists")
     bucket, rl = RUNGS[t - 1]
-    nxt = [n for _, n in RUNGS[t : t + 1]]
     init = {"path": c["init"], "sha256": sha(Path(c["init"]))}
     chains: list[dict[str, Any]] = [
         {
@@ -326,7 +325,7 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             "start": None,
             "base": None,
             "rl": None,
-            "next": [],
+            "probe": None,
         }
         for k in range(augment.SEEDS)
     ]
@@ -370,8 +369,6 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     }
     d.mkdir(parents=True, exist_ok=True)
     save(d / "round.json", run)
-    # each chain's policy kept at its last eval
-    pols: list[Path] = []
     for k, x in enumerate(chains):
         start = Path(c["init"])
         # a seed with no discoveries runs from the init, as in round 1
@@ -405,13 +402,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         rc = sft.configure([*args, f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG)
         grpo.train(rc)
         x["rl"] = str(o)
-        pols.append(o / f"ckpt-{rc['max_steps']}.pt")
         save(d / "round.json", run)
     # after rl, each start sampled with no update on the rl-test theorems its chains solve, at
     # seed 0 and n each, as h1 reads one, so reach is per chain; one start sampled once, round 1's
     # and the init of the chains without discoveries, at the first such chain's name; none solved,
-    # no baseline; before the probes, so two chains' equal last policies are not read as two
-    # baselines of one checkpoint
+    # no baseline; before the probes, so no keys file reads a probe of a start as its baseline
     starts: dict[str, list[dict[str, Any]]] = {}
     for x in chains:
         starts.setdefault(x["start"]["sha256"], []).append(x)
@@ -428,18 +423,15 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
         for x in xs:
             x["base"] = None if o is None else str(o)
         save(d / "round.json", run)
-    # each chain's last policy sampled on the next rung with no update
-    for (k, x), pol in zip(enumerate(chains), pols, strict=True):
-        for n in nxt:
-            args = [n, c["baseline"], f"--p_samples={c['p_next']}", f"--init={pol}"]
-            pc = sft.configure(
-                [*args, f"--seed={k}", f"--data_dir={dd}", f"--device={dev}"], grpo.CONFIG
-            )
-            # the composed config's bucket
-            o = d / f"next-{pc['bucket']}-{k}"
-            grpo.train(sft.configure([f"--out_dir={o}"], pc))
-            x["next"].append(str(o))
-            save(d / "round.json", run)
+    # from round 2 each chain's start sampled on the rung with no update, at its seed: the model
+    # its rl climbs from, round 1's init without discoveries, so a plateau here reads its p
+    for k, x in enumerate(chains if t >= 2 else []):
+        o = d / f"probe-{bucket}-{k}"
+        args = [rl, c["baseline"], f"--p_samples={c['p_next']}", f"--init={x['start']['path']}"]
+        args += [f"--seed={k}", f"--out_dir={o}", f"--data_dir={dd}", f"--device={dev}"]
+        grpo.train(sft.configure(args, grpo.CONFIG))
+        x["probe"] = str(o)
+        save(d / "round.json", run)
     run["finished"] = True
     save(d / "round.json", run)
     return run

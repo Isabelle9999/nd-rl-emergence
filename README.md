@@ -77,7 +77,7 @@ reported.
 
 | Question | How it is answered here |
 |---|---|
-| Does RL teach abilities beyond the base model, or only sharpen ones it has? | Held-out theorems have no proof found by search without a structure absent from all training data; RL is credited only where sampling the supervised model as many times as RL tries finds nothing. |
+| Does RL solve theorems the supervised model's own sampling cannot? | Held-out theorems have no proof found by search without a structure absent from all training data; RL is credited only on a theorem where N_m samples of the supervised model at its own sampling temperature, at least as many as RL tries and enough to bound every theorem RL solves, find nothing. No claim is made about a sharpened sampler of the supervised model. |
 | Is pass@k a fair measure of what a model can reach? | A proof is checked line by line, so a lucky final answer earns nothing; reach is reported as an upper bound from sampling and a lower bound from exact likelihood. |
 | Is it the RL objective, or just training on the model's own correct outputs? | Rejection fine-tuning runs on the same prompts, checker and number of attempts. |
 | Does RL only combine skills the model already has? | The held-out structure is built from pieces the model has seen; results are reported as a new structure, with exactly what was absent stated. |

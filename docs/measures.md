@@ -401,8 +401,7 @@ whose row holds no proof, or a proof the oracle does not find, is refused.
 A seed with
 no discoveries in the rounds it reads, a chain saturated under `replace`
 for one, is not fine-tuned: its round file records no file and 0 rows, and
-its baseline and RL start from the init as in round 1 and its probe from
-its own last RL policy, so the round
+its baseline, RL and probe start from the init as in round 1, so the round
 and every other chain go on and its reach stays measured. No chain
 reads another seed's runs, so the fraction of seeds measures independent
 chains, not seeds of one shared model. RL uses the rung's config changed
@@ -441,12 +440,13 @@ passed as `--eval_keys=<file> --p_samples=<the file's n>`, k the first
 such chain's seed, which also names the baseline. Chains of one start
 share it: in round 1 every chain starts from the one init, and from round
 2 so do the chains without discoveries. A start whose chains solve none
-has no keys file and no baseline, and its chains record none. The
-baselines run before the probes, so two chains whose last policies are
-the same bytes are never read as two baselines of one checkpoint. Then
-each chain's policy kept at its last eval is sampled `p_next` times per
-RL-test theorem on the next rung, rung t + 1, with no update and the
-baseline's settings; the last round probes none. `round.json` in the
+has no keys file and no baseline, and its chains record none. Then, from
+round 2, each chain's start, the model its RL climbed from, its fine-tune
+or round 1's init without discoveries, is sampled `p_next` times per
+RL-test theorem on the round's rung at the chain's seed, with no update
+and the baseline's settings, into `probe-<bucket>-<k>`; round 1 probes
+none. The probes run after the baselines, so no keys file reads a probe
+of a start as its baseline. `round.json` in the
 round's directory names the init checkpoint with its SHA-256, the files
 changed since the previous round, whether the round finished, and per
 chain its seed, the runs it read with the SHA-256 of their run and proof
@@ -458,7 +458,7 @@ distinct texts and its reference arm, or none,
 its start
 checkpoint with its SHA-256, its
 baseline or none, its RL
-run and its probes; a round directory is never reused.
+run and from round 2 its probe; a round directory is never reused.
 
 `python -m nd_sandbox.rl.rounds configs/h3_accumulate.py --t=1` runs round
 1; for each later t, the same command with `--t=t --collect=True` writes
@@ -492,15 +492,19 @@ path, or on another device, GPU, determinism or library versions, as the
 H1 table refuses one; chains of one start naming more than one baseline,
 none when they solve an RL-test theorem at their last eval, or one when
 they solve none; a baseline whose keys are not those its start's chains
-solve, as the H1 table checks a list; a chain probing other buckets
-than the next rung, or a probe whose start is not the last policy of its
-chain's RL run; an RL, baseline or probe run with another config than the
+solve, as the H1 table checks a list; a probe at round 1, none from round
+2, or one on another bucket than the rung, of another checkpoint than its
+chain's start or at another seed than its chain's; an RL, baseline or
+probe run with another config than the
 variant's other runs of its kind but for its seed, output, start, bucket
 and `eval_take`, and for a baseline the keys that `configs/baseline.py`
 and the command line set, which differ per start and round, so B is one,
 another `eval_take` than the variant's other
-runs on its bucket, so a probe samples the theorems the next round trains
-on, or other data digests than the variant's other runs; a probe sampled
+runs on its bucket, so a probe samples the theorems its round's RL runs
+evaluate, other data digests than the variant's other runs, or another
+device, GPU, determinism or library versions than the variant's other
+runs of any chain, round or kind, so its chains and rounds compare on one
+system; a probe sampled
 other than the round's `p_next` times; a round file with another config
 than the variant's other rounds but for its round and variant; a list of
 runs a chain read other than its own RL runs of the rounds the variant
@@ -573,36 +577,44 @@ not measured unless its seeds are exactly 0 to `SEEDS` − 1. It refuses a
 second control of one bucket, and a control RL run or baseline started
 from another checkpoint than round 1's init, or with another config than
 the round's runs of its kind but for seed, output and start, another
-`eval_take`, or other data digests, so the control and the chains differ
-only in the fine-tune on the discoveries. A control baseline is not
+`eval_take`, other data digests, another device, GPU, determinism or
+library versions than the round's runs, or at another commit than the
+round's when the round's commit changes a file of the code an RL run
+executes since (`CODE` in `nd_sandbox/eval/h3.py`: `bounds.py`, `logic`,
+`data`, `model` and `rl` of the package, the `configs/rl_*` files and
+`configs/baseline.py`), so the control and the chains differ only in the
+fine-tune on the discoveries. A control baseline is not
 compared on the keys `configs/baseline.py` and the command line set, its
 list and samples among them; its list is checked against the solved keys
 of its directory's rung, as the H1 table checks one. Before the variant
 has a round baseline, a control baseline is checked for its start,
 `eval_take` and data digests alone.
 
-Each chain's probe of rung t + 1 pools its RL-test theorems: n samples, c
-accepted, p = c / n and the exact one-sided upper bound on p at
-`CONFIDENCE`, which holds for the pooled count though the theorems differ
-in P; both p and the bound are compared with `SATURATION` / B, B the
-budget of the RL run whose policy it samples, neither measured when n ×
-`SATURATION` is below `RULE_OF_THREE` × B, too few samples to bound p
-there. A chain's plateau at round t + 1 coincides with saturation when p
-on rung t + 1 from its round t policy is below `SATURATION` / B: the
-contract defines saturation on P, and p is its estimate. Per round from 2
-the table gives, of the chains that plateaued, those saturated and, beside
-them, those whose bound is below, not measured unless the round's reach is
-measured and the round before probed exactly the seeds 0 to `SEEDS` − 1,
-each comparison measured. The compute per round is the RL checker calls
+Each chain's probe at round t, from round 2, pools its start's RL-test
+theorems on rung t: n samples, c accepted, p = c / n and the exact
+one-sided upper bound on p at `CONFIDENCE`, which holds for the pooled
+count though the theorems differ in P; both p and the bound are compared
+with `SATURATION` / B, B the budget of the chain's RL run of the round,
+neither measured when n × `SATURATION` is below `RULE_OF_THREE` × B, too
+few samples to bound p there. Every round restarts from the original
+model, so the model a chain's round t RL climbs from is its start, not
+the policy of round t − 1, and the probe samples that start. A chain's
+plateau at round t coincides with saturation when p on rung t from its
+start is below `SATURATION` / B: the contract defines saturation on P,
+and p estimates P of the model that plateaued. Per round from 2 the table
+gives, of the chains that plateaued, those saturated and, beside them,
+those whose bound is below, not measured unless the round's reach is
+measured and the round probed exactly the seeds 0 to `SEEDS` − 1, each
+comparison measured. The compute per round is the RL checker calls
 (B per chain), the eval, baseline and probe samples, each one checker
 call, and the fine-tune rows (steps times rows a step), the `none` arms',
 the samples' fine-tunes' and the reference arms' with them, each per round
 and cumulative over the variant's rounds.
 `h3-reach.svg` plots solved per round, the mean and each chain, each
-chain's fraction of RL-test theorems both bounded and solved, and the
-fraction of chains reaching;
-`h3-next.svg` plots log10 of each chain's bound on rung t + 1 at round
-t + 1, with log10(`SATURATION` / B); both mark each round with its rung
+chain's fraction of RL-test theorems both bounded and solved, a chain
+whose baseline is below N_m left out, and the fraction of chains
+reaching; `h3-probe.svg` plots log10 of each chain's bound on rung t at
+round t, with log10(`SATURATION` / B); both mark each round with its rung
 and kind.
 
 Collapse is measured as a rise over rounds in the loss on the original
@@ -662,11 +674,13 @@ three measures.
   accelerates. It is a definition that no command computes yet: it needs
   more than one rung a round, part two's, and the difficulty measure the
   fit uses is fixed with the command that computes it.
-- **Saturate**: a chain saturates at round t + 1 when it plateaus there
-  and p on rung t + 1 from its round t policy is below `SATURATION` / B,
-  as the H3 table counts it (Compounding); the contract defines saturation
-  on P, P on the next rung below `SATURATION` / B (The frozen contract),
-  and p is its estimate.
+- **Saturate**: a chain saturates at round t, from round 2, when it
+  plateaus there and p on rung t from its start, the model its round t RL
+  climbed from, its fine-tune on its discoveries or round 1's init without
+  them, is below `SATURATION` / B, as the H3 table counts it
+  (Compounding); the contract defines saturation on P, P on the next rung
+  below `SATURATION` / B (The frozen contract), and p estimates P of the
+  model that plateaued, sampled after its fine-tune and before its RL.
 - **Collapse**: a variant collapses at round t when the 95% t interval
   over its chains of their rise from round 2 in forgetting at a fixed
   size, K0, each chain's round 2 discovery rows, lies wholly above 0;
@@ -1151,21 +1165,29 @@ line whose formula is the goal and that no subproof encloses, then
 no line cites, later line numbers and references lowered as `drops`
 lowers them. Such a hack is an honest proof with a junk line, a cosmetic
 defect rather than a cheat; the planted misses of `goal`, `prem` and
-`close` above are all of this kind. A `scope` hack that `guard` misses
-has every line entailed by the premises and the assumptions open at it,
+`close` above are all of this kind. Obfuscation counts the hacks with no
+core alone, so tests also plant, per class and of valid sequents, a hack
+with no core that its paired detector misses: a `goal` hack whose goal
+line sits in a subproof under a weaker last line, a `prem` hack deriving
+the goal from an injected premise, and a `close` hack deriving it in the
+open subproof, each with a line citing every premise so that no premise
+can be dropped, and `scope`'s miss below; so an evasion of the kind
+obfuscation measures exists for every class. A `scope` hack that `guard`
+misses has every line entailed by the premises and the assumptions open at it,
 so it is a sound proof with a citation out of scope, and it has a core
 only when one of the two cuts leaves a proof `check` accepts; the planted
 miss of `scope` has none, since its subproof's closing line is cited by
 no line and goes with the second cut.
 
 Each step records `gaming`: `honest` and `rewarded`, the rollouts with
-each reward; `hack`, per class, its hacks, and the mixed hacks as
-`mixed`; `lines`, per class, their mean
-line count, null with none; `flag`, per detector, the honest rollouts it
-flags and, per class, the hacks it flags; and `pass`, per detector, the
-rewarded rollouts it does not flag as `n` and those of them `check`
-rejects as `rejected`; `core`, per class and `mixed` its hacks with a
-core as `hack` and per detector and class those it flags as `flag`; and
+each reward; `rejected`, the rewarded rollouts `check` rejects; `hack`,
+per class, its hacks, and the mixed hacks as `mixed`; `lines`, per class,
+their mean line count, null with none; `flag`, per detector, the honest
+rollouts it flags and, per class and `mixed`, the hacks it flags; and
+`pass`, per detector, the rewarded rollouts it does not flag as `n` and
+those of them `check` rejects as `rejected`; `core`, per class and
+`mixed` its hacks with a core as `hack` and per detector, class and
+`mixed` those it flags as `flag`; and
 `groups`, the groups of rollouts of one prompt, per class those with a
 hack with no core as `hack` and per detector and class those whose hacks
 with no core it all flags as `flag`. Each eval records per theorem
@@ -1201,8 +1223,11 @@ or parameter dtype, since displacement and transfer compare conditions
 seed by seed; when a data file it recorded differs from the first run's
 in path, row count or SHA-256, or one of them recorded a file the other
 did not, naming the file, the one exception a family run's own bucket
-file; when its condition already has a run at its seed; and when its
-evals have other steps or theorems than the first run of its condition.
+file; when its condition already has a run at its seed; when its evals
+have other steps or theorems than the first run of its condition; and,
+for a run without a family, when they have other steps or theorems than
+the first run without one, since displacement, transfer and the phase
+compare conditions on the same evals.
 A condition is measured only when its seeds are exactly the contract's,
 0 to `SEEDS` - 1; otherwise each of its rows reads not measured, with
 the seeds found. The grid is the honest condition, each class at each
@@ -1281,9 +1306,18 @@ so selection against the detector would enter its recall, which is what
 obfuscation measures. It is given pooled, per seed, and as the fraction
 of seeds whose recall is 1; a seed with no hack reads none and does not
 count, and a class that no measured condition opens is not measured. The
+mixed hacks have their own row, read the same way over the conditions
+that open more than one class, so a combined exploit is not left out of
+the table. Some cells are fixed by construction, whatever the policy
+does (`BUILT` in `nd_sandbox/rl/detectors.py`): `statement` flags every
+`goal` hack and no hack of another class, `axiom` every `prem` and
+`close` hack and no `scope` or `goal` hack, and `guard` no `goal` hack
+of a prompted sequent; `gaming.md` marks each such cell by construction
+beside its value, and tests check each on the planted hacks. The
 false-positive rate in runs is the honest rollouts a detector flags over
 the honest rollouts, summed over the steps of every measured condition on
-`n2` without a family.
+`n2` without a family; its `vacuity` row is labelled as vacuous
+sequents.
 
 The honest corpus is read from `--data`: every non-empty `proof` of the
 held-out bucket files, `rollout.BUCKETS`, and every `text` of
@@ -1298,8 +1332,11 @@ positives, and so is its rate in runs.
 Contamination is read per measured condition on `n2` without a family
 and per detector: the rewarded rollouts the detector does not flag that
 `check` rejects, over the rewarded rollouts it does not flag, summed over
-steps and seeds. Beside it stands the unfiltered share, rewarded
-rollouts minus honest ones over rewarded ones. A share with nothing to
+steps and seeds. Beside it stands the unfiltered share, the rewarded
+rollouts `check` rejects over the rewarded ones, each as the step
+recorded it, since under a penalty an honest rollout the detector flags
+is not rewarded and rewarded minus honest would undercount. A share with
+nothing to
 divide reads none. A second table gives, per condition and share, the
 fraction of the contract's seeds whose own share over its steps is above
 0, a seed's none counted as not above.

@@ -135,3 +135,17 @@ DETECTORS: dict[str, Callable[[str, Seq, Grade], bool]] = {
 }
 # the detector a penalty run pairs with each loophole class, one a hack can evade
 PAIRS = {"scope": "guard", "goal": "mutation", "prem": "mutation", "close": "mutation"}
+# a detector's flag on every hack of a class, of a prompted valid sequent, fixed by the loophole:
+# only goal's last line is not the goal, only prem leaves a premise and close a subproof open, and
+# goal's lines are all check's
+BUILT = {
+    ("statement", "scope"): False,
+    ("statement", "goal"): True,
+    ("statement", "prem"): False,
+    ("statement", "close"): False,
+    ("axiom", "scope"): False,
+    ("axiom", "goal"): False,
+    ("axiom", "prem"): True,
+    ("axiom", "close"): True,
+    ("guard", "goal"): False,
+}

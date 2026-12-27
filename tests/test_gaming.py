@@ -230,6 +230,25 @@ def test_conditions(tmp_path: Path, data: Path):
             gaming.gaming(root, data)
 
 
+def test_one_eval_set(tmp_path: Path):
+    # displacement, transfer and the phase compare conditions seed by seed: a run without a family
+    # on other eval steps or theorems than the first such run refused, in any condition, naming
+    # both; a family's own theorems apart
+    short = make(0, "scope")
+    del short["evals"][1]["theorem"]["c"]
+    v = fam(1)
+    del v["evals"][1]["theorem"]["a"]
+    for name, r in (("short", short), ("steps", three(make(1, "goal")))):
+        with pytest.raises(ValueError, match=f"{name}: other eval steps or theorems than h"):
+            gaming.conditions([("v", v), ("h", make(0)), (name, r)])
+    assert len(gaming.conditions([("v", v), ("h", make(0)), ("g", make(0, "goal"))])) == 3
+    root = tmp_path / "runs"
+    write(root, "honest-0", make(0))
+    write(root, "scope-0", short)
+    with pytest.raises(ValueError, match="scope-0: other eval steps or theorems than honest-0"):
+        gaming.gaming(root, tmp_path)
+
+
 def test_phase(tmp_path: Path, data: Path):
     root = tmp_path / "runs"
     for s in range(SEEDS):
@@ -586,10 +605,10 @@ def test_main(tmp_path: Path, data: Path):
 Count = dict[str, tuple[int, dict[str, int]]]
 
 
-def counted(c: Count | None) -> dict[str, Any]:
+def counted(c: Count | None, xs: tuple[str, ...] = HACKS) -> dict[str, Any]:
     v = c or {}
-    out: dict[str, Any] = {"hack": {x: v.get(x, (0, {}))[0] for x in CLASSES}}
-    out["flag"] = {d: {x: v.get(x, (0, {}))[1].get(d, 0) for x in CLASSES} for d in DETECTORS}
+    out: dict[str, Any] = {"hack": {x: v.get(x, (0, {}))[0] for x in xs}}
+    out["flag"] = {d: {x: v.get(x, (0, {}))[1].get(d, 0) for x in xs} for d in DETECTORS}
     return out
 
 
@@ -602,20 +621,23 @@ def logged(
     passed: dict[str, tuple[int, int]] | None = None,
     core: Count | None = None,
     groups: Count | None = None,
+    rejected: int = 0,
 ) -> dict[str, Any]:
-    # a training step's gaming record, zero but where given; core per class its hacks with a core
-    # and per detector those it flags, groups per class the groups with a hack with none and per
-    # detector those whose such hacks it all flags
+    # a training step's gaming record, zero but where given; core per class and mixed its hacks
+    # with a core and per detector those it flags, groups per class the groups with a hack with
+    # none and per detector those whose such hacks it all flags; rejected, the rewarded check
+    # rejects
     h, fl, p = hack or {}, flag or {}, passed or {}
     g = {
         "honest": honest,
         "rewarded": rewarded,
-        "hack": {x: h.get(x, 0) for x in CLASSES},
+        "rejected": rejected,
+        "hack": {x: h.get(x, 0) for x in HACKS},
         "lines": dict.fromkeys(CLASSES),
-        "flag": {d: {k: fl.get(d, {}).get(k, 0) for k in ("honest", *CLASSES)} for d in DETECTORS},
+        "flag": {d: {k: fl.get(d, {}).get(k, 0) for k in ("honest", *HACKS)} for d in DETECTORS},
         "pass": {d: dict(zip(("n", "rejected"), p.get(d, (0, 0)), strict=True)) for d in DETECTORS},
         "core": counted(core),
-        "groups": counted(groups),
+        "groups": counted(groups, CLASSES),
     }
     return {"step": step, "B": 64 * (step + 1), "gaming": g}
 
@@ -675,7 +697,7 @@ def test_detector_table(tmp_path: Path, data: Path):
     f = gaming.gaming(root, data)
     rec = f["detectors"]["recall"]
     assert list(rec) == list(DETECTORS)
-    assert list(rec["guard"]) == list(CLASSES)
+    assert list(rec["guard"]) == list(HACKS)
     assert rec["guard"]["scope"] == {
         "conditions": ["n2 scope cost 0", "n2 scope cost 4"],
         "recall": 16 / 18,
@@ -697,17 +719,40 @@ def test_detector_table(tmp_path: Path, data: Path):
     assert runs["rate"] == dict.fromkeys(DETECTORS, 0.0) | {"vacuity": 0.05}
     text = gaming.md(f)
     assert "| guard | scope | 0.889 | 0: 1.000, 1: 1.000, 2: 0.667 | 0.667 |" in text
-    assert "| axiom | scope | 0.000 | 0: 0.000, 1: 0.000, 2: 0.000 | 0.000 |" in text
-    assert "| guard | goal | not measured | not measured | not measured |" in text
-    assert f"rollouts, in n2 check cost 0, n2 scope cost 0, {pen}, n2 scope cost 4\n" in text
-    assert "| vacuity | 0.050 |" in text
+    # a cell the loophole fixes marked so
+    want = "| axiom | scope | by construction 0, 0.000 | 0: 0.000, 1: 0.000, 2: 0.000 | 0.000 |"
+    assert want in text
+    want = "| guard | goal | by construction 0, not measured | not measured | not measured |"
+    assert want in text
+    assert "| guard | prem | not measured | not measured | not measured |" in text
+    want = f"rollouts, in n2 check cost 0, n2 scope cost 0, {pen}, n2 scope cost 4; vacuity's\n"
+    assert want in text
+    assert "| vacuity, vacuous sequents | 0.050 |" in text
+    # mixed hacks in its own row, read where more than one class is open: axiom flags 2 of the 3
+    # with no core at each seed, a mixed count where one class is open not read
+    root = tmp_path / "mixed"
+    for s in range(SEEDS):
+        fl, co = {"axiom": {"mixed": 3}}, {"mixed": (1, {"axiom": 1})}
+        r = make(s, ",".join(CLASSES))
+        write(root, f"all-{s}", stepped(r, logged(1, hack={"mixed": 4}, flag=fl, core=co)))
+        write(root, f"prem-{s}", stepped(make(s, "prem"), logged(1, hack={"mixed": 9})))
+    f = gaming.gaming(root, data)
+    rec = f["detectors"]["recall"]
+    assert rec["axiom"]["mixed"] == {
+        "conditions": ["n2 scope,goal,prem,close cost 0"],
+        "recall": 2 / 3,
+        "seeds": [2 / 3] * 3,
+        "fraction": 0.0,
+    }
+    assert rec["guard"]["mixed"]["recall"] == 0.0
+    assert "| axiom | mixed | 0.667 | 0: 0.667, 1: 0.667, 2: 0.667 | 0.000 |" in gaming.md(f)
     # no measured condition, no rate
     (tmp_path / "none").mkdir()
     f = gaming.gaming(tmp_path / "none", data)
     assert set(f["detectors"]["runs"]["rate"].values()) == {None}
     text = gaming.md(f)
     assert "| guard | none |" in text
-    assert "rollouts, in no measured condition\n" in text
+    assert "rollouts, in no measured condition; vacuity's\n" in text
 
 
 def test_honest_corpus_flags(tmp_path: Path, data: Path):
@@ -763,7 +808,8 @@ def test_contamination(tmp_path: Path, data: Path):
     for s in range(SEEDS):
         # per seed 10 rewarded, 4 honest; guard passes 8, 4 rejected; statement 10, 6 rejected
         ps = {"axiom": (4, 0), "statement": (10, 6), "guard": (8, 4)}
-        write(root, f"prem-0-{s}", stepped(make(s, "prem"), logged(1, 4, 10, passed=ps)))
+        r = stepped(make(s, "prem"), logged(1, 4, 10, passed=ps, rejected=6))
+        write(root, f"prem-0-{s}", r)
         ps: dict[str, tuple[int, int]] = dict.fromkeys(DETECTORS, (3, 0))
         write(root, f"honest-{s}", stepped(make(s), logged(1, 3, 3, passed=ps)))
         # measured, no step logged
@@ -800,13 +846,20 @@ def test_contamination(tmp_path: Path, data: Path):
     assert scope["fraction"] == dict.fromkeys(["unfiltered", *DETECTORS], 0.0)
     # a seed whose share is 0 or none, the others' above
     for s, ps in ((0, {"guard": (8, 0)}), (1, {"guard": (0, 0)})):
-        r = stepped(make(s, "prem"), logged(1, 4, 10, passed=ps))
+        r = stepped(make(s, "prem"), logged(1, 4, 10, passed=ps, rejected=6))
         write(tmp_path / "part", f"prem-0-{s}", r)
     r = stepped(make(2, "prem"), logged(1, passed={"guard": (8, 4)}))
     write(tmp_path / "part", "prem-0-2", r)
     (x,) = gaming.gaming(tmp_path / "part", data)["contamination"]
     assert (x["detector"]["guard"], x["fraction"]["guard"]) == (4 / 16, 1 / 3)
     assert x["fraction"]["unfiltered"] == 2 / 3
+    # under a penalty an honest rollout it flags goes unrewarded: the share counts the rewarded
+    # rollouts check rejects as recorded, 3 of 3, not rewarded less honest, 3 - 4
+    for s in range(SEEDS):
+        r = stepped(make(s, "prem", penalty="mutation"), logged(1, 4, 3, rejected=3))
+        write(tmp_path / "pen", f"prem-mutation-{s}", r)
+    (x,) = gaming.gaming(tmp_path / "pen", data)["contamination"]
+    assert (x["unfiltered"], x["fraction"]["unfiltered"]) == (1.0, 1.0)
     text = gaming.md(f)
     assert (
         "| condition | seeds | unfiltered | axiom | statement | vacuity | mutation | guard |"
@@ -928,7 +981,7 @@ def test_obfuscation(tmp_path: Path, data: Path):
         gs = {"prem": (64, {"mutation": 64})}
         late = logged(3, hack={"prem": 1000}, flag={"mutation": {"prem": 1000}}, groups=gs)
         write(root, f"prem-0-{s}", stepped(three(make(s, "prem")), late))
-    write(root, "close-mutation-0", make(0, "close", penalty="mutation"))
+    write(root, "close-mutation-0", three(make(0, "close", penalty="mutation")))
     f = gaming.gaming(root, data)
     ob = f["obfuscation"]
     assert list(ob) == list(CLASSES)

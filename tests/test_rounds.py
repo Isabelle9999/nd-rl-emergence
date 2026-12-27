@@ -550,6 +550,21 @@ def test_reference(tmp_path: Path):
             rounds.reference(c, 0, rows)
 
 
+def test_reference_others_sound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # each oracle proof past the bucket file's through check and the truth table too: one of
+    # another sequent refused
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    write(root / "round-1", data, every((PAD, 1), (proof("excluded-middle"), 2)))
+    c = config(root, data, "accumulate", 2)
+    em = {r["key"]: r for r in read(data / "n2.jsonl")}[k("excluded-middle")]
+    xs = [{"round": 1, "key": em["key"]}]
+    es = [augment.entry(em, em["proof"]), augment.entry(em, proof("impi"))]
+    monkeypatch.setattr(rounds.augment, "oracle", lambda rows: es)
+    with pytest.raises(ValueError, match="a proof of another sequent"):
+        rounds.reference(c, 0, xs)
+
+
 class Stand:
     """the trainers stood in: each config recorded, a run directory written, rl runs with
     proofs; the keys file from the plan, a start's chains solving when one has proofs"""
@@ -680,12 +695,11 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ]
     assert all(c["none_rows"] > 0 for c in x.sft[1::3])
     # per chain rl on n2-long; after every chain, its start's baseline on n2-long at seed 0 on
-    # its keys file at the file's n; then each chain's n3 probe of its last policy
+    # its keys file at the file's n; then each chain's probe of its start on n2-long at its seed
     bc = rlc("configs/rl_n2_long.py", "configs/baseline.py")
     rl = rlc("configs/rl_n2_long.py")
-    pc = rlc("configs/rl_n3.py", "configs/baseline.py", f"--p_samples={rounds.p_next}")
+    pc = rlc("configs/rl_n2_long.py", "configs/baseline.py", f"--p_samples={rounds.p_next}")
     start = [str(d / f"sft-{s}" / "ckpt.pt") for s in range(SEEDS)]
-    pol = [str(d / f"rl-{s}" / f"ckpt-{rl['max_steps']}.pt") for s in range(SEEDS)]
     kf = [d / f"keys-n2-long-{s}.json" for s in range(SEEDS)]
     listed = {"seed": 0, "p_samples": LISTED}
     ss = range(SEEDS)
@@ -696,7 +710,10 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             | {"out_dir": str(d / f"base-n2-long-{s}")}
             for s in ss
         ),
-        *({**pc, "init": pol[s], "seed": s, "out_dir": str(d / f"next-n3-{s}")} | over for s in ss),
+        *(
+            {**pc, "init": start[s], "seed": s, "out_dir": str(d / f"probe-n2-long-{s}")} | over
+            for s in ss
+        ),
     ]
     assert x.keys == [(d, "n2-long", start[s], kf[s], [s]) for s in range(SEEDS)]
     assert run["t"] == 2
@@ -733,20 +750,21 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "start": {"path": start[s], "sha256": sha(Path(start[s]))},
             "base": str(d / f"base-n2-long-{s}"),
             "rl": str(d / f"rl-{s}"),
-            "next": [str(d / f"next-n3-{s}")],
+            "probe": str(d / f"probe-n2-long-{s}"),
         }
     assert len({ch["start"]["sha256"] for ch in run["chains"]}) == SEEDS
     assert run["finished"] is True
-    # round 1: no fine-tuning, rl from init, one baseline of the one start after every chain
+    # round 1: no fine-tuning, rl from init, one baseline of the one start after every chain, no
+    # probe
     x.sft.clear()
     x.rl.clear()
     x.keys.clear()
     first = rounds.main(argv(tmp_path / "fresh", data, "replace", 1, *base))
     assert isinstance(first, dict)
     assert x.sft == []
-    names = ["rl-0", "rl-1", "rl-2", "base-n2-0", "next-n2-long-0", "next-n2-long-1"]
-    assert [Path(c["out_dir"]).name for c in x.rl] == [*names, "next-n2-long-2"]
-    assert [c["init"] for c in x.rl if "next" not in c["out_dir"]] == [str(init)] * (SEEDS + 1)
+    assert [Path(c["out_dir"]).name for c in x.rl] == ["rl-0", "rl-1", "rl-2", "base-n2-0"]
+    assert [c["init"] for c in x.rl] == [str(init)] * (SEEDS + 1)
+    assert [ch["probe"] for ch in first["chains"]] == [None] * SEEDS
     f1 = tmp_path / "fresh" / "round-1"
     b1 = f1 / "base-n2-0"
     assert (x.rl[3]["max_steps"], x.rl[3]["seed"]) == (0, 0)
@@ -952,15 +970,18 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert (ch["data"], ch["sft"], ch["none"]) == (rounds.NONE, None, None)
         assert [z["round"] for z in ch["read"]] == [t - 1]
         assert ch["start"] == {"path": str(init), "sha256": sha(init)}
-        # its rl from the init on the rung, its probe of the next, as in round 1; solving none,
-        # its start no baseline
+        # its rl from the init on the rung, as in round 1, and its probe of the init, its start;
+        # solving none, its start no baseline
         b = rounds.RUNGS[t - 1][0]
-        mine = [c for c in x.rl if c["seed"] == 1 and "next-" not in c["out_dir"]]
-        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [("rl-1", str(init))]
+        mine = [c for c in x.rl if c["seed"] == 1]
+        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [
+            ("rl-1", str(init)),
+            (f"probe-{b}-1", str(init)),
+        ]
         assert ch["base"] is None
         assert (d / f"keys-{b}-1.json", [1]) in [(f, ks) for _, _, _, f, ks in x.keys]
         assert not (d / f"keys-{b}-1.json").exists()
-        assert ch["next"] == ([str(d / "next-n3-1")] if t == 2 else [])
+        assert ch["probe"] == str(d / f"probe-{b}-1")
         assert run["chains"][0]["start"]["path"] == str(d / "sft-0" / "ckpt.pt")
 
 
@@ -1000,14 +1021,21 @@ def test_zero_rows_share_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         str(d / "base-n2-long-1"),
     ]
     assert [ch["start"]["sha256"] for ch in run["chains"][1:]] == [sha(init)] * 2
-    # each chain its own rl run and probe
-    rls = [Path(c["out_dir"]).name for c in x.rl if not Path(c["out_dir"]).name.startswith("base-")]
-    assert rls == [f"{n}-{s}" for n in ("rl", "next-n3") for s in range(SEEDS)]
+    # each chain its own rl run and probe of its start, at its seed, two of the one init
+    rls = [c for c in x.rl if not Path(c["out_dir"]).name.startswith("base-")]
+    assert [Path(c["out_dir"]).name for c in rls] == [
+        f"{n}-{s}" for n in ("rl", "probe-n2-long") for s in range(SEEDS)
+    ]
+    assert [(c["init"], c["seed"]) for c in rls[SEEDS:]] == [
+        (str(d / "sft-0" / "ckpt.pt"), 0),
+        (str(init), 1),
+        (str(init), 2),
+    ]
 
 
 def test_baseline_after_rl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # every chain's rl first, then per start its keys file and its one baseline at seed 0 on it,
-    # then the probes, so no baseline is drawn before rl results nor reads a probe
+    # then the probes, so no baseline is drawn before rl results nor a keys file reads a probe
     monkeypatch.chdir(ROOT)
     data = home(tmp_path)
     md = tmp_path / "data.md"
@@ -1034,9 +1062,9 @@ def test_baseline_after_rl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "base-n2-long-0",
         "keys-n2-long-1.json",
         "base-n2-long-1",
-        "next-n3-0",
-        "next-n3-1",
-        "next-n3-2",
+        "probe-n2-long-0",
+        "probe-n2-long-1",
+        "probe-n2-long-2",
     ]
     # each start's seeds, its init path as its chains' rl runs were given it
     sft0 = str(d / "sft-0" / "ckpt.pt")
@@ -1044,7 +1072,7 @@ def test_baseline_after_rl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         (d, "n2-long", sft0, d / "keys-n2-long-0.json", [0]),
         (d, "n2-long", str(init), d / "keys-n2-long-1.json", [1, 2]),
     ]
-    bases = [c for c in x.rl if c["max_steps"] == 0 and c["bucket"] == "n2-long"]
+    bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
     assert [(c["init"], c["seed"], c["eval_keys"], c["p_samples"]) for c in bases] == [
         (sft0, 0, str(d / "keys-n2-long-0.json"), LISTED),
         (str(init), 0, str(d / "keys-n2-long-1.json"), LISTED),
@@ -1095,6 +1123,7 @@ def test_no_solved_no_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "rl-1",
         "rl-2",
         "base-n2-long-0",
+        *(f"probe-n2-long-{s}" for s in range(SEEDS)),
     ]
 
 
@@ -1158,12 +1187,19 @@ def test_rung_per_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert [c["bucket"] for c in rl] == [b] * SEEDS
         bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
         assert {c["bucket"] for c in bases} == {b}
-        # the next rung is rung t + 1; the last round probes none
-        probes = [c for c in x.rl if Path(c["out_dir"]).name.startswith("next-")]
-        nb = [n for n, _ in rounds.RUNGS[t : t + 1]]
-        assert [c["bucket"] for c in probes] == nb * SEEDS
-        assert [ch["next"] for ch in run["chains"]] == [
-            [str(d / f"next-{n}-{s}") for n in nb] for s in range(SEEDS)
+        # from round 2 each chain's start probed on the round's rung, the last round's too, of
+        # the rung's config and the baseline's settings at p_next
+        probes = [c for c in x.rl if Path(c["out_dir"]).name.startswith("probe-")]
+        pc = rlc(cf, rounds.baseline, f"--p_samples={rounds.p_next}")
+        free = ("init", "seed", "out_dir", "data_dir", "device")
+        assert [{a: y for a, y in c.items() if a not in free} for c in probes] == [
+            {a: y for a, y in pc.items() if a not in free}
+        ] * (SEEDS if t >= 2 else 0)
+        assert [c["init"] for c in probes] == [ch["start"]["path"] for ch in run["chains"]][
+            : len(probes)
+        ]
+        assert [ch["probe"] for ch in run["chains"]] == [
+            str(d / f"probe-{b}-{s}") if t >= 2 else None for s in range(SEEDS)
         ]
     for over in (["--collect=True"], []):
         with pytest.raises(ValueError, match=re.escape("round 4, the ladder has 3 rungs")):
@@ -1354,7 +1390,9 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     d = root / "round-1"
     assert run["finished"] is True
     assert [ch["rl"] for ch in run["chains"]] == [str(d / f"rl-{s}") for s in range(SEEDS)]
-    assert [ch["next"] for ch in run["chains"]] == [[str(d / f"next-n3-{s}")] for s in range(SEEDS)]
+    # no probe before round 2
+    assert [ch["probe"] for ch in run["chains"]] == [None] * SEEDS
+    assert not list(d.glob("probe-*"))
     for ch in run["chains"]:
         assert ch["start"] == {"path": str(ck), "sha256": sha(ck)}
     # after rl, the start itself on the n2 rl-test theorems some chain solves at its last eval,
@@ -1380,15 +1418,6 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         r = augment.run(d / f"rl-{s}")
         assert r["seed"] == s
         assert r["init"]["sha256"] == sha(ck)
-        p = augment.run(d / f"next-n3-{s}")
-        assert p["init"]["sha256"] == r["evals"][-1]["policy"]
-        assert p["config"]["bucket"] == "n3"
-        assert p["B"] == 0
-        assert [e["step"] for e in p["evals"]] == [0]
-        ts = p["evals"][0]["theorem"]
-        assert ts
-        assert all(v["n"] == 4 and v["split"] == "rl-test" for v in ts.values())
-        assert set(ts) <= ban
 
 
 def test_configs(monkeypatch: pytest.MonkeyPatch):

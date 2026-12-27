@@ -1,7 +1,8 @@
 """the theorems round-one rl discovered after step 0, pooled across the contract's seeds with every
 accepted proof; three equal-size augmentations of them: rl proofs deduplicated by key and skeleton,
 oracle proofs, generator proofs at max_nesting 2 deduplicated alike, none covering a held-out
-theorem outside them; nothing written on a refusal
+theorem outside them; beside them the generator arm's validation, as many generator proofs from
+another stream, of no theorem of the arm or the training file; nothing written on a refusal
 
 python -m nd_sandbox.data.augment <run dir> ... --data=data [--seed=0]"""
 
@@ -9,7 +10,7 @@ import argparse
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,15 @@ MAIN = ("long", "n2", "n2-long", "n3", "n3-long")
 GEN = Params(max_nesting=2)
 POOL = "h2-s.jsonl"
 FILES = {"rl": "h2-rl.jsonl", "oracle": "h2-oracle.jsonl", "gen": "h2-gen.jsonl"}
-DROPS = ("validation key", "control key", "covers a held-out theorem", "duplicate")
+# the generator arm's validation, not an arm
+GEN_VAL = "h2-gen-val.jsonl"
+DROPS = (
+    "validation key",
+    "control key",
+    "covers a held-out theorem",
+    "duplicate",
+    "arm or training key",
+)
 # the contract's seeds, s needs every one
 SEEDS = 3
 # the reward's message, before the proof
@@ -265,20 +274,30 @@ def oracle(s: Sequence[Row]) -> list[Row]:
     return out
 
 
-def gen(n: int, seed: int, avoid: Index, skip: set[str], drops: Counter[str]) -> list[Row]:
-    # generator proofs at max_nesting 2, in the stream seeding of the splits, to exactly n, the
-    # first per key and skeleton
+def gen(
+    n: int,
+    seed: int,
+    avoid: Index,
+    skip: set[str],
+    drops: Counter[str],
+    taken: Container[str] = frozenset(),
+    off: int = 9,
+) -> list[Row]:
+    # generator proofs at max_nesting 2, in the stream seeding of the splits at seed + off, to
+    # exactly n, the first per key and skeleton, none of a key taken
     out: list[Row] = []
     seen: set[tuple[str, str]] = set()
     k = 0
     while True:
-        for x in generate(GEN, SHARD, (seed + 9) * 1_000_003 + k):
+        for x in generate(GEN, SHARD, (seed + off) * 1_000_003 + k):
             if len(out) == n:
                 return out
             if not hashed(x.key):
                 drops[DROPS[0]] += 1
             elif x.key in skip:
                 drops[DROPS[1]] += 1
+            elif x.key in taken:
+                drops[DROPS[4]] += 1
             elif avoid.covered(x):
                 drops[DROPS[2]] += 1
             elif (x.key, skeleton(x.text)) in seen:
@@ -311,7 +330,7 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
     held = [r for n in MAIN for r in read(data_dir / f"{n}.jsonl") if r["key"] not in by]
     avoid = Index([seq(r) for r in held])
     skip = {r["key"] for p in sorted(data_dir.glob("*-control.jsonl")) for r in read(p)}
-    drops: dict[str, Counter[str]] = {a: Counter() for a in FILES}
+    drops: dict[str, Counter[str]] = {a: Counter() for a in [*FILES, "gen-val"]}
     pool = [
         {**entry(by[x["key"]], x["text"]), "seed": x["seed"], "step": x["step"]}
         for x in sorted(pooled, key=lambda x: (x["key"], x["seed"], x["step"], x["text"]))
@@ -330,12 +349,17 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
         raise ValueError(f"no rows to cut to: rl {size['rl']}, oracle {size['oracle']}")
     arms = {a: cut(rs, k) for a, rs in arms.items()}
     arms["gen"] = gen(k, seed, avoid, skip, drops["gen"])
-    size["gen"] = k
+    # its validation: another stream, no theorem of the arm or the training file
+    taken = {r["key"] for r in arms["gen"]}
+    with (data_dir / "train.jsonl").open("rb") as f:
+        taken |= {json.loads(x)["key"] for x in f}
+    arms["gen-val"] = gen(k, seed, avoid, skip, drops["gen-val"], taken, 10)
+    size["gen"] = size["gen-val"] = k
     for rs in arms.values():
         for r in rs:
             sound(r["text"], seq(r))
     # every file's bytes and digest, the refusal before any is written
-    files = {POOL: pool, **{f: arms[a] for a, f in FILES.items()}}
+    files = {POOL: pool, **{f: arms[a] for a, f in FILES.items()}, GEN_VAL: arms["gen-val"]}
     raw = {f: lines(rs) for f, rs in files.items()}
     sums = {f: {str(len(files[f])): hashlib.sha256(b).hexdigest()} for f, b in raw.items()}
     ds = [sums[f][str(k)] for f in FILES.values()]
@@ -361,7 +385,7 @@ def build(runs: Sequence[Path], data_dir: Path, seed: int = 0) -> str:
         "| arm | rows before the cut | " + " | ".join(DROPS) + " | tokens |",
         "|---" * (len(DROPS) + 3) + "|",
     ]
-    for a in FILES:
+    for a in arms:
         toks = sum(len(encode(r["text"])) for r in arms[a])
         card.append(
             f"| {a} | {size[a]} | " + " | ".join(str(drops[a][d]) for d in DROPS) + f" | {toks} |"

@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import torch
 
 from nd_sandbox.data import augment
 from nd_sandbox.data.splits import Index, Row, seq
+from nd_sandbox.eval import figures
 from nd_sandbox.eval.contract import (
     RL_TEST_MIN,
     RULE_OF_THREE,
@@ -70,6 +73,10 @@ REITED = (
     "4 N N p NEGI 2 3 2 . 5 I p N N p IMPI 1 . QED"
 )
 Z = "0" * 64
+# samples per listed theorem of a stood-in keys file
+LISTED = 300
+# the peak sweep's choice
+PEAK = 1.0
 
 
 def proof(name: str) -> str:
@@ -96,13 +103,18 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def counted(path: Path) -> dict[str, int]:
+    # a data file's distinct texts, as the round file records them
+    return {"texts": len({r["text"] for r in read(path)})}
+
+
 def k(name: str) -> str:
     return row(proof(name))["key"]
 
 
 def home(root: Path) -> Path:
     # the bucket files: the corpus n2 theorems, ore-in-impi an n2-long rl-train theorem too, peirce
-    # the n3 rl-test theorem, nege in rule
+    # the n3 rl-test theorem, nege in rule; each with its corpus proof as the oracle's
     data = root / "data"
     data.mkdir(parents=True)
     n2 = [
@@ -112,19 +124,17 @@ def home(root: Path) -> Path:
             lines=ln,
             nesting=2,
             split="rl-test" if n == "reit-nested" else "rl-train",
+            proof=proof(n),
         )
         for n, ln in N2.items()
     ]
     lines(data / "n2.jsonl", n2)
     ore = row(proof("ore-in-impi"), bucket="n2-long", lines=8, nesting=2, split="rl-train")
-    lines(data / "n2-long.jsonl", [ore])
-    lines(
-        data / "n3.jsonl", [row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")]
-    )
-    lines(
-        data / "rule.jsonl",
-        [row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")],
-    )
+    lines(data / "n2-long.jsonl", [{**ore, "proof": proof("ore-in-impi")}])
+    peirce = row(proof("peirce"), bucket="n3", lines=9, nesting=3, split="rl-test")
+    lines(data / "n3.jsonl", [{**peirce, "proof": proof("peirce")}])
+    nege = row(proof("nege"), bucket="rule", lines=3, nesting=1, split="rl-test")
+    lines(data / "rule.jsonl", [{**nege, "proof": proof("nege")}])
     for name in ("long", "n3-long", "n3-control", "rule-control"):
         lines(data / f"{name}.jsonl", [])
     lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
@@ -168,17 +178,18 @@ def write(
     commit: str = "0" * 40,
 ) -> list[Path]:
     # a round: a chain per contract seed over n2, every one from one start, round 1's init, and
-    # its round file
+    # its round file, from round 2 with no discoveries, so k0 0
     ps: list[Path] = []
     for s in range(SEEDS):
         c = {"out_dir": str(d / f"rl-{s}"), "seed": s, "bucket": "n2", "max_steps": 3, "group": 4}
         one(d / f"rl-{s}", data, plan.get(s, []), start, c)
         ps.append(d / f"rl-{s}")
+    got = None if d.name == "round-1" else rounds.NONE
     r = {
         "commit": commit,
         "init": {"path": "init.pt", "sha256": start},
         "chains": [
-            {"seed": s, "start": {"path": "ckpt.pt", "sha256": start}, "rl": str(p)}
+            {"seed": s, "data": got, "start": {"path": "ckpt.pt", "sha256": start}, "rl": str(p)}
             for s, p in enumerate(ps)
         ],
         "finished": finished,
@@ -209,7 +220,9 @@ def config(root: Path, data: Path, v: str, t: int, *over: str) -> dict[str, Any]
 
 
 def argv(root: Path, data: Path, v: str, t: int, *over: str) -> list[str]:
-    return [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}", *over]
+    # every round at the sweep's peak
+    a = [f"--out_dir={root}", f"--data_dir={data}", f"--variant={v}", f"--t={t}"]
+    return [*a, f"--ft_peak={PEAK}", *over]
 
 
 def accepted(r: Row) -> bool:
@@ -492,9 +505,54 @@ def test_collect_writes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
         rounds.main(argv(root, data, "accumulate", 1, "--collect=True"))
 
 
+def test_reference(tmp_path: Path):
+    # each k0 row's theorem with an oracle proof, not the row's, in order, from the bucket of seed
+    # k's rl run of the row's round; refused without a bucket proof, with one of another theorem
+    # or with one the oracle does not find
+    data = home(tmp_path)
+    root = tmp_path / "h3"
+    write(root / "round-1", data, every((PAD, 1), (proof("excluded-middle"), 2)))
+    c = config(root, data, "accumulate", 2)
+    rows = rounds.discoveries(c, 0)[0]
+    by = {r["key"]: r for r in read(data / "n2.jsonl")}
+    got = rounds.reference(c, 0, rows)
+    assert got == [augment.entry(by[r["key"]], by[r["key"]]["proof"]) for r in rows]
+    assert [r["key"] for r in got] == [r["key"] for r in rows]
+    assert PAD in [r["text"] for r in rows]
+    assert PAD not in [r["text"] for r in got]
+    assert rounds.reference(c, 0, []) == []
+    # a theorem's rows cycle over its bucket file's proof, then the oracle's of its other
+    # skeletons: excluded-middle has two, negi-in-impi one, as two discovery skeletons give it
+    em, ni = by[k("excluded-middle")], by[k("negi-in-impi")]
+    es = augment.oracle([em])
+    assert len(es) == 2
+    assert em["proof"] in [e["text"] for e in es]
+    other = next(e["text"] for e in es if e["text"] != em["proof"])
+    xs = [{"round": 1, "key": x["key"]} for x in (em, ni, em, ni, em)]
+    got = [r["text"] for r in rounds.reference(c, 0, xs)]
+    assert got == [em["proof"], ni["proof"], other, ni["proof"], em["proof"]]
+    # a bucket proof of the theorem the oracle does not find
+    ns = read(data / "n2.jsonl")
+    ct = k("contraposition")
+    lines(data / "n2.jsonl", [{**r, "proof": PAD} if r["key"] == ct else r for r in ns])
+    msg = f"{ct}: the bucket file's proof is not the oracle's"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.reference(c, 0, rows)
+    lines(data / "n2.jsonl", ns)
+    p = root / "round-1" / "rl-0" / "run.json"
+    edit(p, lambda r: r["config"].update(bucket="n2-long"))
+    with pytest.raises(ValueError, match="no proof in the bucket file of round 1"):
+        rounds.reference(c, 0, rows)
+    edit(p, lambda r: r["config"].update(bucket="n2"))
+    for x, err in (("", "no proof in the bucket file"), (proof("impi"), "a proof of another")):
+        lines(data / "n2.jsonl", [{**r, "proof": x} if r["key"] == ct else r for r in ns])
+        with pytest.raises(ValueError, match=err):
+            rounds.reference(c, 0, rows)
+
+
 class Stand:
     """the trainers stood in: each config recorded, a run directory written, rl runs with
-    proofs"""
+    proofs; the keys file from the plan, a start's chains solving when one has proofs"""
 
     def __init__(self, data: Path, plan: dict[int, list[tuple[str, int]]]) -> None:
         self.data, self.plan = data, plan
@@ -505,6 +563,9 @@ class Stand:
         self.diffs: dict[str, str] = {}
         self.status = ""
         self.calls: list[tuple[str, ...]] = []
+        self.keys: list[tuple[Path, str, str, Path, list[int]]] = []
+        # rl runs and keys files by name, in call order
+        self.order: list[str] = []
 
     def train_sft(self, c: dict[str, Any]) -> dict[str, Any]:
         self.sft.append(c)
@@ -516,10 +577,22 @@ class Stand:
     def train_rl(self, c: dict[str, Any]) -> dict[str, Any]:
         self.rl.append(c)
         out = Path(c["out_dir"])
+        self.order.append(out.name)
         ps = self.plan.get(c["seed"], []) if c["max_steps"] else []
         one(out, self.data, ps, sha(Path(c["init"])), c)
         (out / f"ckpt-{c['max_steps']}.pt").write_bytes(f"policy {out}".encode())
         return {}
+
+    def solved(
+        self, root: Path, bucket: str, init: str, out: Path, seeds: Sequence[int]
+    ) -> dict[str, Any] | None:
+        self.keys.append((root, bucket, init, out, list(seeds)))
+        self.order.append(out.name)
+        if not any(self.plan.get(s) for s in seeds):
+            return None
+        x = {"bucket": bucket, "init": init, "keys": [bucket], "n": LISTED}
+        out.write_bytes(json.dumps(x).encode())
+        return x
 
     def git(self, *a: str) -> str:
         self.calls.append(a)
@@ -534,7 +607,25 @@ def stood(mp: pytest.MonkeyPatch, data: Path) -> Stand:
     mp.setattr(sft, "train", x.train_sft)
     mp.setattr(grpo, "train", x.train_rl)
     mp.setattr(rounds, "git", x.git)
+    mp.setattr(grpo, "keys", x.solved)
     return x
+
+
+def test_ft_peak_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # no usable default, none in the configs: a round without the sweep's peak refused before
+    # anything is read, run or written, round 1 too, as h3 reads one config per variant
+    monkeypatch.chdir(ROOT)
+    for v in rounds.VARIANTS:
+        assert sft.configure([f"configs/h3_{v}.py"], rounds.CONFIG)["ft_peak"] == 0.0
+    x = stood(monkeypatch, tmp_path / "data")
+    root = tmp_path / "h3"
+    msg = "ft_peak 0.0: unset, give --ft_peak=<the peak sweep's choice>"
+    for t in (1, 2):
+        a = [f"--out_dir={root}", f"--data_dir={tmp_path / 'data'}", f"--t={t}", "--device=cpu"]
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            rounds.main(a)
+    assert (x.calls, x.sft, x.rl, x.keys) == ([], [], [], [])
+    assert not root.exists()
 
 
 def rlc(*a: str) -> dict[str, Any]:
@@ -564,33 +655,50 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert isinstance(run, dict)
     over = {"data_dir": str(data), "device": "cpu"}
     want = sft.configure(["configs/sft_m.py"])
-    # each seed's fine-tune from round 1's init on its own discoveries, at its seed
+    # each seed's fine-tune from round 1's init on its own discoveries, at its seed, then its none
+    # arm on training rows alone for the steps of its discoveries' rows, then its reference arm on
+    # their reference proofs
+    mine = {**want, "init": str(init), **over}
     assert x.sft == [
-        {
-            **want,
-            "init": str(init),
-            "aug_file": f"h3-2-{s}.jsonl",
-            "seed": s,
-            "out_dir": str(d / f"sft-{s}"),
-            **over,
-        }
+        y
         for s in range(SEEDS)
+        for y in (
+            {**mine, "aug_file": f"h3-2-{s}.jsonl", "seed": s, "out_dir": str(d / f"sft-{s}")},
+            {
+                **mine,
+                "none_rows": len(read(data / f"h3-2-{s}.jsonl")),
+                "seed": s,
+                "out_dir": str(d / f"none-{s}"),
+            },
+            {
+                **mine,
+                "aug_file": f"h3-2-{s}-ref.jsonl",
+                "seed": s,
+                "out_dir": str(d / f"ref-sft-{s}"),
+            },
+        )
     ]
-    # per chain its start's baseline on n2-long, rl, then the n3 probe of its last policy
+    assert all(c["none_rows"] > 0 for c in x.sft[1::3])
+    # per chain rl on n2-long; after every chain, its start's baseline on n2-long at seed 0 on
+    # its keys file at the file's n; then each chain's n3 probe of its last policy
     bc = rlc("configs/rl_n2_long.py", "configs/baseline.py")
     rl = rlc("configs/rl_n2_long.py")
     pc = rlc("configs/rl_n3.py", "configs/baseline.py", f"--p_samples={rounds.p_next}")
     start = [str(d / f"sft-{s}" / "ckpt.pt") for s in range(SEEDS)]
     pol = [str(d / f"rl-{s}" / f"ckpt-{rl['max_steps']}.pt") for s in range(SEEDS)]
+    kf = [d / f"keys-n2-long-{s}.json" for s in range(SEEDS)]
+    listed = {"seed": 0, "p_samples": LISTED}
+    ss = range(SEEDS)
     assert x.rl == [
-        c
-        for s in range(SEEDS)
-        for c in (
-            {**bc, "init": start[s], "seed": s, "out_dir": str(d / f"base-n2-long-{s}"), **over},
-            {**rl, "init": start[s], "seed": s, "out_dir": str(d / f"rl-{s}"), **over},
-            {**pc, "init": pol[s], "seed": s, "out_dir": str(d / f"next-n3-{s}"), **over},
-        )
+        *({**rl, "init": start[s], "seed": s, "out_dir": str(d / f"rl-{s}"), **over} for s in ss),
+        *(
+            {**bc, "init": start[s], **listed, "eval_keys": str(kf[s]), **over}
+            | {"out_dir": str(d / f"base-n2-long-{s}")}
+            for s in ss
+        ),
+        *({**pc, "init": pol[s], "seed": s, "out_dir": str(d / f"next-n3-{s}")} | over for s in ss),
     ]
+    assert x.keys == [(d, "n2-long", start[s], kf[s], [s]) for s in range(SEEDS)]
     assert run["t"] == 2
     assert run["variant"] == "shared"
     assert run["commit"] == "1" * 40
@@ -600,6 +708,11 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert run["init"] == {"path": str(init), "sha256": sha(init)}
     for s, ch in enumerate(run["chains"]):
         f, p = data / f"h3-2-{s}.jsonl", one_runs[s]
+        # its rows' keys in order, each the proof its bucket file holds
+        g = data / rounds.referred("accumulate", 2, s)
+        by = {r["key"]: r for r in read(data / "n2.jsonl")}
+        refs = [augment.entry(by[r["key"]], by[r["key"]]["proof"]) for r in read(f)]
+        assert read(g) == refs
         assert ch == {
             "seed": s,
             "read": [
@@ -610,8 +723,13 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     "proofs": sha(p / "proofs.jsonl"),
                 }
             ],
-            "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f)},
+            "data": {"path": str(f), "rows": len(read(f)), "sha256": sha(f), **counted(f)},
             "sft": str(d / f"sft-{s}"),
+            "none": str(d / f"none-{s}"),
+            # no fixed-size fine-tune before round 3
+            **dict.fromkeys(("k0", "fixed", "fixed_sft")),
+            "ref": {"path": str(g), "rows": len(read(g)), "sha256": sha(g), **counted(g)},
+            "ref_sft": str(d / f"ref-sft-{s}"),
             "start": {"path": start[s], "sha256": sha(Path(start[s]))},
             "base": str(d / f"base-n2-long-{s}"),
             "rl": str(d / f"rl-{s}"),
@@ -619,19 +737,24 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         }
     assert len({ch["start"]["sha256"] for ch in run["chains"]}) == SEEDS
     assert run["finished"] is True
-    # round 1: no fine-tuning, rl from init, one baseline of the one start
+    # round 1: no fine-tuning, rl from init, one baseline of the one start after every chain
     x.sft.clear()
     x.rl.clear()
+    x.keys.clear()
     first = rounds.main(argv(tmp_path / "fresh", data, "replace", 1, *base))
     assert isinstance(first, dict)
     assert x.sft == []
-    names = ["base-n2-0", "rl-0", "next-n2-long-0", "rl-1", "next-n2-long-1"]
-    assert [Path(c["out_dir"]).name for c in x.rl] == [*names, "rl-2", "next-n2-long-2"]
+    names = ["rl-0", "rl-1", "rl-2", "base-n2-0", "next-n2-long-0", "next-n2-long-1"]
+    assert [Path(c["out_dir"]).name for c in x.rl] == [*names, "next-n2-long-2"]
     assert [c["init"] for c in x.rl if "next" not in c["out_dir"]] == [str(init)] * (SEEDS + 1)
-    b1 = tmp_path / "fresh" / "round-1" / "base-n2-0"
-    assert x.rl[0]["max_steps"] == 0
+    f1 = tmp_path / "fresh" / "round-1"
+    b1 = f1 / "base-n2-0"
+    assert (x.rl[3]["max_steps"], x.rl[3]["seed"]) == (0, 0)
+    assert x.rl[3]["eval_keys"] == str(f1 / "keys-n2-0.json")
+    assert x.keys == [(f1, "n2", str(init), f1 / "keys-n2-0.json", list(range(SEEDS)))]
     for ch in first["chains"]:
-        assert (ch["data"], ch["read"], ch["sft"], ch["base"]) == (None, [], None, str(b1))
+        assert (ch["data"], ch["read"], ch["sft"], ch["none"]) == (None, [], None, None)
+        assert ch["base"] == str(b1)
         assert ch["start"] == {"path": str(init), "sha256": sha(init)}
     assert first["changed"] == []
     # round 2 is shared
@@ -655,6 +778,122 @@ def test_round_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert x.rl[0]["init"] == str(root / "replace-3" / "sft-0" / "ckpt.pt")
 
 
+def test_fixed_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # from round 3 each seed also fine-tunes on a uniform sample of k0 of its rows, k0 its round 2
+    # rows, by its seed and the round, beside a none arm for k0's steps; none below k0
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    ct, em = proof("contraposition"), proof("excluded-middle-deep")
+    write(root / "round-1", data, {0: [(ct, 1), (em, 2)], 1: [(em, 1)], 2: [(ct, 2)]}, sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    two = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(two, dict)
+    k0 = [ch["data"]["rows"] for ch in two["chains"]]
+    assert k0 == [2, 1, 1]
+    for v in rounds.VARIANTS:
+        a = argv(root, data, v, 3, *base)
+        card = rounds.main([*a, "--collect=True"])
+        assert isinstance(card, str)
+        md.write_text(md.read_text(encoding="utf-8") + card, encoding="utf-8")
+        c = config(root, data, v, 3, *base)
+        for k in range(SEEDS):
+            rows = read(data / rounds.seeded(v, 3, k))
+            f = data / rounds.sampled(v, 3, k)
+            g = data / rounds.referred(v, 3, k)
+            if len(rows) < k0[k]:
+                # replace-3's seed 0 has one row: no sample, no reference, its card lines say so
+                assert (v, k, f.exists(), g.exists()) == ("replace", 0, False, False)
+                assert f"| {f.name} | 0 | not written |\n| {g.name} | 0 | not written |\n" in card
+                continue
+            got = read(f)
+            assert len(got) == k0[k]
+            # a subset in its order, the one its seed and round draw
+            assert [r for r in rows if r in got] == got
+            assert got == rounds.fixed(c, k, rows)[1]
+            assert f"| {f.name} | {k0[k]} | `{sha(f)}` |\n" in card
+            assert f"| {g.name} | {k0[k]} | `{sha(g)}` |\n" in card
+        x.sft.clear()
+        run = rounds.main(a)
+        assert isinstance(run, dict)
+        d = rounds.where(root, v, 3)
+        for k, ch in enumerate(run["chains"]):
+            f = data / rounds.sampled(v, 3, k)
+            assert ch["k0"] == k0[k]
+            g = data / rounds.referred(v, 3, k)
+            if not f.exists():
+                assert not g.exists()
+                assert [ch[n] for n in ("fixed", "fixed_sft", "ref", "ref_sft")] == [None] * 4
+                continue
+            assert ch["fixed"] == {"path": str(f), "rows": k0[k], "sha256": sha(f), **counted(f)}
+            # the sample's keys in order, each the proof its bucket file holds
+            by = {r["key"]: r for b in ("n2", "n2-long") for r in read(data / f"{b}.jsonl")}
+            assert [r["key"] for r in read(g)] == [r["key"] for r in read(f)]
+            assert [r["text"] for r in read(g)] == [by[r["key"]]["proof"] for r in read(f)]
+            assert ch["ref"] == {"path": str(g), "rows": k0[k], "sha256": sha(g), **counted(g)}
+            assert (ch["fixed_sft"], ch["ref_sft"]) == (
+                str(d / f"fixed-sft-{k}"),
+                str(d / f"ref-sft-{k}"),
+            )
+        # per seed its fine-tune, its none arm, then its fixed-size fine-tune and reference arm
+        mine = sft.configure(["configs/sft_m.py"])
+        mine |= {"init": str(init), "data_dir": str(data), "device": "cpu"}
+        want: list[dict[str, Any]] = []
+        for k, ch in enumerate(run["chains"]):
+            s = {**mine, "seed": k}
+            want += [
+                {**s, "aug_file": rounds.seeded(v, 3, k), "out_dir": ch["sft"]},
+                {**s, "none_rows": ch["data"]["rows"], "out_dir": ch["none"]},
+            ]
+            if ch["fixed"]:
+                want += [
+                    {**s, "aug_file": rounds.sampled(v, 3, k), "out_dir": ch["fixed_sft"]},
+                    {**s, "aug_file": rounds.referred(v, 3, k), "out_dir": ch["ref_sft"]},
+                ]
+        assert x.sft == want
+    # a sample other than the draw, or one where none is drawn, refused before anything runs
+    for v in rounds.VARIANTS:
+        shutil.rmtree(rounds.where(root, v, 3))
+    x.sft.clear()
+    f = data / rounds.sampled("accumulate", 3, 0)
+    raw = f.read_bytes()
+    f.write_bytes(raw + b"\n")
+    msg = f"{f}: not the sample, run with --collect=True"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main(argv(root, data, "accumulate", 3, *base))
+    f.write_bytes(raw)
+    # a reference other than the sample's, or one where no sample is drawn
+    f = data / rounds.referred("accumulate", 3, 1)
+    raw = f.read_bytes()
+    f.write_bytes(raw + b"\n")
+    msg = f"{f}: not the reference, run with --collect=True"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        rounds.main(argv(root, data, "accumulate", 3, *base))
+    f.write_bytes(raw)
+    g = data / rounds.referred("replace", 3, 0)
+    g.write_bytes(b"")
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the reference has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base))
+    g.unlink()
+    g = data / rounds.sampled("replace", 3, 0)
+    g.write_bytes(b"")
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the sample has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base))
+    with pytest.raises(ValueError, match=re.escape(f"{g}: exists, the collection has no rows")):
+        rounds.main(argv(root, data, "replace", 3, *base, "--collect=True"))
+    assert x.sft == []
+    assert not any(rounds.where(root, v, 3).exists() for v in rounds.VARIANTS)
+
+
 def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(ROOT)
     data = home(tmp_path)
@@ -676,7 +915,9 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # its card, no file
     assert "### h3 h3-2-1\n" in card
     assert "| h3-2-1.jsonl | 0 | not written |\n" in card
-    assert sorted(p.name for p in data.glob("h3-*")) == ["h3-2-0.jsonl", "h3-2-2.jsonl"]
+    assert "| h3-2-1-ref.jsonl | 0 | not written |\n" in card
+    got = sorted(p.name for p in data.glob("h3-*"))
+    assert got == ["h3-2-0-ref.jsonl", "h3-2-0.jsonl", "h3-2-2-ref.jsonl", "h3-2-2.jsonl"]
     md.write_text(card, encoding="utf-8")
     # a file for it refused, by the collect step and by the round
     f = data / "h3-2-1.jsonl"
@@ -700,19 +941,25 @@ def test_seed_without_discoveries(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert isinstance(run, dict)
         assert run["finished"] is True
         d = rounds.where(root, "replace", t)
-        # the other chains fine-tuned, this one not
-        assert [c["seed"] for c in x.sft] == [0, 2]
+        # the other chains fine-tuned, each beside its none arm and in round 2 its reference arm,
+        # this one not; in round 3 their fixed-size fine-tunes and reference arms, at k0 1 of their
+        # 1 row
+        assert [c["seed"] for c in x.sft] == ([0] * 3 + [2] * 3 if t == 2 else [0] * 4 + [2] * 4)
+        if t == 3:
+            assert [ch["k0"] for ch in run["chains"]] == [1, 0, 1]
+            assert run["chains"][1]["fixed"] is None
         ch = run["chains"][1]
-        assert (ch["data"], ch["sft"]) == (rounds.NONE, None)
+        assert (ch["data"], ch["sft"], ch["none"]) == (rounds.NONE, None, None)
         assert [z["round"] for z in ch["read"]] == [t - 1]
         assert ch["start"] == {"path": str(init), "sha256": sha(init)}
-        # its baseline and rl from the init on the rung, its probe of the next, as in round 1
+        # its rl from the init on the rung, its probe of the next, as in round 1; solving none,
+        # its start no baseline
         b = rounds.RUNGS[t - 1][0]
         mine = [c for c in x.rl if c["seed"] == 1 and "next-" not in c["out_dir"]]
-        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [
-            (f"base-{b}-1", str(init)),
-            ("rl-1", str(init)),
-        ]
+        assert [(Path(c["out_dir"]).name, c["init"]) for c in mine] == [("rl-1", str(init))]
+        assert ch["base"] is None
+        assert (d / f"keys-{b}-1.json", [1]) in [(f, ks) for _, _, _, f, ks in x.keys]
+        assert not (d / f"keys-{b}-1.json").exists()
         assert ch["next"] == ([str(d / "next-n3-1")] if t == 2 else [])
         assert run["chains"][0]["start"]["path"] == str(d / "sft-0" / "ckpt.pt")
 
@@ -736,11 +983,16 @@ def test_zero_rows_share_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     run = rounds.main(argv(root, data, "accumulate", 2, *base))
     assert isinstance(run, dict)
     d = root / "round-2"
-    # seed 0's own start, and the init sampled once at seed 1 for both chains from it
+    # seed 0's own start, and the init sampled once, at seed 0 under seed 1's name, for both
+    # chains from it, on the keys of both
     bases = [c for c in x.rl if Path(c["out_dir"]).name.startswith("base-")]
     assert [(Path(c["out_dir"]).name, c["init"], c["seed"]) for c in bases] == [
         ("base-n2-long-0", str(d / "sft-0" / "ckpt.pt"), 0),
-        ("base-n2-long-1", str(init), 1),
+        ("base-n2-long-1", str(init), 0),
+    ]
+    assert [(f.name, ks) for _, _, _, f, ks in x.keys] == [
+        ("keys-n2-long-0.json", [0]),
+        ("keys-n2-long-1.json", [1, 2]),
     ]
     assert [ch["base"] for ch in run["chains"]] == [
         str(d / "base-n2-long-0"),
@@ -750,7 +1002,100 @@ def test_zero_rows_share_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert [ch["start"]["sha256"] for ch in run["chains"][1:]] == [sha(init)] * 2
     # each chain its own rl run and probe
     rls = [Path(c["out_dir"]).name for c in x.rl if not Path(c["out_dir"]).name.startswith("base-")]
-    assert rls == [n for s in range(SEEDS) for n in (f"rl-{s}", f"next-n3-{s}")]
+    assert rls == [f"{n}-{s}" for n in ("rl", "next-n3") for s in range(SEEDS)]
+
+
+def test_baseline_after_rl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # every chain's rl first, then per start its keys file and its one baseline at seed 0 on it,
+    # then the probes, so no baseline is drawn before rl results nor reads a probe
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    root = tmp_path / "h3"
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    # seeds 1 and 2 discover nothing in round 1, so start from the init in round 2
+    write(root / "round-1", data, {0: [(proof("contraposition"), 1)]}, start=sha(init))
+    x = stood(monkeypatch, data)
+    base = (f"--init={init}", "--device=cpu")
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    run = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(run, dict)
+    d = root / "round-2"
+    assert x.order == [
+        "rl-0",
+        "rl-1",
+        "rl-2",
+        "keys-n2-long-0.json",
+        "base-n2-long-0",
+        "keys-n2-long-1.json",
+        "base-n2-long-1",
+        "next-n3-0",
+        "next-n3-1",
+        "next-n3-2",
+    ]
+    # each start's seeds, its init path as its chains' rl runs were given it
+    sft0 = str(d / "sft-0" / "ckpt.pt")
+    assert x.keys == [
+        (d, "n2-long", sft0, d / "keys-n2-long-0.json", [0]),
+        (d, "n2-long", str(init), d / "keys-n2-long-1.json", [1, 2]),
+    ]
+    bases = [c for c in x.rl if c["max_steps"] == 0 and c["bucket"] == "n2-long"]
+    assert [(c["init"], c["seed"], c["eval_keys"], c["p_samples"]) for c in bases] == [
+        (sft0, 0, str(d / "keys-n2-long-0.json"), LISTED),
+        (str(init), 0, str(d / "keys-n2-long-1.json"), LISTED),
+    ]
+    assert [c["init"] for c in x.rl if c["max_steps"] > 0] == [sft0, str(init), str(init)]
+    want = [str(d / "base-n2-long-0"), *[str(d / "base-n2-long-1")] * 2]
+    assert [ch["base"] for ch in rounds.state(d)["chains"]] == want
+
+
+def test_no_solved_no_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a start whose chains solve nothing: no baseline, no keys file, base none in the round file;
+    # another start's chains solving, its baseline run
+    monkeypatch.chdir(ROOT)
+    data = home(tmp_path)
+    md = tmp_path / "data.md"
+    md.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sft, "CARD", md)
+    init = tmp_path / "init.pt"
+    init.write_bytes(b"init")
+    x = stood(monkeypatch, data)
+    x.plan = {}
+    base = (f"--init={init}", "--device=cpu")
+    run = rounds.main(argv(tmp_path / "none", data, "accumulate", 1, *base))
+    assert isinstance(run, dict)
+    d = tmp_path / "none" / "round-1"
+    assert x.keys == [(d, "n2", str(init), d / "keys-n2-0.json", list(range(SEEDS)))]
+    assert [c for c in x.rl if c["bucket"] == "n2" and c["max_steps"] == 0] == []
+    assert not (d / "keys-n2-0.json").exists()
+    assert not (d / "base-n2-0").exists()
+    assert [ch["base"] for ch in rounds.state(d)["chains"]] == [None] * SEEDS
+    assert run["finished"] is True
+    # round 2: seed 0 fine-tuned and solving, seeds 1 and 2 from the init solving nothing
+    root = tmp_path / "h3"
+    write(root / "round-1", data, {0: [(proof("contraposition"), 1)]}, start=sha(init))
+    card = rounds.main(argv(root, data, "accumulate", 2, *base, "--collect=True"))
+    assert isinstance(card, str)
+    md.write_text(card, encoding="utf-8")
+    x.plan = {0: [(proof("ore-in-impi"), 2)]}
+    x.rl.clear()
+    two = rounds.main(argv(root, data, "accumulate", 2, *base))
+    assert isinstance(two, dict)
+    d = root / "round-2"
+    got = [ch["base"] for ch in rounds.state(d)["chains"]]
+    assert got == [str(d / "base-n2-long-0"), None, None]
+    assert sorted(p.name for p in d.glob("keys-*")) == ["keys-n2-long-0.json"]
+    assert [Path(c["out_dir"]).name for c in x.rl if c["bucket"] == "n2-long"] == [
+        "rl-0",
+        "rl-1",
+        "rl-2",
+        "base-n2-long-0",
+    ]
 
 
 def test_dirty_refused_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -849,7 +1194,7 @@ def test_init_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert (x.sft, x.rl) == ([], [])
     run = rounds.main([*a, f"--init={init}"])
     assert isinstance(run, dict)
-    assert [c["init"] for c in x.sft] == [str(init)] * SEEDS
+    assert [c["init"] for c in x.sft] == [str(init)] * 3 * SEEDS
 
 
 def test_diff_against_last_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -984,14 +1329,20 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return out
 
     monkeypatch.setattr(grpo.Mixture, "draw", draw)
-    # the driver's tree clean, so the round runs on a working copy with edits
+    # the driver's tree and its runs' clean, so the round runs on a working copy with edits
     gt = rounds.git
     monkeypatch.setattr(rounds, "git", lambda *a: "" if a[0] == "status" else gt(*a))
+    monkeypatch.setattr(grpo, "git", lambda *a: "" if a[0] == "status" else gt(*a))
+    # p at the fixture's samples, so its rl runs' solved are listed; every rl-test theorem solved,
+    # so the start's baseline runs on them
+    monkeypatch.setattr(grpo, "P_SAMPLES", 8)
+    monkeypatch.setattr(grpo, "SOLVED", 0.0)
     root = tmp_path / "h3"
     run = rounds.main(
         [
             f"--out_dir={root}",
             "--t=1",
+            f"--ft_peak={PEAK}",
             f"--data_dir={data}",
             f"--init={ck}",
             f"--baseline={bl}",
@@ -1006,18 +1357,22 @@ def test_round_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert [ch["next"] for ch in run["chains"]] == [[str(d / f"next-n3-{s}")] for s in range(SEEDS)]
     for ch in run["chains"]:
         assert ch["start"] == {"path": str(ck), "sha256": sha(ck)}
-        assert ch["base"] == str(d / "base-n2-0")
-    # the start itself on n2's rl-test theorems, at least the budget's samples each
+    # after rl, the start itself on the n2 rl-test theorems some chain solves at its last eval,
+    # at seed 0 and the keys file's n, at least the budget's samples each
+    want = figures.union(figures.load(d)[0], "n2", str(ck))[1]
+    assert want
+    kf = d / "keys-n2-0.json"
+    assert [ch["base"] for ch in run["chains"]] == [str(d / "base-n2-0")] * SEEDS
+    keys = json.loads(kf.read_bytes())
+    assert keys["keys"] == want
     b = augment.run(d / "base-n2-0")
     assert (b["init"]["sha256"], b["config"]["bucket"], b["B"]) == (sha(ck), "n2", 0)
+    assert (b["seed"], b["eval_keys"]["path"]) == (0, str(kf))
     assert [e["step"] for e in b["evals"]] == [0]
     ts = b["evals"][0]["theorem"]
-    assert {(v["split"], v["n"]) for v in ts.values()} == {("rl-test", 48)}
-    for s in range(SEEDS):
-        r = augment.run(d / f"rl-{s}")
-        assert r["B"] <= 48
-        last = r["evals"][-1]["theorem"]
-        assert set(ts) == {k for k, v in last.items() if v["split"] == "rl-test"}
+    assert sorted(ts) == want
+    assert {(v["split"], v["n"]) for v in ts.values()} == {("rl-test", keys["n"])}
+    assert keys["n"] >= max(augment.run(d / f"rl-{s}")["B"] for s in range(SEEDS))
     assert prompts
     ban = banned(data)
     assert not {key(*seq(r)) for r in prompts} & ban

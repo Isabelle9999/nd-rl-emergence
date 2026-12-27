@@ -31,6 +31,15 @@ def outside(src: str, pkg: str = "nd_sandbox.logic") -> list[str]:
     ]
 
 
+def above(src: str, pkg: str) -> list[str]:
+    # imports of eval, the one layer above rl, and dynamic ones
+    return [
+        m
+        for m in imports(src, pkg)
+        if m.split(".")[:2] == ["nd_sandbox", "eval"] or m == "nd_sandbox.dynamic"
+    ]
+
+
 def test_version():
     assert nd_sandbox.__version__ == "0.0.1"
 
@@ -59,3 +68,23 @@ def test_layer_rule_bites():
         assert outside(src), src
     assert outside("from ... import data", "nd_sandbox.logic.sub") == ["nd_sandbox.data"]
     assert outside("from .. import rules", "nd_sandbox.logic.sub") == []
+
+
+def test_rl_imports_no_eval():
+    root = Path(__file__).resolve().parent.parent
+    files = sorted((root / "nd_sandbox" / "rl").rglob("*.py"))
+    assert len(files) >= 3
+    for p in files:
+        pkg = ".".join(p.relative_to(root).parts[:-1])
+        assert not above(p.read_text(encoding="utf-8"), pkg), p
+    rl = "nd_sandbox.rl"
+    assert above("from nd_sandbox.rl import grpo\nfrom nd_sandbox.model import sft", rl) == []
+    for src in (
+        "from nd_sandbox.eval import figures",
+        "from nd_sandbox.eval.contract import SEEDS",
+        "import nd_sandbox.eval.passk",
+        "from nd_sandbox import eval",
+        "from ..eval import figures",
+        "import importlib\nimportlib.import_module('nd_sandbox.eval')",
+    ):
+        assert above(src, rl), src

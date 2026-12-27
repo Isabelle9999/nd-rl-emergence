@@ -123,6 +123,7 @@ def home(root: Path) -> tuple[Path, list[Path]]:
     for name in ("long", "n2-long", "n3-long", "n3-control", "rule-control"):
         lines(data / f"{name}.jsonl", [])
     lines(data / "n2-control.jsonl", [row(proof("impi"), lines=6, nesting=1)])
+    lines(data / "train.jsonl", [{**row(proof("andi")), "text": proof("andi")}])
     em, ct = proof("excluded-middle"), proof("contraposition")
     # key, step, text; first steps per key, all after step 0
     plan = {
@@ -759,7 +760,8 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     md = tmp_path / "card.md"
     md.write_text(card, encoding="utf-8")
     assert sft.card(md) == {(f, n): d for f, d in ds.items()} | {
-        (POOL, len(pool)): sha(data / POOL)
+        (POOL, len(pool)): sha(data / POOL),
+        (augment.GEN_VAL, n): sha(data / augment.GEN_VAL),
     }
     for x in rs.values():
         for r in x:
@@ -790,6 +792,46 @@ def test_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert f"{n} rows per augmentation. Generator seed 1.\n" in augment.build(runs, data, seed=1)
     for f, b in raw.items():
         assert ((data / f).read_bytes() == b) == (f != FILES["gen"])
+
+
+def test_gen_val_disjoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the generator arm's validation: as many rows, filtered as the arm is, from another stream,
+    # no theorem of the arm or the training file, carded with its own drops row
+    monkeypatch.setattr(augment, "SHARD", 300)
+    data, runs = home(tmp_path)
+    avoid = held(data, {r["key"] for r in collect(runs, data)[0]})
+    skip = {r["key"] for r in read(data / "n2-control.jsonl")}
+    # the first row of its stream in the training file
+    head = augment.gen(1, 0, avoid, skip, Counter(), off=10)[0]
+    lines(data / "train.jsonl", [head])
+    card = augment.build(runs, data)
+    gv, arm = read(data / augment.GEN_VAL), read(data / FILES["gen"])
+    assert len(gv) == len(arm) == 6
+    keys = {r["key"] for r in gv}
+    assert not keys & {r["key"] for r in arm}
+    assert head["key"] not in keys
+    assert len({(r["key"], r["skeleton"]) for r in gv}) == len(gv)
+    for r in gv:
+        assert set(r) == {"key", "goal", "prems", "text", "skeleton"}
+        assert accepted(r)
+        assert grpo.nesting(r["text"]) <= 2
+        assert hashed(r["key"]) != 0
+        assert r["key"] not in skip
+        n = r["text"].split().count(".")
+        assert not any(avoid.hit(g, ps) for a in range(1, n + 1) for g, ps in derived(r["text"], a))
+    # the stream at seed base 10 less the taken keys, not the arm's
+    taken = {r["key"] for r in arm} | {head["key"]}
+    assert augment.gen(6, 0, avoid, skip, Counter(), taken, 10) == gv
+    assert augment.gen(6, 0, avoid, skip, Counter(), taken) != gv
+    # its drops row counts the training key; no arm drops one
+    m = re.search(r"^\| gen-val \| 6 \|" + r" (\d+) \|" * 6 + "$", card, re.M)
+    assert m is not None
+    assert int(m[5]) >= 1
+    for a in FILES:
+        assert re.search(rf"^\| {a} \| \d+ \|" + r" \d+ \|" * 4 + r" 0 \| \d+ \|$", card, re.M)
+    md = tmp_path / "card.md"
+    md.write_text(card, encoding="utf-8")
+    assert sft.card(md)[(augment.GEN_VAL, 6)] == sha(data / augment.GEN_VAL)
 
 
 def test_build_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

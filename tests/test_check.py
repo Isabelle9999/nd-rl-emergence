@@ -183,6 +183,19 @@ def test_md_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, md: str) -> No
     assert policy(tmp_path, monkeypatch, md) == ("PASS", "")
 
 
+def test_fence_inline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # inline code opens no fence; a fenced block still exempts its lines
+    fail = "markdown lines over 80 characters:\na.md:"
+    for md, want in (
+        (f"```x``` opens nothing\n{X}\n", ("FAIL", f"{fail}2: 81")),
+        (f"```a`b\n{X}\n", ("FAIL", f"{fail}2: 81")),
+        (f"```text\n{X}\n```\n{X}\n", ("FAIL", f"{fail}4: 81")),
+        (f"````\n{X}\n```\n{X}\n````\n", ("PASS", "")),
+        (f"```\n{X}\n``` x\n{X}\n```\n", ("PASS", "")),
+    ):
+        assert policy(tmp_path, monkeypatch, md) == want, md
+
+
 def test_reads_cover_mutmut() -> None:
     toml = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     cfg = tomllib.loads(toml)["tool"]["mutmut"]

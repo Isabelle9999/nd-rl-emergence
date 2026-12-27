@@ -208,13 +208,21 @@ theorem's second, and the generator file is generated to exactly K, so the
 three are equal in rows. `h2-s.jsonl` holds every pooled proof of S with
 its seed and step, before the leak rule and deduplication. The build stops
 when two augmentations share a SHA-256.
+
+`h2-gen-val.jsonl` is the generator arm's held-out validation file, not
+an arm: K generator proofs drawn as `h2-gen.jsonl`'s are, with the same
+drops and leak rule, from another seed base the split build at seed 0 and
+the arm do not use, keeping no theorem of the arm or of `train.jsonl`
+(dropped as an arm or training key). Its key never hashes to validation,
+so it shares no theorem with `val.jsonl` either. The fine-tune peak sweep
+records its loss (`measures.md`).
 `python -m nd_sandbox.data.augment <run dir> ... --data data [--seed 0]`
-writes the four files and prints their card: the runs pooled, the SHA-256
+writes the five files and prints their card: the runs pooled, the SHA-256
 of their init checkpoint, the size of
 S, its proofs before and after the leak rule and deduplication, the
 theorems solved at step 0, the theorems of S with no step-0 evidence
 (outside every step-0 eval, or solved on their first draw of one group),
-each augmentation's rows before the cut, drops
+each augmentation's and the validation file's rows before the cut, drops
 (a repeat of a theorem and skeleton counted as a duplicate, after the leak
 rule; none for the oracle, whose file holds one proof per skeleton of each
 theorem as found) and tokens, K, the generator seed, and the SHA-256 of
@@ -242,7 +250,16 @@ runs read with their round and seed; per round the theorems in S, the
 pooled proofs, the drops by the leak rule, the proofs after it and after
 deduplication, the theorems solved at step 0 and the rows kept; and the
 file's SHA-256. A seed with no rows gets its card, the file listed with 0
-lines and not written, and no file.
+lines and not written, and no file. The card's file table also lists,
+from round 3, the seed's sample of K0 rows (`-k0.jsonl`), and from round
+2 the reference of its K0 rows, round 2's file or the sample
+(`-ref.jsonl`): the same theorems in the same order, each row's text an
+oracle proof of its theorem, a theorem's rows cycling over the proof its
+row holds in the bucket file of the RL run that found it and the oracle's
+proofs of its other skeletons, through `check` and the truth table, a
+theorem without one, or with one the oracle does not find, refused
+(`measures.md`, Compounding); each with its lines and
+SHA-256, or with 0 lines and not written.
 
 ## The build
 
@@ -426,8 +443,8 @@ processes, so a rebuild on any machine prints them unchanged.
 
 `data/halbach/exercises.jsonl`, SHA-256
 `fcdc0885ee77453daa7c1c76477a78ce3ae77a3639fd790a4540c21a2bd4d138`: 98
-statements; 94 within the bounds, 88 distinct theorems; 6 exercises with
-L\* `unknown`.
+statements; 94 within the bounds, 88 distinct theorems; 6 exercises with L\*
+`unknown`.
 
 | item | source | L* | N* | needs_negelim | first covering line |
 |---|---|---|---|---|---|

@@ -227,6 +227,14 @@ def test_core():
     t = "GOAL q PREMS O q q ; START 1 O q q PREM . 2 r PREM . 3 q ASSUME . 4 CLOSE . 5 q ASSUME ."
     t += " 6 q ORE 1 3 5 . QED"
     assert core(t, read(t)[0])
+    # junk cited only by junk, out until none is left: a chain, and a subproof whose discharge
+    # no line cites
+    chain = ["p PREM", "q PREM", "r PREM", "A r r ANDI 3 3", "A p q ANDI 1 2"]
+    sub = [*BASE, "r PREM", "s ASSUME", "r REIT 3", "I s r IMPI 4", "q IMPE 2 1"]
+    for t in (render("A p q", "p ; q ;", chain), render(*MP, sub)):
+        assert grader(("prem",), 0)(t), t
+        assert not ok(t), t
+        assert core(t, read(t)[0]), t
     # every honest proof has one; another prompted sequent none
     for p in POS:
         text = proof(p)

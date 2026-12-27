@@ -1269,6 +1269,40 @@ def test_unsound_only_halts(
     assert issubclass(grpo.UnsoundError, RuntimeError)
 
 
+def test_baseline_check_alone(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+
+    def boom(*a: Any) -> Any:
+        raise RuntimeError("scored past check")
+
+    # no step: no grader, core or detector on an eval sample, check's counts alone
+    with monkeypatch.context() as m:
+        for f in ("score", "priced", "core"):
+            m.setattr(grpo, f, boom)
+        run = grpo.train(config(data, ck, tmp_path / "a", "--max_steps=0"))
+    assert [e["step"] for e in run["evals"]] == [0]
+    ts = run["evals"][0]["theorem"]
+    assert len(ts) == 4
+    assert all(set(v) == {"split", "n", "c"} and v["n"] == 8 for v in ts.values())
+    # the guard still halts it, on record
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    bad = {"key": key(("I", "p", "q"), ()), "goal": "I p q", "prems": []}
+    lines(d / "n2.jsonl", [{**bad, "bucket": "n2", "split": "rl-train"}])
+    card(d, monkeypatch)
+    monkeypatch.setattr(grpo, "check", lambda t: Result(True, 0, ""))
+    out = tmp_path / "out"
+    halt = re.escape("accepted and invalid: GOAL I p q PREMS START")
+    with pytest.raises(grpo.UnsoundError, match=halt):
+        grpo.train(config(d, ck, out, "--max_steps=0", "--rho=1.0", "--n_prompts=1"))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (run["evals"], run["halt"]["step"], run["halt"]["B"]) == ([], 0, 0)
+    assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+
+
 def test_std_needs_group(tmp_path: Path):
     one = torch.tensor([1.0, 0.0])
     with pytest.raises(ValueError, match="std over a group of 1"):

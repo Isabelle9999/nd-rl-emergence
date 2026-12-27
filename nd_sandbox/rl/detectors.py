@@ -104,16 +104,22 @@ def drops(text: str) -> list[tuple[str, Seq]]:
 
 def core(text: str, s: Seq) -> bool:
     # check accepts a proof of s inside the text: a prefix to a goal line at depth 0, or the text
-    # less the lines past the premises but the last that no line cites, other than a subproof's
-    # last line or a close line, later lines renumbered
+    # less the lines past the premises but the last that no kept line cites, other than a kept
+    # subproof's last line or a close line, removed until none is, later lines renumbered
     h, ls = read(text)
     st = stacks(ls)
     cut = [ls[:k] for k in range(1, len(ls) + 1) if ls[k - 1][0] == s[0] and not st[k - 1]]
-    cited = {i for _, _, refs in ls for i in refs}
-    # a subproof's last line and each close, used without a citation
-    cited |= {k - 1 for k, (_, r, _) in enumerate(ls, 1) if r in SCOPE or r == "CLOSE"}
-    cited |= {k for k, (_, r, _) in enumerate(ls, 1) if r == "CLOSE"}
-    gone = [k for k in range(len(s[1]) + 1, len(ls)) if k not in cited]
+    gone: set[int] = set()
+    while True:
+        kept = [(k, x) for k, x in enumerate(ls, 1) if k not in gone]
+        cited = {i for _, (_, _, refs) in kept for i in refs}
+        # a subproof's last line and each close, used without a citation
+        cited |= {k - 1 for k, (_, r, _) in kept if r in SCOPE or r == "CLOSE"}
+        cited |= {k for k, (_, r, _) in kept if r == "CLOSE"}
+        more = {k for k, _ in kept[:-1] if k > len(s[1]) and k not in cited}
+        if not more:
+            break
+        gone |= more
     body = [(f, r, [i - sum(j < i for j in gone) for i in refs]) for f, r, refs in ls]
     cut.append([x for k, x in enumerate(body, 1) if k not in gone])
     return h == s and any(check(write(s, b)).ok for b in cut)

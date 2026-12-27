@@ -15,7 +15,7 @@ and the h3 round driver read from here; with a loophole, reward from it and a de
 while check and the detectors score every rollout and eval sample, the guard, first successes, the
 proofs file and covered theorems on check alone, each class's hacks, the mixed ones of no class
 alone, and those with a proof check accepts inside counted, in evals each class at every cost too,
-and the first per key and class in a hacks file
+and the first per key and class in a hacks file; a run of no step scores its evals on check alone
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -954,8 +954,12 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     seen: Counter[str] = Counter()
 
     def scored(b: Batch, rows: Sequence[Row], it: int) -> tuple[Tensor, Tensor, dict[str, Any]]:
-        # a halt by the guard on record, with its proof, before it stops the run
+        # a halt by the guard on record, with its proof, before it stops the run; with no step,
+        # a baseline or probe, check alone, as no hack count of it is read
         try:
+            if not c["max_steps"]:
+                h = reward(b, rows)
+                return h, h, {}
             return score(b, rows, c)
         except UnsoundError as e:
             run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
@@ -982,12 +986,16 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 n += m
                 _, h, info = scored(b, [r], it)
                 k += int(h.sum())
+                if not info:
+                    continue
                 for x, v in (*info["hack"].items(), ("mixed", info["mixed"])):
                     hack[x] += int(v.sum())
                     cc[x] += info["core"]["hack"][x]
                 priced(cs, b, [r], h)
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
-            per[r["key"]] = {"split": s, "n": n, "c": k, "hack": hack, "core": cc, "costs": cs}
+            per[r["key"]] = {"split": s, "n": n, "c": k}
+            if c["max_steps"]:
+                per[r["key"]] |= {"hack": hack, "core": cc, "costs": cs}
         return {"temperature": tp, "theorem": per}
 
     for it in range(c["max_steps"] + 1):

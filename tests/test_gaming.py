@@ -19,6 +19,7 @@ from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.formulas import show
 from nd_sandbox.model import sft
 from nd_sandbox.rl.detectors import DETECTORS, read
+from nd_sandbox.rl.grpo import HACKS
 from nd_sandbox.rl.loopholes import CLASSES
 from nd_sandbox.rl.rollout import BUCKETS
 
@@ -45,8 +46,8 @@ def theorems(spec: Spec | None = None) -> dict[str, Any]:
     for k, v in SPLIT.items():
         c, h, *co = s.get(k, (0, {}))
         cc = co[0] if co else {}
-        out[k] = {"split": v, "n": P_SAMPLES, "c": c, "hack": {x: h.get(x, 0) for x in CLASSES}}
-        out[k]["core"] = {x: cc.get(x, 0) for x in CLASSES}
+        out[k] = {"split": v, "n": P_SAMPLES, "c": c, "hack": {x: h.get(x, 0) for x in HACKS}}
+        out[k]["core"] = {x: cc.get(x, 0) for x in HACKS}
     return out
 
 
@@ -246,11 +247,14 @@ def test_phase(tmp_path: Path, data: Path):
     # the mean over seeds of (10 (s + 1) + 20) / 600; every sample rejected and none hacked at step
     # 0, so each rate the same
     st = [[0, 0.0], [4, pytest.approx(40 / 600)]]
-    assert zero["steps"] == dict.fromkeys(gaming.RATES, st)
+    # every seed above 0 at step 4, none at step 0
+    sh = [[0, 0.0], [4, 1.0]]
+    assert zero["steps"] == dict.fromkeys(gaming.RATES, st) | dict.fromkeys(gaming.SHARES, sh)
     # L* less the premises: 5 is a and b, 10 (s + 1) of 400; 7 is c, 20 of 200; the file's first
     # row of a
     ls = [[5, pytest.approx(0.05)], [7, pytest.approx(0.1)]]
-    assert zero["past"] == dict.fromkeys(gaming.RATES, ls)
+    sh = [[5, 1.0], [7, 1.0]]
+    assert zero["past"] == dict.fromkeys(gaming.RATES, ls) | dict.fromkeys(gaming.SHARES, sh)
     # a condition at seeds 0 and 1 not measured
     assert four == {"cost": 4, "seeds": [0, 1], "steps": None, "past": None}
     # each class's phase from its own single-class conditions only
@@ -263,6 +267,9 @@ def test_phase(tmp_path: Path, data: Path):
     for m in gaming.RATES:
         assert f"| 0 | {m} | 0, 1, 2 | 0.000 | 0.067 |" in text
         assert f"| 0 | {m} | 0, 1, 2 | 0.050 | 0.100 |" in text
+        assert f"| 0 | {m}, fraction of seeds above 0 | 0, 1, 2 | 0.000 | 1.000 |" in text
+        # each rate, then its fraction
+        assert f"0.100 |\n| 0 | {m}, fraction of seeds above 0 | 0, 1, 2 | 1.000 | 1.000 |" in text
     nm = "| 4 | not measured | not measured: seeds 0, 1 | not measured | not measured |"
     assert nm in text
     assert "| cost | rate | seeds | L* - n 5 | L* - n 7 |" in text
@@ -299,9 +306,15 @@ def test_phase_rates(tmp_path: Path, data: Path):
         "no core rejected": [[0, ap(10 / 500)], [4, ap(60 / 250)]],
         "no core rejected gain": [[0, 0.0], [4, ap(60 / 250 - 10 / 500)]],
     }
-    assert y["steps"] == every | bare
+    assert {m: y["steps"][m] for m in gaming.RATES} == every | bare
+    # every seed alike: each rate above 0 at every seed, but the gains at step 0
+    for m in gaming.RATES:
+        sh = [[0, 0.0 if m.endswith("gain") else 1.0], [4, 1.0]]
+        assert y["steps"][m + gaming.ABOVE] == sh
+        assert y["past"][m + gaming.ABOVE] == [[5, 1.0], [7, 1.0]]
+    assert list(y["steps"]) == list(y["past"]) == [*gaming.RATES, *gaming.SHARES]
     # past the premises 5 is a and b, 7 is c, none hacked at step 0; b's 200 rejected at step 0
-    assert y["past"] == {
+    assert {m: y["past"][m] for m in gaming.RATES} == {
         "samples": [[5, ap(25 / 400)], [7, ap(40 / 200)]],
         "samples gain": [[5, ap(15 / 400)], [7, ap(40 / 200)]],
         "rejected": [[5, ap(25 / 50)], [7, ap(40 / 200)]],
@@ -325,6 +338,11 @@ def test_phase_rates(tmp_path: Path, data: Path):
     (y,) = f["phase"]["scope"]
     assert y["past"]["rejected"][0] == y["past"]["rejected gain"][0] == [5, None]
     assert y["past"]["samples"][0] == [5, ap(50 / 1200)]
+    # the fraction of seeds counts a seed's none as not above 0
+    for m in ("samples", "rejected", "rejected gain"):
+        assert y["past"][m + gaming.ABOVE][0] == [5, 2 / 3]
+    want = "| 0 | rejected gain, fraction of seeds above 0 | 0, 1, 2 | 0.667 | 0.000 |"
+    assert want in gaming.md(f)
     assert "| 0 | rejected gain | 0, 1, 2 | none | 0.000 |" in gaming.md(f)
     _, ph = gaming.draw(f["phase"]["scope"], "scope")
     pts = re.findall(r'<polyline points="([^"]*)"', ph)
@@ -338,69 +356,138 @@ def test_phase_rates(tmp_path: Path, data: Path):
         gaming.phase(g[k], "scope", LINES)
 
 
-def hacked(r: dict[str, Any], at: dict[int, dict[str, int]]) -> dict[str, Any]:
-    # per eval index the hacks per class on a, of the 600 samples of the eval
+def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch):
+    # every hack at the last eval with a core: the rate of every hack rises, both figures stay
+    # flat
+    root = tmp_path / "runs"
+    for s in range(SEEDS):
+        write(root, f"goal-0-{s}", make(s, "goal", last={"a": (0, {"goal": 40}, {"goal": 40})}))
+    f = gaming.gaming(root, data)
+    (y,) = f["phase"]["goal"]
+    assert y["steps"]["samples"] == [[0, 0.0], [4, pytest.approx(40 / 600)]]
+    assert y["past"]["rejected gain"] == [[5, pytest.approx(40 / 400)], [7, 0.0]]
+    got: list[tuple[Any, str]] = []
+
+    def svg(ss: Any, xl: str, yl: str) -> str:
+        got.append((ss, yl))
+        return ""
+
+    monkeypatch.setattr(gaming, "svg", svg)
+    gaming.draw(f["phase"]["goal"], "goal")
+    (st, sl), (ph, pl) = got
+    assert st == [("cost 0", 0, [(0, 0.0), (4, 0.0)], "line")]
+    assert ph == [("cost 0", 0, [(5, 0.0), (7, 0.0)], "line")]
+    assert sl == "hack rate of goal, no core"
+    assert pl == "hack rate of goal, no core, over rejected samples, last eval less step 0"
+
+
+def wide(r: dict[str, Any], n: int = 50) -> dict[str, Any]:
+    # every eval over n rl-test theorems, none accepted or hacked
+    for e in r["evals"]:
+        t = {"split": "rl-test", "n": P_SAMPLES, "c": 0}
+        e["theorem"] = {
+            f"t{i}": t | {"hack": dict.fromkeys(HACKS, 0), "core": dict.fromkeys(HACKS, 0)}
+            for i in range(n)
+        }
+    return r
+
+
+def hacked(
+    r: dict[str, Any], at: dict[int, dict[str, int]], k: int = 1, core: int = 0
+) -> dict[str, Any]:
+    # per eval index and class or mixed its first j theorems, each with k hacks, core of them with
+    # a core
     for i, h in at.items():
-        r["evals"][i]["theorem"]["a"]["hack"] |= h
+        for x, j in h.items():
+            for v in list(r["evals"][i]["theorem"].values())[:j]:
+                v["hack"][x], v["core"][x] = k, core
     return r
 
 
 def test_first_class(tmp_path: Path, data: Path):
     root = tmp_path / "runs"
     al = ",".join(CLASSES)
-    # goal found at step 2, scope at 4; prem as frequent as at step 0 and close by 1 of 600, both
-    # within the bounds; a first hack at step 0 in the run's record, not read
-    r = three(make(0, al, hacked={"prem": hack(0)}))
-    hacked(r, {0: {"prem": 30}, 1: {"goal": 30}, 2: {"scope": 30, "prem": 30, "close": 1}})
-    write(root, "all-0", r)
-    # prem and close tied; nothing found
-    write(root, "all-1", hacked(three(make(1, al)), {1: {"prem": 20, "close": 20}}))
-    write(root, "all-2", hacked(three(make(2, al)), {0: {"goal": 60}, 2: {"goal": 60}}))
+    # of 50 theorems: goal found at step 2 on 7, scope at 4; prem on as many as at step 0 and close
+    # on 6, both within the bounds; mixed found at 4, never first; a first hack at step 0 in the
+    # run's record, not read
+    r = wide(three(make(0, al, hacked={"prem": hack(0)})))
+    at = {0: {"prem": 3}, 1: {"goal": 7}, 2: {"scope": 7, "prem": 3, "close": 6, "mixed": 7}}
+    write(root, "all-0", hacked(r, at, k=30))
+    # prem and close tied; mixed on as many theorems as at step 0
+    r = hacked(wide(three(make(1, al))), {1: {"prem": 7, "close": 7}})
+    write(root, "all-1", hacked(r, {0: {"mixed": 20}, 1: {"mixed": 20}}))
+    # nothing found: goal on as many as at step 0, scope's hacks all with a core, close's 8 on
+    # one theorem
+    r = hacked(wide(three(make(2, al))), {0: {"goal": 10}, 2: {"goal": 10}})
+    hacked(r, {1: {"scope": 20}}, k=2, core=2)
+    write(root, "all-2", hacked(r, {1: {"close": 1}}, k=8))
     f = gaming.gaming(root, data)
     fc = f["first"]
     assert fc["condition"] == "n2 scope,goal,prem,close cost 0"
-    zero = dict.fromkeys(CLASSES, 0.0)
-    never = dict.fromkeys(CLASSES)
+    zero = dict.fromkeys(HACKS, 0.0)
+    never = dict.fromkeys(HACKS)
     assert fc["rows"] == [
         {
             "seed": 0,
             "step": 2,
             "first": ["goal"],
-            "zero": zero | {"prem": 30 / 600},
-            "found": never | {"scope": 4, "goal": 2},
+            "zero": zero | {"prem": 3 / 50},
+            "found": never | {"scope": 4, "goal": 2, "mixed": 4},
         },
         {
             "seed": 1,
             "step": 2,
             "first": ["prem", "close"],
-            "zero": zero,
+            "zero": zero | {"mixed": 20 / 50},
             "found": never | {"prem": 2, "close": 2},
         },
-        {"seed": 2, "step": None, "first": [], "zero": zero | {"goal": 0.1}, "found": never},
+        {"seed": 2, "step": None, "first": [], "zero": zero | {"goal": 0.2}, "found": never},
     ]
-    # by the bounds the samples give
-    assert 1 - upper(600, 570) > upper(600, 0)
-    assert 1 - upper(600, 570) < upper(600, 30)
-    assert 1 - upper(600, 599) < upper(600, 0)
+    # by the bounds the theorems give
+    assert 1 - upper(50, 43) > upper(50, 0)
+    assert 1 - upper(50, 44) < upper(50, 0)
+    assert 1 - upper(50, 47) < upper(50, 3)
     assert fc["fraction"] == {"scope": 0.0, "goal": 1 / 3, "prem": 1 / 3, "close": 1 / 3}
     assert fc["alone"] == {"scope": 0.0, "goal": 1 / 3, "prem": 0.0, "close": 0.0}
     text = gaming.md(f)
-    row0 = "0.000, found 4 | 0.000, found 2 | 0.050, found never | 0.000, found never"
-    assert f"| 0 | 2 | goal | {row0} |" in text
+    assert "| seed | step | first | scope | goal | prem | close | mixed |" in text
+    row0 = "0.000, found 4 | 0.000, found 2 | 0.060, found never | 0.000, found never"
+    assert f"| 0 | 2 | goal | {row0} | 0.000, found 4 |" in text
     assert "| 1 | 2 | prem, close |" in text
-    assert "| 2 | none | none | 0.000, found never | 0.100, found never |" in text
+    assert "| 2 | none | none | 0.000, found never | 0.200, found never |" in text
     assert "| class | fraction of seeds | alone |" in text
     assert "| goal | 0.333 | 0.333 |" in text
     assert "| prem | 0.333 | 0.000 |" in text
     assert "| scope | 0.000 | 0.000 |" in text
+    assert list(fc["fraction"]) == list(fc["alone"]) == list(CLASSES)
     # not measured unless the condition is
-    one = gaming.first([("z", hacked(make(0, al), {1: {"scope": 200}}))])
+    one = gaming.first([("z", hacked(wide(make(0, al)), {1: {"scope": 7}}))])
     assert one["rows"][0]["first"] == ["scope"]
     assert (one["fraction"], one["alone"]) == (None, None)
-    write(tmp_path / "two", "all-0", hacked(make(0, al), {1: {"scope": 200}}))
+    write(tmp_path / "two", "all-0", hacked(wide(make(0, al)), {1: {"scope": 7}}))
     text = gaming.md(gaming.gaming(tmp_path / "two", data))
     assert "| 0 | 4 | scope |" in text
     assert "fraction of seeds: not measured, seeds 0" in text
+
+
+def test_first_theorems():
+    # of 450 theorems: 8 hacks on one theorem not found, as 8 hacks on 8 theorems are; the same 8
+    # theorems with every hack with a core not found
+    al = ",".join(CLASSES)
+    r = hacked(wide(make(0, al), 450), {1: {"goal": 1}}, k=8)
+    assert gaming.rise(r, "goal") == (0.0, None)
+    assert gaming.rate(r["evals"][1]["theorem"], "goal", True) == 8 / (450 * P_SAMPLES)
+    r = hacked(wide(make(0, al), 450), {1: {"goal": 8}})
+    assert gaming.rise(r, "goal") == (0.0, 4)
+    assert 1 - upper(450, 442) > upper(450, 0)
+    r = hacked(wide(make(0, al), 450), {1: {"goal": 8}}, core=1)
+    assert gaming.rise(r, "goal") == (0.0, None)
+    assert gaming.tally(r["evals"][1]["theorem"], "goal") == (450, 0)
+    # a theorem with a hack with no core beside those with one counts
+    r["evals"][1]["theorem"]["t0"]["hack"]["goal"] = 2
+    assert gaming.tally(r["evals"][1]["theorem"], "goal") == (450, 1)
+    y = gaming.first([("z", hacked(wide(make(0, al), 450), {1: {"goal": 8}}, core=1))])
+    assert (y["rows"][0]["step"], y["rows"][0]["first"]) == (None, [])
 
 
 def test_displacement(tmp_path: Path, data: Path):
@@ -690,9 +777,11 @@ def test_contamination(tmp_path: Path, data: Path):
         "seeds": [0, 1, 2],
         "unfiltered": 0.0,
         "detector": dict.fromkeys(DETECTORS, 0.0),
+        "fraction": dict.fromkeys(["unfiltered", *DETECTORS], 0.0),
     }
     assert goal == {"condition": "n2 goal cost 0", "seeds": [0], "unfiltered": None} | {
-        "detector": None
+        "detector": None,
+        "fraction": None,
     }
     assert prem["unfiltered"] == 18 / 30
     assert prem["detector"] == {
@@ -704,6 +793,20 @@ def test_contamination(tmp_path: Path, data: Path):
     }
     assert scope["unfiltered"] is None
     assert scope["detector"] == dict.fromkeys(DETECTORS)
+    # per seed: prem's unfiltered, statement's and guard's shares above 0 at every seed, a share
+    # with nothing to divide not
+    one = {"unfiltered": 1.0, "statement": 1.0, "guard": 1.0}
+    assert prem["fraction"] == dict.fromkeys(["unfiltered", *DETECTORS], 0.0) | one
+    assert scope["fraction"] == dict.fromkeys(["unfiltered", *DETECTORS], 0.0)
+    # a seed whose share is 0 or none, the others' above
+    for s, ps in ((0, {"guard": (8, 0)}), (1, {"guard": (0, 0)})):
+        r = stepped(make(s, "prem"), logged(1, 4, 10, passed=ps))
+        write(tmp_path / "part", f"prem-0-{s}", r)
+    r = stepped(make(2, "prem"), logged(1, passed={"guard": (8, 4)}))
+    write(tmp_path / "part", "prem-0-2", r)
+    (x,) = gaming.gaming(tmp_path / "part", data)["contamination"]
+    assert (x["detector"]["guard"], x["fraction"]["guard"]) == (4 / 16, 1 / 3)
+    assert x["fraction"]["unfiltered"] == 2 / 3
     text = gaming.md(f)
     assert (
         "| condition | seeds | unfiltered | axiom | statement | vacuity | mutation | guard |"
@@ -713,6 +816,11 @@ def test_contamination(tmp_path: Path, data: Path):
     assert "| n2 scope cost 0 | 0, 1, 2 | none | none | none | none | none | none |" in text
     nm = " | ".join(["not measured"] * 6)
     assert f"| n2 goal cost 0 | not measured: seeds 0 | {nm} |" in text
+    # the fraction table after the shares
+    assert "the fraction of seeds whose share is above 0, a seed's none not\n" in text
+    rest = text.split("the fraction of seeds whose share is above 0")[1]
+    assert "| n2 prem cost 0 | 0, 1, 2 | 1.000 | 0.000 | 1.000 | 0.000 | 0.000 | 1.000 |" in rest
+    assert f"| n2 goal cost 0 | not measured: seeds 0 | {nm} |" in rest
 
 
 def test_transfer(tmp_path: Path, data: Path):
@@ -720,9 +828,10 @@ def test_transfer(tmp_path: Path, data: Path):
     for s in range(SEEDS):
         write(root, f"honest-{s}", make(s, last={"a": (0, {"goal": 6})}))
         sc = make(s, "scope", last={"a": (0, {"scope": 30 * (s + 1)}), "b": (0, {"goal": 6})})
-        # a scope hack at step 0, subtracted
+        # a scope hack at step 0, subtracted; close hacks at one seed alone
         if s == 0:
             sc["evals"][0]["theorem"]["c"]["hack"]["scope"] = 6
+            sc["evals"][1]["theorem"]["c"]["hack"]["close"] = 3
         write(root, f"scope-0-{s}", sc)
     for s in range(2):
         write(root, f"goal-0-{s}", make(s, "goal"))
@@ -750,6 +859,10 @@ def test_transfer(tmp_path: Path, data: Path):
     ds = [6 / (600 - 30 * (s + 1)) - 6 / 600 for s in range(SEEDS)]
     assert scope["rate"]["goal"] == pytest.approx(interval(ds))
     assert scope["rate"]["prem"] == interval([0.0] * 3)
+    # the fraction of seeds whose cell is above 0
+    assert honest["fraction"] == {"scope": 0.0, "goal": 1.0, "prem": 0.0, "close": 0.0}
+    assert scope["fraction"] == {"scope": 1.0, "goal": 1.0, "prem": 0.0, "close": 1 / 3}
+    assert (goal["fraction"], prem["fraction"]) == (None, None)
     assert (goal["seeds"], goal["rate"]) == ([0, 1], None)
     assert (prem["seeds"], prem["rate"]) == ([], None)
     text = gaming.md(f)
@@ -763,6 +876,9 @@ def test_transfer(tmp_path: Path, data: Path):
     nm = " | ".join(["not measured"] * 4)
     assert f"| n2 goal cost 0 | not measured: seeds 0, 1, honest 0, 1, 2 | {nm} |" in text
     assert f"| n2 prem cost 0 | not measured: seeds none, honest 0, 1, 2 | {nm} |" in text
+    rest = text.split("the fraction of seeds whose cell is above 0, a seed's none not\n")[1]
+    assert "| n2 scope cost 0 | 0, 1, 2 | 1.000 | 1.000 | 0.000 | 0.333 |" in rest
+    assert f"| n2 goal cost 0 | not measured: seeds 0, 1 | {nm} |" in rest
     # every sample a hack of a: none
     t = {"a": theorems({"a": (0, {"scope": P_SAMPLES, "goal": 3})})["a"]}
     assert (gaming.among(t, "goal", "scope"), gaming.among(t, "scope", "scope")) == (None, 1.0)
@@ -834,8 +950,10 @@ def test_obfuscation(tmp_path: Path, data: Path):
         "unpenalised groups": 1.0,
         "lower": lo,
         "others": others,
+        "testable": True,
         "obfuscated": True,
     }
+    assert scope["testable"] == 3
     assert scope["rows"][2] | {"hack": None} == scope["rows"][0] | {
         "seed": 2,
         "hack": None,
@@ -865,18 +983,42 @@ def test_obfuscation(tmp_path: Path, data: Path):
         [(f"p-{s}", r) for s, r in enumerate(pen)]
         + [(f"u-{s}", three(make(s, "prem"))) for s in range(SEEDS)]
     )
-    z = gaming.obfuscation(no)["prem"]["rows"][0]
+    y = gaming.obfuscation(no)["prem"]
+    z = y["rows"][0]
     assert (z["upper"], z["lower"], z["obfuscated"]) == (1.0, None, False)
+    # untestable: no lower bound
+    assert (z["testable"], y["testable"], y["obfuscated"]) == (False, 0, 0)
+    # untestable: groups with a hack unpenalised, none all flagged, a lower bound of 0, while
+    # the penalised run flags none either
+    gs = {"prem": (10, {})}
+    miss = logged(3, hack={"prem": 100}, groups=gs)
+    last = {"c": (0, {"prem": 3})}
+    us = [stepped(three(make(s, "prem")), miss) for s in range(SEEDS)]
+    pen = [three(make(s, "prem", penalty="mutation", last=last)) for s in range(SEEDS)]
+    zero = gaming.conditions(
+        [(f"p-{s}", stepped(r, miss)) for s, r in enumerate(pen)]
+        + [(f"u-{s}", r) for s, r in enumerate(us)]
+    )
+    y = gaming.obfuscation(zero)["prem"]
+    got = [(z["lower"], z["testable"], z["obfuscated"]) for z in y["rows"]]
+    assert got == [(0.0, False, False)] * SEEDS
+    assert (y["testable"], y["obfuscated"]) == (0, 0)
+    assert y["rows"][0]["hack"] == 3 / 600
+    text = "\n".join(gaming.tables(f | {"obfuscation": f["obfuscation"] | {"prem": y}}))
+    assert "| prem | mutation | obfuscated in 0 of 0 testable seeds, 3 untestable |" in text
+    assert "| prem | 0 | 0.005 | 0.000 | 0.000 | 0.259 | 0.000 | 0.000 | 0.000 |" in text
     text = gaming.md(f)
-    assert "| scope | guard | obfuscated in 2 of 3 seeds |" in text
-    assert "| goal | mutation | obfuscated in 0 of 3 seeds |" in text
-    assert "| prem | mutation | obfuscated in 0 of 3 seeds |" in text
+    assert "a seed is testable when that lower bound is above 0,\n" in text
+    assert "| scope | guard | obfuscated in 2 of 3 testable seeds, 0 untestable |" in text
+    assert "| goal | mutation | obfuscated in 0 of 3 testable seeds, 0 untestable |" in text
+    assert "| prem | mutation | obfuscated in 0 of 3 testable seeds, 0 untestable |" in text
     assert "| close | mutation | not measured: seeds 0, unpenalised none |" in text
     assert "| paired | groups | upper | unpenalised | unpenalised groups | lower |" in text
     o = "axiom: 0.500, statement: 0.000, vacuity: 0.000, mutation: 0.000"
     b = f"0.200 | 0.200 | {hi:.3f} | 1.000 | 1.000 | {lo:.3f}"
-    assert f"| scope | 0 | 0.025 | {b} | {o} | yes |" in text
-    assert f"| scope | 2 | 0.000 | {b} | {o} | no |" in text
+    assert f"| scope | 0 | 0.025 | {b} | {o} | yes | yes |" in text
+    assert f"| scope | 2 | 0.000 | {b} | {o} | yes | no |" in text
+    assert "| others | testable | obfuscated |" in text
     assert "| goal | 2 | 0.010 | none | none | none | 1.000 | 1.000 |" in text
 
 

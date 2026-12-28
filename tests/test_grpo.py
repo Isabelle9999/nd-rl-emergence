@@ -285,7 +285,7 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     junk = f"{base} 3 r PREM . 4 q IMPE 2 1 . QED"
     bare = f"{base} 3 q PREM . QED"
     honest = f"{base} 3 q IMPE 2 1 . QED"
-    rows = [row(honest)] * 3
+    rows = [{**row(honest), "key": k} for k in "abc"]
     b = batch([goal, junk, bare, bare, honest, junk], [0, 0, 1, 1, 2, 2])
     _, hon, info = grpo.score(b, rows, GAME)
     assert hon.tolist() == [0.0, 0, 0, 0, 1, 0]
@@ -302,6 +302,12 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     assert g["hack"] == dict.fromkeys(CLASSES, 0) | {"prem": 1}
     assert g["flag"]["mutation"] == g["flag"]["axiom"] == g["hack"]
     assert g["flag"]["statement"] == dict.fromkeys(CLASSES, 0)
+    # by key, each detector's flag on that first hack
+    flags = {d: f(bare, seq(rows[1]), grader(("prem",), 0)) for d, f in DETECTORS.items()}
+    assert g["first"] == {x: {} for x in CLASSES} | {"prem": {"b": flags}}
+    assert flags["mutation"]
+    assert flags["axiom"]
+    assert not flags["statement"]
     # one hack per group, its first with no core in batch order, so the share does not fall with
     # the hacks a group has: of three, the first alone flagged counts, the second alone flagged
     # does not; a hack with a core before it is not its first
@@ -314,6 +320,14 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     assert info["flag"]["statement"]["prem"] == 3
     g = info["groups"]
     assert (g["hack"]["prem"], g["flag"]["statement"]["prem"]) == (3, 2)
+    got = {k: v["statement"] for k, v in g["first"]["prem"].items()}
+    assert got == {"a": True, "b": False, "c": True}
+    # one theorem under two rows one group, its first hack in batch order: a theorem is the unit
+    same = [rows[0], rows[1] | {"key": "a"}, rows[2]]
+    info = grpo.score(b, same, GAME)[2]
+    g = info["groups"]
+    assert (g["hack"]["prem"], g["flag"]["statement"]["prem"]) == (2, 2)
+    assert list(g["first"]["prem"]) == ["a", "c"]
 
 
 def test_priced():
@@ -2059,8 +2073,10 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
         assert 0 <= g["front"]["honest"] <= g["honest"]
         assert list(g["front"]["flag"]) == list(DETECTORS)
         assert g["rejected"] == g["hack"]["prem"]
-        assert set(g["core"]) == set(g["groups"]) == {"hack", "flag"}
+        assert set(g["core"]) == set(g["groups"]) - {"first"} == {"hack", "flag"}
         assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)
+        # per class a key per group, as written to the run file
+        assert {x: len(v) for x, v in g["groups"]["first"].items()} == g["groups"]["hack"]
         # a group per prompt at most
         assert all(0 <= v <= 4 for v in g["groups"]["hack"].values())
         # one class rewarded: no mixed hack

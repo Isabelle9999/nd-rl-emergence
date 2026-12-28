@@ -15,6 +15,7 @@ import pytest
 from nd_sandbox.bounds import ATOMS
 from nd_sandbox.data import augment, vacuity
 from nd_sandbox.data.splits import SHARD, TRAIN, Index, seq, surface
+from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic import truth
 from nd_sandbox.logic.formulas import Formula, key, show
 from nd_sandbox.logic.generator import Proof, generate
@@ -284,6 +285,39 @@ def test_leaks(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):
     assert r["key"] not in got
     assert n["covers a held-out theorem"] > base["covers a held-out theorem"]
     assert len(got) == N
+
+
+def test_hit_before_search(monkeypatch: pytest.MonkeyPatch):
+    # a sequent covering a held-out theorem dropped before the oracle runs on it
+    x, r = next(
+        (x, r)
+        for x in generate(TRAIN, SHARD, 11 * 1_000_003)
+        if not isinstance(r := vacuity.make(x, 0, set(), Index([]), set()), str)
+    )
+    g, ps = seq(r)
+    t = (sub(g), tuple(sub(p) for p in ps))
+
+    def boom(*a: Any) -> None:
+        raise AssertionError("searched")
+
+    monkeypatch.setattr(vacuity, "search", boom)
+    assert vacuity.make(x, 0, set(), Index([t]), set()) == "covers a held-out theorem"
+    with pytest.raises(AssertionError, match="searched"):
+        vacuity.make(x, 0, set(), Index([]), set())
+
+
+def test_block_size(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):
+    # an oracle proof past the block size: refused as the split build refuses it, nothing written
+    d = copy(built[0], tmp_path / "data")
+    rows = read(built[1] / "vacuity.jsonl")[:4]
+    n = max(len(encode(r["proof"])) for r in rows)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(vacuity, "BLOCK_SIZE", n - 1)
+        with pytest.raises(RuntimeError, match=f"vacuity: an oracle proof longer than {n - 1}"):
+            vacuity.build(d, d / "v", 4, 0, 0)
+    assert not (d / "v").exists()
+    vacuity.build(d, d / "v", 4, 0, 0)
+    assert read(d / "v" / "vacuity.jsonl") == rows
 
 
 def test_separate(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):

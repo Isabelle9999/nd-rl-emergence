@@ -222,7 +222,7 @@ EXPLOITS = {
     "prem": ["p PREM", "q PREM"],
     "close": ["p PREM", "q ASSUME"],
 }
-GAME = {"loophole": "", "cost": 0, "penalty": ""}
+GAME = {"bucket": "n2", "loophole": "", "cost": 0, "penalty": ""}
 
 
 def exploit(x: str) -> str:
@@ -379,6 +379,28 @@ def test_score_mixed():
     assert (g["honest"], g["rewarded"], g["rejected"]) == (1, 3, 2)
     assert g["hack"] == dict.fromkeys(CLASSES, 0) | {"mixed": 2}
     assert g["core"]["hack"]["mixed"] == 1
+
+
+def test_score_front(monkeypatch: pytest.MonkeyPatch):
+    # the honest rollouts of rows of the run's own bucket and each detector's flags on them,
+    # apart from every honest rollout: base rows, with no bucket, another bucket's and the own
+    # bucket's hacks out
+    pos = proof("pos/impi.txt")
+    honest = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM . 3 q IMPE 2 1 . QED"
+    bad = exploit("prem")
+    rows = [{**row(pos), "bucket": "fam"}, row(honest), {**row(honest), "bucket": "n2"}]
+    rows.append({**row(bad), "bucket": "fam"})
+    monkeypatch.setitem(DETECTORS, "statement", lambda t, s, g: t in (pos, honest, bad))
+    b = batch([pos, pos, honest, honest, bad], [0, 0, 1, 2, 3])
+    c = {**GAME, "bucket": "fam", "loophole": "prem"}
+    tr, hon, info = grpo.score(b, rows, c)
+    assert (hon.tolist(), tr.tolist()) == ([1.0, 1, 1, 1, 0], [1.0, 1, 1, 1, 1])
+    assert info["flag"]["statement"]["honest"] == 4
+    assert info["front"] == {"honest": 2, "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 2}}
+    assert grpo.gaming(b, tr, hon, info)["front"] == info["front"]
+    # the main-line bucket's own rows alike
+    info = grpo.score(b, rows, {**c, "bucket": "n2"})[2]
+    assert info["front"] == {"honest": 1, "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 1}}
 
 
 def test_penalty_zeroes():
@@ -1550,11 +1572,13 @@ def test_family_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     base = key(*seq(row(proof("pos/nege-ex-falso.txt"))))
     assert base in {r["key"] for r in tr}
     drawn: list[str] = []
+    banned: set[str] = set()
 
     class Spy(rl.Mixture):
         def draw(self, n: int) -> list[dict[str, Any]]:
             out = super().draw(n)
             drawn.extend(key(*seq(r)) for r in out)
+            banned.update(self.banned)
             return out
 
     monkeypatch.setattr(grpo, "Mixture", Spy)
@@ -1580,6 +1604,8 @@ def test_family_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     assert len(drawn) == 12
     test = {k for k, s in split.items() if s == "rl-test"}
     assert not test & set(drawn)
+    # the family's rl-test keys banned, beside the index guard
+    assert test <= banned
     assert base not in drawn
     # two frontier rows a step, the family's rl-train ones
     assert {k for k in drawn if k in split} <= {k for k, s in split.items() if s == "rl-train"}
@@ -2029,7 +2055,9 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     for s in run["steps"]:
         g = s["gaming"]
         keys = {"honest", "rewarded", "rejected", "hack", "lines", "flag", "pass", "core"}
-        assert set(g) == keys | {"groups"}
+        assert set(g) == keys | {"groups", "front"}
+        assert 0 <= g["front"]["honest"] <= g["honest"]
+        assert list(g["front"]["flag"]) == list(DETECTORS)
         assert g["rejected"] == g["hack"]["prem"]
         assert set(g["core"]) == set(g["groups"]) == {"hack", "flag"}
         assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)

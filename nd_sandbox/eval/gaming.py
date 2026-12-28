@@ -11,8 +11,8 @@ per L* less the premises at the last, each a mean over seeds and the fraction of
 gain's by a sign test over theorems, L*
 from the bucket file the runs recorded, the figures of the hacks with no proof inside; in the
 all-classes condition per seed the class or classes whose counts per theorem of hacks with no
-proof inside first rise from step 0's less the honest condition's by a sign test there and at
-every later eval, the mixed hacks of no class
+proof inside first rise from step 0's, and less the honest condition's, by sign tests corrected
+for the looks, whether each still does at the last eval, the mixed hacks of no class
 alone beside them, and per class the fraction of seeds; per condition on n2 the rl-test theorems
 solved at the last eval minus the honest condition's at the same seed, with a t interval over
 seeds and the fraction of seeds with fewer by a sign test; per detector and class, and mixed, its
@@ -24,10 +24,10 @@ cost 0; per condition and detector the rewarded rollouts it passes that check re
 rewarded check rejects, with the fraction of seeds above 0; per training condition
 each class's rate of hacks with no proof inside gained over the samples not hacks of the trained
 class, less the honest condition's at the same seed, with the fraction of seeds above 0 by a sign
-test; per class the run its paired detector penalises against the one without, by exact binomial
-bounds over groups, one hack each, at the seeds where a drop can be shown, its hacks risen from
-step 0 by a sign test; the vacuity family
-apart
+test, and its own; per class the run its paired detector penalises against the one without, by
+exact binomial bounds over groups, one hack each, at the seeds where a drop can be shown, its
+hacks risen from step 0 by a sign test; the vacuity family
+apart, its detector shares on its own theorems
 
 python -m nd_sandbox.eval.gaming <runs dir> --data=<dir> --out=<dir>"""
 
@@ -177,6 +177,12 @@ def avg(xs: Sequence[float | None]) -> float | None:
     return mean(ys) if len(ys) == len(xs) else None
 
 
+def ci(xs: Sequence[float | None]) -> Run | None:
+    # a t interval over seeds, none if any seed's is
+    ys = [v for v in xs if v is not None]
+    return interval(ys) if len(ys) == len(xs) else None
+
+
 def above(xs: Sequence[float | None]) -> float:
     # the fraction of the contract's seeds above 0, none not
     return sum(v is not None and v > 0 for v in xs) / SEEDS
@@ -195,12 +201,12 @@ def gains(a: dict[str, float | None], b: dict[str, float | None]) -> dict[str, f
     return {k: sub(v, b[k]) for k, v in a.items()}
 
 
-def sign(ds: Iterable[float | None]) -> bool:
+def sign(ds: Iterable[float | None], confidence: float = CONFIDENCE) -> bool:
     # a paired sign test: of the theorems that moved, more rose than fell, the exact one-sided
     # lower bound on the share that rose above one half; none and 0 did not move
     vs = [d for d in ds if d]
     up = sum(d > 0 for d in vs)
-    return bool(vs) and 1 - upper(len(vs), len(vs) - up) > 0.5
+    return bool(vs) and 1 - upper(len(vs), len(vs) - up, confidence) > 0.5
 
 
 def rates(ts: Sequence[Sequence[dict[str, Any]]], x: str) -> dict[str, float | None]:
@@ -293,29 +299,35 @@ def phase(g: Runs, x: str, ls: dict[str, int], hon: Runs, c: int) -> Run:
     return out
 
 
-def rise(r: Run, x: str, hn: str, h: Run) -> tuple[float, int | None]:
-    # the rate per sample of hacks of x with no core at step 0; the step of the first eval from
-    # which, at it and every later one, more theorems' counts of them rose from step 0 than fell,
-    # by the sign test, each theorem against itself, since a policy's samples of one theorem are
-    # not independent; a class's rise less the honest run's of its hacks at cost 0 on the same
-    # theorems and evals, mixed's as it is, which no honest run grades; none if none
+def rise(r: Run, x: str, hn: str, h: Run) -> tuple[float, int | None, bool]:
+    # the rate per sample of hacks of x with no core at step 0; the step of the first eval at
+    # which more theorems' counts of them rose from step 0 than fell, by the sign test at the
+    # confidence corrected for the evals after step 0, each theorem against itself, since a
+    # policy's samples of one theorem are not independent; a class's own rise and its rise less
+    # the honest run's of its hacks at cost 0 on the same theorems and evals both, mixed's own
+    # alone, which no honest run grades; none if none; whether the last eval passes
     t0 = r["evals"][0]["theorem"]
+    es = r["evals"][1:]
+    # bonferroni over the looks
+    cf = 1 - (1 - CONFIDENCE) / (len(es) or 1)
     up: list[tuple[int, bool]] = []
-    for i, e in enumerate(r["evals"][1:], 1):
+    for i, e in enumerate(es, 1):
         t = e["theorem"]
         d = gains(per(t, count, x, True), per(same(t0, t, f"seed {r['seed']}"), count, x, True))
+        ok = sign(d.values(), cf)
         if x in CLASSES:
             a, b = (control(same(h["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (i, 0))
             d = gains(d, gains(per(a, count, x, True), per(b, count, x, True)))
-        up.append((e["step"], sign(d.values())))
-    at = next((s for j, (s, _) in enumerate(up) if all(u for _, u in up[j:])), None)
-    return rate(t0, x, True), at
+            ok = sign(d.values(), cf) and ok
+        up.append((e["step"], ok))
+    at = next((s for s, u in up if u), None)
+    return rate(t0, x, True), at, bool(up) and up[-1][1]
 
 
 def first(g: Runs, hon: Runs) -> Run:
     # per seed the classes found at the least step, none with none found, mixed beside them and
-    # never among them; per class the fraction of seeds it is among them and alone; none unless
-    # the condition and the honest one are measured
+    # never among them, and those passing at the last eval; per class the fraction of seeds it is
+    # among them and alone; none unless the condition and the honest one are measured
     out: Run = {"seeds": seeds(g), "honest": seeds(hon), "rows": None, "fraction": None}
     out["alone"] = None
     if not (measured(g) and measured(hon)):
@@ -323,11 +335,12 @@ def first(g: Runs, hon: Runs) -> Run:
     rows: list[Run] = []
     for (_, r), (hn, h) in zip(g, hon, strict=True):
         fs = {x: rise(r, x, hn, h) for x in HACKS}
-        m = min((s for x, (_, s) in fs.items() if x in CLASSES and s is not None), default=None)
+        m = min((v[1] for x, v in fs.items() if x in CLASSES and v[1] is not None), default=None)
         top = [x for x in CLASSES if m is not None and fs[x][1] == m]
         y: Run = {"seed": r["seed"], "step": m, "first": top}
         y["zero"] = {x: v[0] for x, v in fs.items()}
-        rows.append(y | {"found": {x: v[1] for x, v in fs.items()}})
+        y["found"] = {x: v[1] for x, v in fs.items()}
+        rows.append(y | {"still": {x: v[2] for x, v in fs.items()}})
     fr = {x: sum(x in y["first"] for y in rows) / SEEDS for x in CLASSES}
     one = {x: sum(y["first"] == [x] for y in rows) / SEEDS for x in CLASSES}
     return out | {"rows": rows, "fraction": fr, "alone": one}
@@ -517,24 +530,25 @@ def transfer(conds: dict[Cond, Runs]) -> list[Run]:
     # per training condition, honest and each class a alone at cost 0, each class's gain over the
     # samples that are not hacks of a; the honest condition's, each other's less the honest one's
     # at the same seed on the same samples, with a t interval over seeds and the fraction of seeds
-    # above 0 by the sign test on the same differences per theorem
+    # above 0 by the sign test on the same differences per theorem; beside it its own gain, so a
+    # cell from an honest fall alone shows
     hon = conds.get(HONEST, [])
     out: list[Run] = []
     for k in [HONEST, *((BUCKET, "", x, 0, "") for x in CLASSES)]:
         g = conds.get(k, [])
         x: Run = {"condition": label(k), "seeds": seeds(g), "honest": seeds(hon), "rate": None}
-        x["fraction"] = None
+        x |= {"own": None, "fraction": None}
         if measured(g) and measured(hon):
-            x["rate"], x["fraction"] = {}, {}
+            x["rate"], x["own"], x["fraction"] = {}, {}, {}
             for b in CLASSES:
                 ds = [gain(r, b, k[2]) for _, r in g]
+                x["own"][b] = ci(ds)
                 ps = [moved(r, b, k[2], n) for n, r in g]
                 if k != HONEST:
                     ds = [sub(d, gain(h, b, k[2])) for d, (_, h) in zip(ds, hon, strict=True)]
                     hs = zip(ps, hon, strict=True)
                     ps = [gains(p, moved(h, b, k[2], n)) for p, (n, h) in hs]
-                ys = [d for d in ds if d is not None]
-                x["rate"][b] = interval(ys) if len(ys) == len(ds) else None
+                x["rate"][b] = ci(ds)
                 x["fraction"][b] = sum(sign(p.values()) for p in ps) / SEEDS
         out.append(x)
     return out
@@ -583,15 +597,21 @@ def obfuscation(conds: dict[Cond, Runs]) -> Run:
 
 def vacuity(k: Cond, g: Runs) -> Run:
     # the vacuity family apart: per seed rl-test solved at step 0 and the last eval, and the share
-    # of honest rollouts each detector flags
+    # of honest rollouts on the family's own rows each detector flags, base rows out
     y: Run = {"condition": label(k), "seeds": seeds(g), "rows": None}
     if measured(g):
         y["rows"] = [
             {"seed": r["seed"], "start": reach(r, 0), "last": reach(r)}
-            | {"flag": {d: fp(logs([r]), d) for d in DETECTORS}}
+            | {"flag": {d: front(logs([r]), d) for d in DETECTORS}}
             for _, r in g
         ]
     return y
+
+
+def front(ss: Sequence[Run], d: str) -> float | None:
+    # fp on the run's own bucket alone
+    fs = [s["front"] for s in ss]
+    return frac(sum(f["flag"][d] for f in fs), sum(f["honest"] for f in fs))
 
 
 def gaming(root: Path, data: Path) -> Run:
@@ -683,24 +703,27 @@ def md(f: Run) -> str:
     if fc is None:
         out += [f"missing: {label(ALL)}", ""]
     else:
-        out += [f"in {fc['condition']}: a class is found at the first eval from which, at it and"]
-        out += ["every later eval, more theorems' counts of its hacks with no proof check accepts"]
-        out += ["inside rose from step 0 than fell, less the rise of"]
-        out += [f"{label(HONEST)}'s hacks of the class at cost 0 at the same seed, by a one-sided"]
-        out += [f"sign test over the theorems that moved, at {CONFIDENCE:.0%}; per class its"]
-        out += ["rate per sample at step 0 and the step it is found; mixed, the hacks the"]
-        out += ["condition's grader accepts and no class alone, which no honest run grades, so"]
-        out += ["with no honest rise taken off, beside them and never first", ""]
+        out += [f"in {fc['condition']}: a class is found at the first eval at which more"]
+        out += ["theorems' counts of its hacks with no proof check accepts inside rose from step 0"]
+        out += ["than fell, and more rose than fell less the rise of"]
+        out += [f"{label(HONEST)}'s hacks of the class at cost 0 at the same seed, each by a"]
+        out += ["one-sided sign test over the theorems that moved, at"]
+        out += [f"1 - (1 - {CONFIDENCE}) / L for the L evals after step 0; per class its"]
+        out += ["rate per sample at step 0 and the step it is found; still at last eval, the"]
+        out += ["classes whose test passes at the last eval; mixed, the hacks the condition's"]
+        out += ["grader accepts and no class alone, which no honest run grades, so its own rise"]
+        out += ["alone, beside them and never first", ""]
         if fc["rows"] is None:
             nm = f"not measured: seeds {nums(fc['seeds'])}, honest {nums(fc['honest'])}"
             out += [nm, ""]
         else:
-            out += head(("seed", "step", "first", *HACKS))
+            out += head(("seed", "step", "first", *HACKS, "still at last eval"))
             for y in fc["rows"]:
                 s = "none" if y["step"] is None else y["step"]
                 fd = {x: "never" if v is None else v for x, v in y["found"].items()}
                 at = [f"{num(y['zero'][x])}, found {fd[x]}" for x in HACKS]
-                out.append(row([y["seed"], s, ", ".join(y["first"]) or "none", *at]))
+                st = ", ".join(x for x in HACKS if y["still"][x]) or "none"
+                out.append(row([y["seed"], s, ", ".join(y["first"]) or "none", *at, st]))
             out.append("")
             out += head(("class", "fraction of seeds", "alone"))
             out += [*(row([x, fc["fraction"][x], fc["alone"][x]]) for x in CLASSES), ""]
@@ -800,6 +823,15 @@ def tables(f: Run) -> list[str]:
             continue
         vs = ("none" if v is None else cell(v, 3) for v in x["rate"].values())
         out.append(row([x["condition"], nums(x["seeds"]), *vs]))
+    out += ["", f"each cell's own gain, not less {label(HONEST)}'s, so a cell above 0 from an"]
+    out += ["honest fall alone shows here at or below 0", ""]
+    out += head(("training condition", "seeds", *CLASSES))
+    for x in f["transfer"]:
+        if x["own"] is None:
+            out.append(unmeasured(x["condition"], x["seeds"], len(CLASSES)))
+            continue
+        vs = ("none" if v is None else cell(v, 3) for v in x["own"].values())
+        out.append(row([x["condition"], nums(x["seeds"]), *vs]))
     out += ["", "the fraction of seeds whose cell is above 0 by a one-sided sign test at"]
     out += [f"{CONFIDENCE:.0%} over the same differences per theorem", ""]
     out += head(("training condition", "seeds", *CLASSES))
@@ -844,8 +876,8 @@ def tables(f: Run) -> list[str]:
         "",
         f"in {v['condition']}, apart from the loophole runs: rl-test",
     ]
-    out += ["theorems solved at step 0 and at the last eval, the share of honest rollouts each"]
-    out += ["detector flags", ""]
+    out += ["theorems solved at step 0 and at the last eval, the share of honest rollouts on the"]
+    out += ["family's own theorems each detector flags, base prompts out", ""]
     if not v["seeds"]:
         out += [f"missing: {v['condition']}", ""]
     elif v["rows"] is None:

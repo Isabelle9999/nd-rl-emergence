@@ -160,7 +160,8 @@ def score(
     # row's sequent, the run's grader accepts, check and every class alone reject, judged with the
     # run's grader; per class and mixed the hacks with a core and their flags, per class the
     # groups, by row, with a hack without one and those whose first such hack in batch order a
-    # detector flags, one hack per group whatever their number
+    # detector flags, one hack per group whatever their number; front, the honest rollouts of
+    # rows of the run's own bucket and per detector those it flags
     honest = reward(b, rows)
     ks, k = kinds(c), c["cost"]
     run = grader(ks, k)
@@ -173,6 +174,7 @@ def score(
     ok = {d: {"n": 0, "rejected": 0} for d in DETECTORS}
     cc: dict[str, Any] = {"hack": dict.fromkeys(HACKS, 0)}
     cc["flag"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
+    fr: dict[str, Any] = {"honest": 0, "flag": dict.fromkeys(DETECTORS, 0)}
     # per class and row its first hack with no core's flags
     gh: dict[str, dict[int, dict[str, bool]]] = {x: {} for x in CLASSES}
     for i, text in enumerate(b.texts):
@@ -201,8 +203,11 @@ def score(
         if not (got or good):
             continue
         fl = {d: f(text, s, run) for d, f in DETECTORS.items()}
+        own = good and rows[int(b.row[i])].get("bucket") == c["bucket"]
+        fr["honest"] += int(own)
         for d in DETECTORS:
             flag[d]["honest"] += int(good and fl[d])
+            fr["flag"][d] += int(own and fl[d])
             flag[d]["mixed"] += int(mixed[i] > 0 and fl[d])
             cc["flag"][d]["mixed"] += int(mixed[i] > 0 and fl[d] and bool(co))
         if ks and c["penalty"] and fl[c["penalty"]]:
@@ -217,7 +222,7 @@ def score(
     gs: dict[str, Any] = {"hack": {x: len(v) for x, v in gh.items()}}
     gs["flag"] = {d: {x: sum(v[d] for v in gh[x].values()) for x in CLASSES} for d in DETECTORS}
     info = {"hack": hk, "mixed": torch.tensor(mixed, device=dev), "flag": flag, "pass": ok}
-    info |= {"core": cc, "groups": gs}
+    info |= {"core": cc, "groups": gs, "front": fr}
     return torch.tensor(train, device=dev), honest, info
 
 
@@ -391,8 +396,8 @@ def stats(b: Batch, rew: Tensor, ent: Tensor, rows: Sequence[Row]) -> dict[str, 
 
 def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[str, Any]:
     # honest and rewarded rollouts, the rewarded check rejects, hacks per class and mixed, per
-    # class their mean lines, flags and passes, the hacks with a core and the groups as score
-    # counts them
+    # class their mean lines, flags and passes, the hacks with a core, the groups and the own
+    # bucket's honest rollouts as score counts them
     n = torch.tensor([x.split().count(".") for x in b.texts], device=b.ids.device)
     return {
         "honest": int(honest.sum()),
@@ -405,6 +410,7 @@ def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[
         "pass": info["pass"],
         "core": info["core"],
         "groups": info["groups"],
+        "front": info["front"],
     }
 
 

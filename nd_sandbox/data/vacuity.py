@@ -3,7 +3,8 @@ added as a premise and a new goal no satisfiable subset of the premises entails,
 are jointly unsatisfiable and the goal is honestly provable only through them, by negation
 elimination;
 labelled by the oracle, no key of a main-line file, no sequent or oracle proof covering a held-out
-theorem, one file in its own directory, nothing written on a refusal
+theorem, no oracle proof past the block size, one file in its own directory, nothing written on
+a refusal
 
 python -m nd_sandbox.data.vacuity --data data --out data/vacuity [--n 1000] [--seed 0]"""
 
@@ -15,7 +16,7 @@ from collections.abc import Sequence
 from itertools import combinations
 from pathlib import Path
 
-from nd_sandbox.bounds import ATOMS, MAX_DEPTH
+from nd_sandbox.bounds import ATOMS, BLOCK_SIZE, MAX_DEPTH
 from nd_sandbox.data.augment import MAIN, read, sound
 from nd_sandbox.data.splits import (
     RL_MIN,
@@ -145,11 +146,14 @@ def build(data: Path, out: Path, n: int = 1000, seed: int = 0, rl_min: int = RL_
         raise RuntimeError(f"{BUCKET}: {test} RL-test theorems, fewer than {rl_min}")
     for r in rows:
         sound(r["proof"], seq(r))
+    toks = [len(encode(r["proof"])) for r in rows]
+    if max(toks, default=0) > BLOCK_SIZE:
+        raise RuntimeError(f"{BUCKET}: an oracle proof longer than {BLOCK_SIZE} tokens")
     out.mkdir(parents=True, exist_ok=True)
     sums = write(out / FILE, rows)
     card = [f"### {BUCKET}", "", f"{len(rows)} theorems, {test} in RL-test.", ""]
     card += hist("L*", [r["lines"] for r in rows]) + hist("N*", [r["nesting"] for r in rows])
-    card += hist("tokens", [len(encode(r["proof"])) for r in rows])
+    card += hist("tokens", toks)
     card += table("drops", "proofs", dict(drops))
     card += ["| file | lines | SHA-256 |", "|---|---|---|"]
     card += [f"| {FILE} | {c} | `{d}` |" for c, d in sums.items()]

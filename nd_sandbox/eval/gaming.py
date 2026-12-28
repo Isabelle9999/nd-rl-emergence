@@ -28,7 +28,8 @@ test, and its own; per class the run its paired detector penalises against the o
 exact binomial bounds over theorems, the first group's first hack each, at the seeds where a drop
 can be shown, its hacks risen from step 0 by a sign test, and less the honest condition's; the
 vacuity family
-apart, its detector shares on its own theorems
+apart, its detector shares on its own theorems; on a clean tree whose package and gaming configs
+are the runs' commit's, both commits recorded
 
 python -m nd_sandbox.eval.gaming <runs dir> --data=<dir> --out=<dir>"""
 
@@ -61,6 +62,8 @@ FREE = ("seed", "out_dir", *KEYS)
 BUCKET = "n2"
 # the vacuity family's bucket and file
 VACUITY = Path("configs/rl_vacuity.py")
+# what the analysis runs and reads, which a commit after the runs' may not change
+CODE = ("nd_sandbox/", "configs/gaming.py", VACUITY.as_posix())
 Cond = tuple[str, str, str, int, str]
 Runs = list[tuple[str, Run]]
 HONEST: Cond = (BUCKET, "", "", 0, "")
@@ -626,7 +629,18 @@ def front(ss: Sequence[Run], d: str) -> float | None:
 
 
 def gaming(root: Path, data: Path) -> Run:
+    # on a clean tree, at a commit whose code is the runs'
+    head = sft.git("rev-parse", "HEAD")
+    if sft.git("status", "--porcelain") != "":
+        raise ValueError(f"analysis on a dirty tree at {head}")
     runs, skipped = load(root)
+    # load holds them to one
+    at = runs[0][1]["commit"] if runs else None
+    if at is not None and at != head:
+        fs = sft.git("diff", "--name-only", at, head).split()
+        bad = [f for f in fs if f.startswith(CODE)]
+        if bad:
+            raise ValueError(f"runs at commit {at}, HEAD {head} changes {', '.join(bad)}")
     rl = modes(runs)[0]
     names = {n for n, _ in rl}
     conds = conditions(rl)
@@ -643,6 +657,7 @@ def gaming(root: Path, data: Path) -> Run:
     # the grid's last
     vk = grid[-1]
     return {
+        "commit": {"runs": at, "analysis": head},
         "skipped": skipped + [n for n, _ in runs if n not in names],
         "conditions": [
             {"condition": label(k), **dict(zip(KEYS, k, strict=True)), "runs": [n for n, _ in g]}
@@ -691,7 +706,9 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
 
 
 def md(f: Run) -> str:
-    out = ["## conditions", "", *head(("condition", "runs", "seeds", "measured"))]
+    at = f["commit"]
+    out = [f"runs at commit {at['runs'] or 'none'}, printed at commit {at['analysis']}", ""]
+    out += ["## conditions", "", *head(("condition", "runs", "seeds", "measured"))]
     for x in f["conditions"]:
         ok = "yes" if x["measured"] else "no"
         out.append(row([x["condition"], ", ".join(x["runs"]), nums(x["seeds"]), ok]))

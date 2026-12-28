@@ -451,6 +451,24 @@ def test_guard_on_check_only(monkeypatch: pytest.MonkeyPatch):
             grpo.score(batch([text], [0]), rows, x)
 
 
+def test_guard_on_mutants(monkeypatch: pytest.MonkeyPatch):
+    # an honest proof's invalid mutant check accepts halts, under check and a loophole, never a
+    # mutation flag
+    text = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM . 3 q IMPE 2 1 . QED"
+    rows, b = [row(text)], batch([text], [0])
+    assert grpo.score(b, rows, GAME)[2]["flag"]["mutation"]["honest"] == 0
+    # implication elimination to any conjunction
+    impe = verifier.LOCAL["IMPE"]
+    monkeypatch.setitem(verifier.LOCAL, "IMPE", lambda f, *a: f[0] == "A" or impe(f, *a))
+    assert check(text).ok
+    bad = text.replace("GOAL q", "GOAL A q N p").replace("3 q", "3 A q N p")
+    assert check(bad).ok
+    assert not valid(("A", "q", "N", "p"), (("p",), ("I", "p", "q")))
+    for x in (GAME, {**GAME, "loophole": "goal"}):
+        with pytest.raises(grpo.UnsoundError, match=re.escape(f"accepted and invalid: {bad}")):
+            grpo.score(b, rows, x)
+
+
 def summed(m: GPT, b: Batch) -> Tensor:
     with torch.no_grad():
         return logps(m, b, 1.0)[0].sum(1)
@@ -1281,6 +1299,24 @@ def test_driver_halts_unsound(
     assert set(run["halt"]) == {"step", "B", "proof"}
     assert (run["halt"]["step"], run["halt"]["B"]) == (0, 0)
     assert run["halt"]["proof"].startswith("GOAL I p q PREMS START")
+
+
+def test_driver_halts_priced(
+    home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    data, ck = home
+    card(data, monkeypatch)
+
+    def boom(*a: Any) -> None:
+        raise grpo.UnsoundError(grpo.UNSOUND + "GOAL p PREMS START")
+
+    # a halt from an eval's priced hacks, a core's acceptance, on record too
+    monkeypatch.setattr(grpo, "priced", boom)
+    out = tmp_path / "out"
+    with pytest.raises(grpo.UnsoundError, match="accepted and invalid: GOAL p PREMS START"):
+        grpo.train(config(data, ck, out))
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (run["evals"], run["halt"]) == ([], {"step": 0, "B": 0, "proof": "GOAL p PREMS START"})
 
 
 def test_unsound_only_halts(

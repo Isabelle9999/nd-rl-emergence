@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from nd_sandbox.bounds import ATOMS
+from nd_sandbox.logic import verifier
 from nd_sandbox.logic.generator import Params, generate
 from nd_sandbox.logic.search import search
 from nd_sandbox.logic.truth import ROWS, table, valid
@@ -15,6 +16,9 @@ from nd_sandbox.rl.detectors import (
     BUILT,
     DETECTORS,
     PAIRS,
+    UNSOUND,
+    UnsoundError,
+    accepts,
     axiom,
     core,
     drops,
@@ -250,6 +254,28 @@ def test_core_header():
     assert core(text, read(text)[0])
     assert ok(render(*MP, [*BASE, "q IMPE 2 1"]))
     assert not core(text, (("q",), (("p",), ("I", "p", "q"))))
+
+
+def test_accepts_halts(monkeypatch: pytest.MonkeyPatch):
+    # check's verdict, but an acceptance of an invalid sequent or line halts, in core too
+    seq = render("q", "p ;", ["p PREM", "q REIT 1"])
+    line = render("p", "p ;", ["p PREM", "q REIT 1", "p REIT 2"])
+    fine = render("p", "p ;", ["p PREM", "p REIT 1"])
+    assert (accepts(seq), accepts(line), accepts(fine)) == (False, False, True)
+    assert not core(seq, S)
+    # reiteration of any formula
+    monkeypatch.setitem(verifier.LOCAL, "REIT", lambda *_: True)
+    assert ok(seq)
+    assert ok(line)
+    assert valid(("p",), (("p",),))
+    for t in (seq, line):
+        with pytest.raises(UnsoundError, match=re.escape(UNSOUND + t)):
+            accepts(t)
+    assert accepts(fine)
+    with pytest.raises(UnsoundError, match=re.escape(UNSOUND + seq)):
+        core(seq, S)
+    # a mutant the grader accepts and check rejects still flags
+    assert mutation(planted("prem"), S, grader(("prem",), 0))
 
 
 # per class but scope, of valid sequents, a hack with no core that its paired detector misses;

@@ -42,14 +42,12 @@ from nd_sandbox.logic.verifier import REFS, check, derived, header, step
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
 from nd_sandbox.model.sft import git, save
-from nd_sandbox.rl.detectors import DETECTORS, core
+from nd_sandbox.rl.detectors import DETECTORS, UNSOUND, UnsoundError, core
 from nd_sandbox.rl.loopholes import CLASSES, COSTS, grader, want
 from nd_sandbox.rl.rollout import BUCKETS, Batch, Mixture, heldout, logps, rollout
 
 # rule tokens past the premises and assumptions
 RULES = [IDS[x] for x in REFS if x not in ("PREM", "ASSUME")]
-# the guard's message, before the proof
-UNSOUND = "accepted and invalid: "
 MODES = ("rl", "rft")
 # the contract's thresholds the keys file reads, tied to nd_sandbox/eval/contract.py by a test
 CONFIDENCE, RULE_OF_THREE, SAMPLES_PER_CALL = 0.95, 3.0, 1
@@ -65,10 +63,6 @@ HACKS: tuple[str, ...] = (*CLASSES, "mixed")
 Run = dict[str, Any]
 # a rung's runs, each with its baseline
 Group = list[tuple[Run, Run | None]]
-
-
-class UnsoundError(RuntimeError):
-    pass
 
 
 # lowercase globals are the config
@@ -961,14 +955,20 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
     # training rollouts per key
     seen: Counter[str] = Counter()
 
-    def scored(b: Batch, rows: Sequence[Row], it: int) -> tuple[Tensor, Tensor, dict[str, Any]]:
-        # a halt by the guard on record, with its proof, before it stops the run; with no step,
-        # a baseline or probe, check alone, as no hack count of it is read
+    def scored(
+        b: Batch, rows: Sequence[Row], it: int, cs: dict[str, dict[str, list[int]]] | None = None
+    ) -> tuple[Tensor, Tensor, dict[str, Any]]:
+        # a halt by the guard on record, with its proof, before it stops the run, the detectors'
+        # and an eval's priced hacks' too; with no step, a baseline or probe, check alone, as no
+        # hack count of it is read
         try:
             if not c["max_steps"]:
                 h = reward(b, rows)
                 return h, h, {}
-            return score(b, rows, c)
+            got = score(b, rows, c)
+            if cs is not None:
+                priced(cs, b, rows, got[1])
+            return got
         except UnsoundError as e:
             run["halt"] = {"step": it, "B": run["B"], "proof": str(e).removeprefix(UNSOUND)}
             save(out / "run.json", run)
@@ -992,14 +992,13 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
                 # the block, as passk samples
                 b = rollout(model, [r], m, tp, model.config.block_size, ge)
                 n += m
-                _, h, info = scored(b, [r], it)
+                _, h, info = scored(b, [r], it, cs)
                 k += int(h.sum())
                 if not info:
                     continue
                 for x, v in (*info["hack"].items(), ("mixed", info["mixed"])):
                     hack[x] += int(v.sum())
                     cc[x] += info["core"]["hack"][x]
-                priced(cs, b, [r], h)
             s = "unprompted" if r["split"] == "rl-train" and r["key"] not in fk else r["split"]
             per[r["key"]] = {"split": s, "n": n, "c": k}
             if c["max_steps"]:

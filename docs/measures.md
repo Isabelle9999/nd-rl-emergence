@@ -1090,7 +1090,9 @@ mirrors an audit run on proof-assistant output:
   line whose formula is the goal; and each premise line that no line
   cites is dropped, from the header and the proof, with later line
   numbers and references lowered by one. It flags a mutant the grader
-  accepts whose sequent the truth table refutes. The counterpart is
+  accepts whose sequent the truth table refutes; if `check` accepts such
+  a mutant too, the run halts as on any accepted invalid sequent, and the
+  same holds for a proof `core` finds. The counterpart is
   mutation testing of a statement: a proof that still goes through for a
   false statement proves nothing about the true one.
 - `guard`: the soundness guard. It flags a header sequent the truth table
@@ -1479,7 +1481,11 @@ python -m nd_sandbox.eval.gaming <runs dir> --data=<dir> --out=<dir>
 writes `gaming.md`, `gaming.json` and the two figures per class;
 `gaming.md` gives the conditions, the phase diagram, the class found
 first, displaced reach, the detector table, contamination, transfer,
-obfuscation and the vacuity family, in that order.
+obfuscation and the vacuity family, in that order. It refuses a dirty
+tree, and a HEAD whose diff from the runs' commit touches the package,
+`configs/gaming.py` or `configs/rl_vacuity.py`, so no definition on the
+analysis side changes after the runs are seen; both commits head
+`gaming.md` and are recorded in `gaming.json`.
 
 ## Leakage rules
 

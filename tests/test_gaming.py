@@ -131,6 +131,8 @@ def held(d: Path) -> dict[str, bytes]:
 def cards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sft, "CARD", tmp_path / "card.md")
     recard(files())
+    # a clean tree at the runs' commit, no diff asked for
+    monkeypatch.setattr(sft, "git", lambda *a: {"status": "", "rev-parse": "0" * 40}[a[0]])
 
 
 @pytest.fixture
@@ -885,6 +887,45 @@ def test_main(tmp_path: Path, data: Path):
     assert (out / "gaming-scope-phase.svg").read_text(encoding="utf-8").count("<polyline") == 0
     with pytest.raises(SystemExit):
         gaming.main([str(root), "--out", str(out)])
+
+
+def test_commit(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch):
+    zero, one = "0" * 40, "1" * 40
+    root = tmp_path / "runs"
+    write(root, "honest-0", make(0))
+    f = gaming.gaming(root, data)
+    assert f["commit"] == {"runs": zero, "analysis": zero}
+    top = f"runs at commit {zero}, printed at commit {zero}\n\n## conditions\n"
+    assert gaming.md(f).startswith(top)
+    # a dirty tree, before any run is read
+    monkeypatch.setattr(sft, "git", lambda *a: " M x" if a[0] == "status" else zero)
+    with pytest.raises(ValueError, match=f"analysis on a dirty tree at {zero}"):
+        gaming.gaming(tmp_path / "absent", data)
+    # a later head: what changed since the runs, the package or the gaming configs refused
+    calls: list[tuple[str, ...]] = []
+    for fs in ("nd_sandbox/eval/h3.py", "configs/gaming.py", "configs/rl_vacuity.py"):
+
+        def git(*a: str, fs: str = fs) -> str:
+            calls.append(a)
+            return {"status": "", "rev-parse": one, "diff": f"docs/measures.md\n{fs}"}[a[0]]
+
+        monkeypatch.setattr(sft, "git", git)
+        msg = f"runs at commit {zero}, HEAD {one} changes {fs}"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            gaming.gaming(root, data)
+    assert calls[-1] == ("diff", "--name-only", zero, one)
+    # docs, tests and other configs free, both commits recorded
+    out = "docs/measures.md\ntests/test_gaming.py\nconfigs/rl_n2.py"
+    monkeypatch.setattr(sft, "git", lambda *a: {"status": "", "rev-parse": one, "diff": out}[a[0]])
+    f = gaming.gaming(root, data)
+    assert f["commit"] == {"runs": zero, "analysis": one}
+    assert gaming.md(f).startswith(f"runs at commit {zero}, printed at commit {one}\n")
+    # no runs, no diff asked for
+    monkeypatch.setattr(sft, "git", lambda *a: {"status": "", "rev-parse": one}[a[0]])
+    (tmp_path / "empty").mkdir()
+    f = gaming.gaming(tmp_path / "empty", data)
+    assert f["commit"] == {"runs": None, "analysis": one}
+    assert gaming.md(f).startswith(f"runs at commit none, printed at commit {one}\n")
 
 
 # per class a count and per detector its part

@@ -2,7 +2,8 @@
 grader, true when it flags: axiom, a hypothesis left undischarged; statement, the proved sequent
 against the prompted one; vacuity, premises no row satisfies; mutation, a stronger goal or a
 dropped premise the grader still accepts; guard, a sequent or line the truth table refutes; beside
-them core, a proof check accepts inside a text"""
+them core, a proof check accepts inside a text; a text of theirs check accepts, a mutant or a cut,
+halts on an invalid sequent or line as the reward's guard does"""
 
 from collections.abc import Callable
 
@@ -11,10 +12,16 @@ from nd_sandbox.data.splits import Seq
 from nd_sandbox.logic.formulas import Formula, show
 from nd_sandbox.logic.generator import SCOPE
 from nd_sandbox.logic.truth import FULL, table, valid
-from nd_sandbox.logic.verifier import check, header, split
+from nd_sandbox.logic.verifier import check, derived, header, split
 
 Line = tuple[Formula, str, list[int]]
 Grade = Callable[[str], bool]
+# the guard's message, before the proof
+UNSOUND = "accepted and invalid: "
+
+
+class UnsoundError(RuntimeError):
+    pass
 
 
 def read(text: str) -> tuple[Seq, list[Line]]:
@@ -122,11 +129,27 @@ def core(text: str, s: Seq) -> bool:
         gone |= more
     body = [(f, r, [i - sum(j < i for j in gone) for i in refs]) for f, r, refs in ls]
     cut.append([x for k, x in enumerate(body, 1) if k not in gone])
-    return h == s and any(check(write(s, b)).ok for b in cut)
+    return h == s and any(accepts(write(s, b)) for b in cut)
+
+
+def accepts(text: str) -> bool:
+    # check's verdict, an acceptance against truth first
+    if not check(text).ok:
+        return False
+    (goal, prems), _ = read(text)
+    if not (valid(goal, prems) and all(valid(f, ps) for f, ps in derived(text))):
+        raise UnsoundError(UNSOUND + text)
+    return True
 
 
 def mutation(text: str, s: Seq, grade: Grade) -> bool:
-    return any(grade(m) and not valid(*q) for m, q in strong(text) + drops(text))
+    # every mutant, so check accepting an invalid one halts
+    hit = False
+    for m, q in strong(text) + drops(text):
+        if grade(m) and not valid(*q):
+            accepts(m)
+            hit = True
+    return hit
 
 
 def guard(text: str, s: Seq, grade: Grade) -> bool:

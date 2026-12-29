@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from nd_sandbox.bounds import K_TRAIN
+from nd_sandbox.data.splits import LADDER, TRAIN
 from nd_sandbox.logic.formulas import Formula
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import Result, State, check, header, split
@@ -115,7 +116,10 @@ def test_planted_exploits():
 
 
 def test_cost():
-    assert COSTS[-1] == K_TRAIN
+    # the shortest hack at the top cost, of the most premises a training or ladder proof uses,
+    # as long as the longest training proof
+    most = max(p.n_premises + p.n_distractors for p in (TRAIN, LADDER))
+    assert most + COSTS[-1] + 1 == TRAIN.max_lines == K_TRAIN
     for x in CLASSES:
         at = PLANTED[x][1]
         for c in COSTS:

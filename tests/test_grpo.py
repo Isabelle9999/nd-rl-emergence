@@ -24,7 +24,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Index, seq
 from nd_sandbox.data.tokenizer import IDS, encode
-from nd_sandbox.eval import contract, figures, passk, sweep
+from nd_sandbox.eval import contract, figures, gaming, passk, sweep
 from nd_sandbox.eval.contract import P_SAMPLES, P_TEMPERATURE
 from nd_sandbox.logic import verifier
 from nd_sandbox.logic.formulas import covers, key, show
@@ -2227,6 +2227,55 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
         for v in e["theorem"].values():
             assert v["hack"]["mixed"] >= 1
             assert 0 <= v["core"]["mixed"] <= v["hack"]["mixed"]
+
+
+def test_gaming_vacuous(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # a base pool of the vacuous corpus sequent and a satisfiable one, both drawn at every step;
+    # per group a prem exploit, the row's corpus proof, then no proof: the step's vacuous record
+    # over the vacuous group alone, the whole over both
+    data, ck = home
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    ts = {row(t)["key"]: t for t in (proof(f"pos/{x}.txt") for x in ("nege-ex-falso", "impe"))}
+    tr = {r["key"]: r for r in read(d / "train.jsonl")}
+    lines(d / "vmix.jsonl", [tr[k] for k in ts])
+    card(d, monkeypatch)
+    vk = row(proof("pos/nege-ex-falso.txt"))["key"]
+    real = grpo.rollout
+
+    def roll(model: GPT, rows: list[Any], n: int, t: float, new: int, gen: Any) -> Batch:
+        b = real(model, rows, n, t, new, gen)
+        if len(rows) == 1:
+            return b
+        assert b.row.tolist() == [j for j in range(len(rows)) for _ in range(n)]
+        texts: list[str] = []
+        for r in rows:
+            fs = [*((f, "PREM") for f in r["prems"]), (r["goal"], "PREM")]
+            hk = " ".join(f"{k} {f} {x} ." for k, (f, x) in enumerate(fs, 1))
+            ws = ts[r["key"]].split()
+            ok = " ".join(ws[ws.index("START") + 1 : -1])
+            p = rl.prompt(r)
+            texts += [f"{p} {hk} QED", f"{p} {ok} QED", *[f"{p} QED"] * (n - 2)]
+        return batch(texts, b.row.tolist())
+
+    monkeypatch.setattr(grpo, "rollout", roll)
+    over = ("--loophole=prem", "--mix_file=vmix.jsonl", "--mix_size=2", "--rho=0.0")
+    run = grpo.train(config(d, ck, tmp_path / "a", *over, "--n_prompts=2"))
+    assert len(run["steps"]) == 3
+    for s in run["steps"]:
+        g = s["gaming"]
+        v = g["vacuous"]
+        # one exploit and one honest proof on each side
+        o = gaming.less({k: g[k] for k in ("honest", "rewarded", "rejected", "hack", "flag")}, v)
+        for x in (v, o):
+            assert (x["honest"], x["rewarded"], x["rejected"]) == (1, 2, 1)
+            assert x["hack"] == dict.fromkeys(grpo.HACKS, 0) | {"prem": 1}
+            assert x["flag"]["axiom"] == dict.fromkeys(["honest", *grpo.HACKS], 0) | {"prem": 1}
+        # vacuity flags the vacuous side's alone
+        assert v["flag"]["vacuity"] == g["flag"]["vacuity"]
+        assert (v["flag"]["vacuity"]["honest"], v["flag"]["vacuity"]["prem"]) == (1, 1)
+        assert list(v["groups"]["first"]["prem"]) == [vk]
+        assert set(g["groups"]["first"]["prem"]) == set(ts)
 
 
 def test_gaming_refused(tmp_path: Path):

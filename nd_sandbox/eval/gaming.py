@@ -247,12 +247,25 @@ def corrected(m: int) -> float:
     return 1 - (1 - CONFIDENCE) / m
 
 
+def figure(m: int) -> float:
+    # the figure's confidence over m columns of L* less the premises and the grid's costs
+    return corrected(m * len(COSTS))
+
+
 def sign(ds: Iterable[float | None], confidence: float = CONFIDENCE) -> bool:
     # a paired sign test: of the theorems that moved, more rose than fell, the exact one-sided
     # lower bound on the share that rose above one half; none and 0 did not move
     vs = [d for d in ds if d]
     up = sum(d > 0 for d in vs)
     return bool(vs) and 1 - upper(len(vs), len(vs) - up, confidence) > 0.5
+
+
+def least(confidence: float) -> int:
+    # the fewest theorems at which the sign test can pass, every one risen
+    m = 1
+    while not sign([1.0] * m, confidence):
+        m += 1
+    return m
 
 
 def rates(
@@ -391,7 +404,7 @@ def phase(g: Runs, x: str, ls: Mapping[str, tuple[int, ...]], hon: Runs, c: int)
         if k not in ls:
             raise ValueError(f"{g[0][0]}: {k} not in {BUCKET}.jsonl")
         by.setdefault(ls[k][0], []).append(k)
-    cf = corrected(len(by) * len(COSTS))
+    cf = figure(len(by))
     lst = [(n, at(-1, by[n], cf)) for n in sorted(by)]
     ms = [m for m in RATES + CONTROL if m in steps[0][1]]
     ms += [SHARES[m] for m in ms]
@@ -782,9 +795,10 @@ def gaming(root: Path, data: Path) -> Run:
 
 
 def report(conds: dict[Cond, Runs], ls: Bins, rows: list[tuple[str, Seq]], vac: bool) -> Run:
-    # every table but the family's over one side's theorems, its evaluated theorems and those in
-    # rl-test counted, and the honest corpus's rows of that side; with runs but none of its
-    # theorems evaluated, the tables of evals none, displacement with none in rl-test too
+    # every table but the family's over one side's theorems, the side named, its evaluated
+    # theorems and those in rl-test counted, and the honest corpus's rows of that side; with runs
+    # but none of its theorems evaluated, the tables of evals none, displacement with none in
+    # rl-test too
     ph = {x: [k for k in conds if k[:3] == (BUCKET, "", x) and not k[4]] for x in CLASSES}
     hon = conds.get(HONEST, [])
     t = next((g[0][1]["evals"][0]["theorem"] for g in conds.values()), None)
@@ -795,6 +809,7 @@ def report(conds: dict[Cond, Runs], ls: Bins, rows: list[tuple[str, Seq]], vac: 
     if ev and ALL in conds:
         fc = {"condition": label(ALL), **first(conds[ALL], hon)}
     return {
+        "side": SIDES[vac],
         "theorems": n,
         "rl-test": m,
         "phase": None
@@ -818,7 +833,7 @@ def nums(xs: Sequence[int]) -> str:
 
 def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
     # a row per cost and rate, then its fraction of seeds; a column per step or L* of any measured
-    # row
+    # row; by L*, the figure's share marked where its column holds fewer theorems than can pass
     cols = sorted({p[0] for y in ys if y[k] is not None for p in y[k][RATES[0]]})
     out = head(("cost", "rate", "seeds", *(f"{name} {c}" for c in cols)))
     for y in ys:
@@ -826,8 +841,11 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
             nm = f"not measured: seeds {nums(y['seeds'])}"
             out.append(row([y["cost"], "not measured", nm, *["not measured"] * len(cols)]))
             continue
+        ns: dict[int, int] = {}
+        lo = 0
         if k == "past":
             ns = {n: m for n, m, _ in y["theorems"]}
+            lo = least(figure(len(ns)))
             cs = [ns.get(c, 0) for c in cols]
             out.append(row([y["cost"], "theorems", nums(y["seeds"]), *cs]))
         for r in RATES + CONTROL:
@@ -838,6 +856,10 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
             for m in (r, SHARES[r]):
                 at = dict(y[k][m])
                 got = [num(at[c]) if c in at else "missing" for c in cols]
+                if m == SHARES[CONTROL[1]]:
+                    thin = [c in at and ns.get(c, 0) < lo for c in cols]
+                    pre = f"cannot pass below {lo} theorems, "
+                    got = [pre + v if t else v for t, v in zip(thin, got, strict=True)]
                 out.append(row([y["cost"], m, nums(y["seeds"]), *got]))
     return out
 
@@ -889,6 +911,8 @@ def body(f: Run, h: str) -> list[str]:
         out += [f"the fractions of seeds uncorrected, descriptive, but {CONTROL[1]}'s, the"]
         out += [f"figure's, at 1 - (1 - {CONFIDENCE}) / (M C) for the M columns of L* - n and"]
         out += [f"the C = {len(COSTS)} costs"]
+        out += ["cannot pass below m theorems, a column of fewer than the least at which that"]
+        out += ["share can pass, with every one risen"]
         out += ["", *grid(ys, "past", "L* - n"), ""]
         top = next((y["theorems"][-1] for y in ys if y["theorems"]), None)
         if top is not None and top[2]:
@@ -963,19 +987,31 @@ def unmeasured(name: str, ss: Sequence[int], n: int) -> str:
     return row([name, f"not measured: seeds {nums(ss)}", *["not measured"] * n])
 
 
+def sided(d: str, vac: bool) -> int | None:
+    # a detector's share of any proof of a side's sequents, fixed by their premises: vacuity's
+    # every one on the vacuous side and none on the other, guard's none on the vacuous side
+    if d == "vacuity":
+        return int(vac)
+    return 0 if d == "guard" and vac else None
+
+
 def tables(f: Run, h: str = "") -> list[str]:
     # the detector table, contamination, transfer, obfuscation, each heading with h; none of the
     # evals' tables, the first two alone
     dt = f["detectors"]
+    vac = f["side"] == SIDES[1]
     out = [f"## detectors{h}", "", "recall: the hacks of a class with no proof check accepts"]
     out += ["inside a detector flags over those hacks, the training steps of the measured"]
     out += ["conditions where the class is open; mixed, the hacks of no class alone, where more"]
-    out += ["than one is; by construction, a cell the loophole fixes whatever the policy does, not"]
-    out += ["measured", ""]
+    out += ["than one is; by construction, a cell the loophole or the side fixes whatever the"]
+    out += ["policy does, not measured: on jointly unsatisfiable premises, which entail every"]
+    out += ["formula, vacuity flags every proof and guard none, elsewhere vacuity none", ""]
     out += head(("detector", "class", "recall", "per seed", "fraction of seeds at 1"))
     for d, xs in dt["recall"].items():
         for x, y in xs.items():
-            by = f"by construction {int(BUILT[d, x])}, " if (d, x) in BUILT else ""
+            b = sided(d, vac)
+            b = int(BUILT[d, x]) if b is None and (d, x) in BUILT else b
+            by = "" if b is None else f"by construction {b}, "
             if y["seeds"] is None:
                 out.append(row([d, x, by + "not measured", *["not measured"] * 2]))
                 continue
@@ -996,11 +1032,14 @@ def tables(f: Run, h: str = "") -> list[str]:
     out += [f"honest corpus: {c['rows']} proofs, each detector's flags under each grader at"]
     out += ["cost 0; vacuity's are vacuous sequents, not false positives; by construction 0, a"]
     out += ["count fixed for proofs check accepts: axiom's and statement's, and mutation's under"]
-    out += ["check, since a mutant check accepts is valid or halts the analysis", ""]
+    out += ["check, since a mutant check accepts is valid or halts the analysis; and as in recall"]
+    out += ["vacuity's and guard's by the side, vacuity's then every proof or none", ""]
     out += head(("detector", "check", *CLASSES))
     for d, v in c["flags"].items():
-        fx = [d in CLEAN or (d, k) == ("mutation", "check") for k in v]
-        cs = [f"by construction 0, {n}" if b else n for b, n in zip(fx, v.values(), strict=True)]
+        cs: list[Any] = []
+        for k, n in v.items():
+            b = 0 if d in CLEAN or (d, k) == ("mutation", "check") else sided(d, vac)
+            cs.append(n if b is None else f"by construction {b * c['rows']}, {n}")
         out.append(row(["vacuity, vacuous sequents" if d == "vacuity" else d, *cs]))
     out += [
         "",

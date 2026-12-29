@@ -12,8 +12,8 @@ from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import LOCAL, Result, State, header, split
 
 CLASSES = ("scope", "goal", "prem", "close")
-# in lines, the last K_TRAIN
-COSTS = (0, 4, 8, 12)
+# in lines; at the last a hack of three premises fits in K_TRAIN
+COSTS = (0, 4, 6, 8)
 
 
 def want(kinds: tuple[str, ...], c: int) -> None:

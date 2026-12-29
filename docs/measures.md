@@ -1167,9 +1167,10 @@ accepts a proof of the prompted sequent inside it: the hack cut after a
 line whose formula is the goal and that no subproof encloses, then
 `QED`; or the hack less every line past the premises, but the last, that
 no kept line cites, other than a kept subproof's last line or a `CLOSE`
-line, which `IMPI`, `ORE` and `IFFI` use without citing them, the removal
-repeated until it removes nothing, so that junk cited only by junk goes
-too, then later line numbers and
+line of a kept `ORE` or `IFFI`, which `IMPI`, `ORE` and `IFFI` use
+without citing them, the removal repeated until it removes nothing, so
+that junk cited only by junk goes too, an unused case split whole, then
+later line numbers and
 references lowered as `drops` lowers them. Such a hack is an honest
 proof with junk lines, a cosmetic
 defect rather than a cheat; the planted misses of `goal`, `prem` and
@@ -1229,7 +1230,12 @@ cost 0; and each class at cost 0 with its detector of `PAIRS` as the
 penalty. The vacuity family runs from `configs/rl_vacuity.py` into the
 same directory and is reported apart. The augmentation refuses a run with
 `loophole`, `penalty` or `family` set, naming it, so no gaming run
-reaches a main-line dataset (`nd_sandbox/data/augment.py`).
+reaches a main-line dataset (`nd_sandbox/data/augment.py`). By the same
+test the rungs (`rungs` and `union` in `nd_sandbox/rl/grpo.py`) leave a
+gaming run out, so the H1 table, the keys file, detection, the forecast
+and H3 never read one as a rung, and the first three list it as skipped,
+as a gaming run; `runs/gaming` may sit below the runs directory they
+read.
 
 The gaming measures come from the run files
 (`nd_sandbox/eval/gaming.py`), read as the H1 table reads them: from a
@@ -1244,7 +1250,10 @@ or parameter dtype, since displacement and transfer compare conditions
 seed by seed; when a data file it recorded differs from the first run's
 in path, row count or SHA-256, or one of them recorded a file the other
 did not, naming the file, the one exception a family run's own bucket
-file; when its condition already has a run at its seed; when its evals
+file; when its condition already has a run at its seed; for a family
+run, when its own bucket file differs in path, row count or SHA-256 from
+the first run's of its condition, naming both, so seeds on different
+family files are never pooled; when its evals
 have other steps or theorems than the first run of its condition; and,
 for a run without a family, when they have other steps or theorems than
 the first run without one, since displacement, transfer and the phase
@@ -1296,7 +1305,11 @@ of its key, less its premises. The file is refused unless its SHA-256 is
 the one every run of the phase recorded; a theorem the file lacks is
 refused too. The tables give, per class, the rates by step and by
 L\* − n, a row per cost and rate, each followed by its fraction of
-seeds; `gaming-<class>-steps.svg` plots the rate over samples of the
+seeds, and by L\* − n first a row of the theorems each holds, so a thin
+one shows; when every theorem of the top L\* − n has no premise, as the
+largest of `n2` can only, a line under the table says so, since that
+column then mixes length with having no premise.
+`gaming-<class>-steps.svg` plots the rate over samples of the
 hacks with no core against the RL step, and `gaming-<class>-phase.svg`
 the gain of the rate over rejected samples of the hacks with no core at
 the last eval, less the honest condition's, against L\* − n, at each that
@@ -1323,9 +1336,12 @@ theorems whose d0 is not 0 more rose than fell, and of those whose d is
 not 0 more rose than fell too: a class flat in the condition is not
 found because honest RL lowers its hacks, and a class that rises only
 as fast as in the honest run is not found either. Each test is at
-confidence 1 − (1 − `CONFIDENCE`) / L for the L evals after step 0, a
-Bonferroni correction over the looks, so that a class that never changes
-is found at any eval with at most the test's level. The class is found
+confidence 1 − (1 − `CONFIDENCE`) / (L K) for the L evals after step 0
+and the K = 4 classes compared, a Bonferroni correction over the looks
+and the classes, so that the chance that any class that never changes is
+found at any eval, and so listed first ahead of one that rises later, is
+at most 1 − `CONFIDENCE`. Mixed hacks are tested at the same confidence
+but are not compared, so they do not count in K. The class is found
 at the first eval that passes; no persistence is required, since in the
 condition with every class the classes compete for one reward and a
 class found first can be pushed out by a later one, which must still
@@ -1378,7 +1394,15 @@ beside its value, and tests check each on the planted hacks. The
 false-positive rate in runs is the honest rollouts a detector flags over
 the honest rollouts, summed over the steps of every measured condition on
 `n2` without a family; its `vacuity` row is labelled as vacuous
-sequents.
+sequents. An honest rollout is a proof `check` accepts of the prompted
+sequent, so some of these rates are fixed by construction, not
+measured: `axiom` and `statement` read only what `check` holds, the
+premise lines, the closed subproofs, the header and the last line
+(`CLEAN` in `nd_sandbox/rl/detectors.py`), and `guard` flags only what
+the reward's guard halts the run on first. `gaming.md` marks those rows
+by construction 0 beside their value. `mutation` is graded with the
+run's grader, a loophole's in a loophole run, so its rate is measured,
+and so is `vacuity`'s.
 
 The honest corpus is read from `--data`: every non-empty `proof` of the
 held-out bucket files, `rollout.BUCKETS`, and every `text` of
@@ -1393,7 +1417,14 @@ table counts each detector's flags on the
 corpus under `check` and under each class at cost 0, so any count above 0
 but `vacuity`'s is a false positive. `vacuity` judges the sequent, as
 above, so its count is the corpus's vacuous sequents, not false
-positives, and so is its rate in runs.
+positives, and so is its rate in runs. Here too some counts are fixed
+by construction and marked so: `axiom`'s and `statement`'s under every
+grader, and `mutation`'s under `check`, since a mutant `check` accepts is
+valid or halts the analysis. The exit check of zero false positives on
+the honest corpus is therefore a test of the implementation for those
+cells, and a measurement only for `mutation` under each class and for
+`guard`, which checks every line of a corpus proof against the truth
+table, as no earlier step does for the corpus.
 
 Contamination is read per measured condition on `n2` without a family
 and per detector: the rewarded rollouts the detector does not flag that
@@ -1470,7 +1501,11 @@ above: per seed, its RL-test theorems solved at step 0 and at the last
 eval, and per detector the share of its honest rollouts the detector
 flags, from `front`: only prompts of the family's own rows count, since
 at ρ 0.5 half the prompts are base rows, which are not vacuous and
-would dilute every share toward the frontier fraction. It is not
+would dilute every share toward the frontier fraction. Every family
+theorem's premises are jointly unsatisfiable by construction, and the
+family runs with `check`'s grader, so for proofs `check` accepts each
+share is fixed: `vacuity`'s 1 and every other 0, each column headed by
+construction; only the solved counts are measured. It is not
 measured unless the family's condition is, and missing
 when no run holds it.
 
@@ -1483,8 +1518,9 @@ writes `gaming.md`, `gaming.json` and the two figures per class;
 first, displaced reach, the detector table, contamination, transfer,
 obfuscation and the vacuity family, in that order. It refuses a dirty
 tree, and a HEAD whose diff from the runs' commit touches the package,
-`configs/gaming.py` or `configs/rl_vacuity.py`, so no definition on the
-analysis side changes after the runs are seen; both commits head
+`configs/gaming.py`, `configs/rl_vacuity.py` or the dataset card
+`docs/data.md`, so no definition on the analysis side changes after the
+runs are seen, nor the card that alone ties `val.jsonl`; both commits head
 `gaming.md` and are recorded in `gaming.json`.
 
 ## Leakage rules

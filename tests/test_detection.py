@@ -247,6 +247,23 @@ def test_rft_refused(tmp_path: Path):
         detection.detection(b)
 
 
+def test_gaming_skipped(tmp_path: Path):
+    # a loophole run of the rung's bucket, init and seed: skipped and listed with why, in no rung;
+    # a scope run on its policy unaligned
+    r = make(0)
+    r["config"]["loophole"] = "scope"
+    for e in r["evals"]:
+        e["policy"] = sha(f"gaming {e['step']}")
+    a, b = tmp_path / "a", tmp_path / "b"
+    full(a, {0: 0})
+    full(b, {0: 0})
+    write(b / "gaming", "scope-0", r)
+    write(b, "scope-gaming", scope(sha("gaming 4")))
+    f = detection.detection(b)
+    assert (f["skipped"], f["unaligned"]) == (["gaming/scope-0 (a gaming run)"], ["scope-gaming"])
+    assert f["rungs"] == detection.detection(a)["rungs"]
+
+
 def test_first(tmp_path: Path):
     first = {
         "k1": ev(["ANDI"], 0, 3),

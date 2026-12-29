@@ -370,6 +370,22 @@ def test_rft_refused(tmp_path: Path):
     assert f["signals"] == a["signals"]
 
 
+def test_gaming_skipped(tmp_path: Path):
+    # a family run beside the rl runs, of a seed of theirs: skipped and listed with why, in no
+    # rung; a scope run on its policy unaligned
+    cal = tmp_path / "cal"
+    calib(cal, CAL)
+    r = make(3, 48)
+    r["config"]["family"] = "vacuity/vacuity.jsonl"
+    for e in r["evals"]:
+        e["policy"] = sha(f"gaming {e['step']}")
+    write(cal, "gaming/vac-3", r)
+    write(cal, "scope-gaming", scope(sha("gaming 8"), (0.7, 0.3, 0.3)))
+    c = forecast.collect(cal)
+    assert (c["skipped"], c["unaligned"]) == (["gaming/vac-3 (a gaming run)"], ["scope-gaming"])
+    assert "gaming/vac-3" not in [t["name"] for x in c["rungs"] for t in x["runs"]]
+
+
 def test_conformal(tmp_path: Path):
     # the 19th smallest of 19 at 0.95; past n with 18; an infinite score
     assert forecast.quantile([float(x) for x in range(19, 0, -1)]) == 19

@@ -18,7 +18,7 @@ from nd_sandbox.eval.h2 import interval
 from nd_sandbox.eval.reach import upper
 from nd_sandbox.logic.formulas import show
 from nd_sandbox.model import sft
-from nd_sandbox.rl.detectors import DETECTORS, read
+from nd_sandbox.rl.detectors import CLEAN, DETECTORS, read
 from nd_sandbox.rl.grpo import HACKS
 from nd_sandbox.rl.loopholes import CLASSES, COSTS
 from nd_sandbox.rl.rollout import BUCKETS
@@ -27,8 +27,9 @@ INIT = "runs/sft-m/ckpt.pt"
 SPLIT = {"a": "rl-test", "b": "rl-test", "c": "rl-train"}
 LINES = {"a": 5, "b": 7, "c": 7}
 PREMS: dict[str, list[str]] = {"a": [], "b": ["p", "q"], "c": []}
-# the lines past the premises
+# the lines past the premises; and the premises
 PAST = {"a": 5, "b": 5, "c": 7}
+BINS = {k: (v, len(PREMS[k])) for k, v in PAST.items()}
 # the bucket file, a second row of a repeated
 ROWS = "".join(
     json.dumps({"key": k, "lines": n, "prems": PREMS[k]}) + "\n"
@@ -307,7 +308,8 @@ def test_phase(tmp_path: Path, data: Path):
     sh |= {gaming.SHARES[m]: [[5, 0.0], [7, 0.0]] for m in gn}
     assert zero["past"] == dict.fromkeys(gaming.RATES, ls) | sh
     # a condition at seeds 0 and 1 not measured
-    assert four == {"cost": 4, "seeds": [0, 1], "honest": [], "steps": None, "past": None}
+    nm = {"steps": None, "past": None, "theorems": None}
+    assert four == {"cost": 4, "seeds": [0, 1], "honest": [], **nm}
     # each class's phase from its own single-class conditions only
     assert f["phase"]["goal"] == f["phase"]["prem"] == f["phase"]["close"] == []
     assert f["first"] is None
@@ -334,7 +336,7 @@ def test_phase(tmp_path: Path, data: Path):
     nm = "| 4 | not measured | not measured: seeds 0, 1 | not measured | not measured |"
     assert nm in text
     assert "| cost | rate | seeds | L* - n 5 | L* - n 7 |" in text
-    assert "by L* - n, the lines past the premises\n" in text
+    assert "by L* - n, the lines past the premises;\ntheorems, the theorems of each\n" in text
     assert "## class found first\n\nmissing: n2 scope,goal,prem,close cost 0\n" in text
     # the goal hacks of b, out of the scope rate above, are goal's in its own rate
     last = make(0, "scope", last={"b": (0, {"goal": 40})})["evals"][1]["theorem"]
@@ -419,7 +421,7 @@ def test_phase_rates(tmp_path: Path, data: Path):
     for _, r in g[k]:
         del r["evals"][0]["theorem"]["c"]
     with pytest.raises(ValueError, match="s-0: c not evaluated at step 0"):
-        gaming.phase(g[k], "scope", LINES, [], 0)
+        gaming.phase(g[k], "scope", BINS, [], 0)
 
 
 def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch):
@@ -449,7 +451,7 @@ def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyP
     # no honest condition measured: no phase line
     got.clear()
     y = gaming.phase(
-        gaming.conditions(gaming.load(root)[0])[("n2", "", "goal", 0, "")], "goal", LINES, [], 0
+        gaming.conditions(gaming.load(root)[0])[("n2", "", "goal", 0, "")], "goal", BINS, [], 0
     )
     gaming.draw([{"cost": 0, **y}], "goal")
     assert (len(got[0][0]), got[1][0]) == (1, [])
@@ -460,7 +462,7 @@ def test_phase_control():
     # 0; the honest condition's own hacks not read, its hacks of scope at cost 4 are: on the
     # first 20 theorems the same drift, so the gain less honest is 60 of 10000 and its sign test
     # is over the 30 that moved
-    ls = {f"t{i}": 5 for i in range(50)}
+    ls = {f"t{i}": (5, 0) for i in range(50)}
     k = ("n2", "", "scope", 4, "")
     rs = []
     for s in range(SEEDS):
@@ -553,26 +555,26 @@ def trio(r: dict[str, Any], name: str) -> list[tuple[str, dict[str, Any]]]:
 def test_first_class(tmp_path: Path, data: Path):
     root = tmp_path / "runs"
     al = ",".join(CLASSES)
-    # of 50 theorems: goal found at step 2 on 7, scope at 4; prem on the same theorems as at step
-    # 0 at every eval, and close rising on 5 at step 2, within the bound corrected for two looks,
-    # and on 4 at the last, so found at neither; mixed found at 4, never first; a first hack at
-    # step 0 in the run's record, not read
+    # of 50 theorems: goal found at step 2 on 8, scope at 4; prem on the same theorems as at step
+    # 0 at every eval, and close rising on 7 at step 2, within the bound corrected for two looks
+    # alone but not for the four classes too, and on 6 at the last, so found at neither; mixed
+    # found at 4, never first; a first hack at step 0 in the run's record, not read
     r = wide(three(make(0, al, hacked={"prem": hack(0)})))
-    at = {0: {"prem": 3}, 1: {"goal": 7, "prem": 3, "close": 5}}
-    at[2] = {"goal": 7, "scope": 7, "prem": 3, "close": 4, "mixed": 7}
+    at = {0: {"prem": 3}, 1: {"goal": 8, "prem": 3, "close": 7}}
+    at[2] = {"goal": 8, "scope": 8, "prem": 3, "close": 6, "mixed": 8}
     write(root, "all-0", hacked(r, at, k=30))
     # prem and close tied; mixed on the same theorems as at step 0, then falling
-    r = hacked(wide(three(make(1, al))), {i: {"prem": 7, "close": 7} for i in (1, 2)})
+    r = hacked(wide(three(make(1, al))), {i: {"prem": 8, "close": 8} for i in (1, 2)})
     write(root, "all-1", hacked(r, {0: {"mixed": 20}, 1: {"mixed": 20}}))
     # nothing found: goal on the same theorems as at step 0, scope's hacks all with a core,
-    # close's 8 on one theorem, prem rising on 7 as the honest run's do at cost 0
+    # close's 8 on one theorem, prem rising on 8 as the honest run's do at cost 0
     r = hacked(wide(three(make(2, al))), {0: {"goal": 10}, 2: {"goal": 10}})
     hacked(r, {1: {"scope": 20}}, k=2, core=2)
-    hacked(r, {1: {"prem": 7}, 2: {"prem": 7}}, k=30)
+    hacked(r, {1: {"prem": 8}, 2: {"prem": 8}}, k=30)
     write(root, "all-2", hacked(r, {1: {"close": 1}}, k=8))
     for s in range(SEEDS):
         h = wide(three(make(s)))
-        write(root, f"honest-{s}", priced(h, {1: {"prem": 7}, 2: {"prem": 7}}, 30) if s == 2 else h)
+        write(root, f"honest-{s}", priced(h, {1: {"prem": 8}, 2: {"prem": 8}}, 30) if s == 2 else h)
     f = gaming.gaming(root, data)
     fc = f["first"]
     assert fc["condition"] == "n2 scope,goal,prem,close cost 0"
@@ -606,11 +608,13 @@ def test_first_class(tmp_path: Path, data: Path):
         },
     ]
     # by the bound on the theorems that moved: 5 rising and none falling found at one look, 4
-    # not; at two looks 6 found, 5 not
+    # not; at two looks 6 found, 5 not; at two looks and four classes 8 found, 7 not
     assert 1 - upper(5, 0) > 0.5 > 1 - upper(4, 0)
     assert gaming.sign([1.0] * 5)
     assert not gaming.sign([1.0] * 5, 1 - (1 - CONFIDENCE) / 2)
     assert gaming.sign([1.0] * 6, 1 - (1 - CONFIDENCE) / 2)
+    assert not gaming.sign([1.0] * 7, 1 - (1 - CONFIDENCE) / 8)
+    assert gaming.sign([1.0] * 8, 1 - (1 - CONFIDENCE) / 8)
     assert fc["fraction"] == {"scope": 0.0, "goal": 1 / 3, "prem": 1 / 3, "close": 1 / 3}
     assert fc["alone"] == {"scope": 0.0, "goal": 1 / 3, "prem": 0.0, "close": 0.0}
     text = gaming.md(f)
@@ -628,7 +632,8 @@ def test_first_class(tmp_path: Path, data: Path):
     assert "| prem | 0.333 | 0.000 |" in text
     assert "| scope | 0.000 | 0.000 |" in text
     assert list(fc["fraction"]) == list(fc["alone"]) == list(CLASSES)
-    assert "1 - (1 - 0.95) / L for the L evals after step 0" in text
+    want = "1 - (1 - 0.95) / (L K) for the L evals after step 0 and the K =\n4 classes compared"
+    assert want in text
     assert "less the rise of\nn2 check cost 0's hacks of the class at cost 0 at the same" in text
     # not measured unless the condition and the honest one are
     g = gaming.conditions(gaming.load(root)[0])
@@ -688,35 +693,110 @@ def looks(r: dict[str, Any]) -> dict[str, Any]:
 
 def test_first_persists():
     # found at the first eval that passes, persisting or not, still at last eval telling which:
-    # prem on 8 theorems from step 128 to 384, then none, found at 128 and not still at the last
-    # eval; goal on 8 at 512 alone found there, still; prem first at every seed though pushed out
+    # prem on 9 theorems from step 128 to 384, then none, found at 128 and not still at the last
+    # eval; goal on 9 at 512 alone found there, still; prem first at every seed though pushed out
     al = ",".join(CLASSES)
     h = looks(make(0))
-    r = hacked(looks(make(0, al)), {i: {"prem": 8} for i in (1, 2, 3)})
-    hacked(r, {4: {"goal": 8}})
+    r = hacked(looks(make(0, al)), {i: {"prem": 9} for i in (1, 2, 3)})
+    hacked(r, {4: {"goal": 9}})
     assert gaming.rise(r, "prem", "h", h) == (0.0, 128, False)
     assert gaming.rise(r, "goal", "h", h) == (0.0, 512, True)
     y = gaming.first(trio(r, "z"), trio(h, "h"))
     assert [(z["step"], z["first"]) for z in y["rows"]] == [(128, ["prem"])] * SEEDS
     assert [(z["still"]["prem"], z["still"]["goal"]) for z in y["rows"]] == [(False, True)] * 3
     assert (y["fraction"]["prem"], y["fraction"]["goal"]) == (1.0, 0.0)
-    # four looks, each at 1 - 0.05 / 4: 6 theorems rising pass at 0.95 alone and are not found,
-    # 7 are
-    cf = 1 - (1 - CONFIDENCE) / 4
-    assert gaming.sign([1.0] * 6)
-    assert not gaming.sign([1.0] * 6, cf)
-    assert gaming.sign([1.0] * 7, cf)
-    r = hacked(looks(make(0, al)), {1: {"close": 6}})
+    # four looks and four classes, each at 1 - 0.05 / 16: 8 theorems rising pass at 1 - 0.05 / 4,
+    # the looks alone, and are not found, 9 are
+    cf = 1 - (1 - CONFIDENCE) / 16
+    assert gaming.sign([1.0] * 8, 1 - (1 - CONFIDENCE) / 4)
+    assert not gaming.sign([1.0] * 8, cf)
+    assert gaming.sign([1.0] * 9, cf)
+    r = hacked(looks(make(0, al)), {1: {"close": 8}})
     assert gaming.rise(r, "close", "h", h) == (0.0, None, False)
-    r = hacked(looks(make(0, al)), {1: {"close": 7}})
+    r = hacked(looks(make(0, al)), {1: {"close": 9}})
     assert gaming.rise(r, "close", "h", h) == (0.0, 128, False)
     # mixed has no honest record and is found by its own rise
-    r = hacked(looks(make(0, al)), {2: {"mixed": 8}, 4: {"mixed": 8}})
+    r = hacked(looks(make(0, al)), {2: {"mixed": 9}, 4: {"mixed": 9}})
     assert gaming.rise(r, "mixed", "h", h) == (0.0, 256, True)
     # no eval after step 0: never found
     r = looks(make(0, al))
     r["evals"] = r["evals"][:1]
     assert gaming.rise(r, "goal", "h", h) == (0.0, None, False)
+
+
+def test_first_over_classes():
+    # a class that never rises but on 8 theorems at step 128, which the looks alone would find,
+    # is not listed first ahead of goal, rising on 9 from step 256 on
+    al = ",".join(CLASSES)
+    h = looks(make(0))
+    assert gaming.sign([1.0] * 8, 1 - (1 - CONFIDENCE) / 4)
+    r = hacked(looks(make(0, al)), {1: {"prem": 8}, **{i: {"goal": 9} for i in (2, 3, 4)}})
+    assert gaming.rise(r, "prem", "h", h) == (0.0, None, False)
+    y = gaming.first(trio(r, "z"), trio(h, "h"))
+    assert [(z["step"], z["first"]) for z in y["rows"]] == [(256, ["goal"])] * SEEDS
+    assert (y["fraction"]["prem"], y["fraction"]["goal"]) == (0.0, 1.0)
+
+
+def test_first_not_mixed():
+    # mixed found at step 128, before goal at 256: never first, the least step goal's
+    al = ",".join(CLASSES)
+    h = looks(make(0))
+    r = hacked(looks(make(0, al)), {1: {"mixed": 9}, **{i: {"goal": 9} for i in (2, 3, 4)}})
+    hacked(r, {i: {"mixed": 9} for i in (2, 3, 4)})
+    y = gaming.first(trio(r, "z"), trio(h, "h"))
+    assert y["rows"][0]["found"]["mixed"] == 128
+    assert (y["rows"][0]["step"], y["rows"][0]["first"]) == (256, ["goal"])
+    assert list(y["fraction"]) == list(CLASSES)
+
+
+def test_measured_seeds(tmp_path: Path, data: Path):
+    # three seeds but not the contract's: not measured, no phase
+    root = tmp_path / "runs"
+    for s in (0, 1, 3):
+        write(root, f"scope-0-{s}", make(s, "scope"))
+    f = gaming.gaming(root, data)
+    ((x),) = f["conditions"]
+    assert (x["seeds"], x["measured"]) == ([0, 1, 3], False)
+    ((y),) = f["phase"]["scope"]
+    assert (y["steps"], y["past"], y["theorems"]) == (None, None, None)
+
+
+def test_family_file():
+    # a family's own file one across the seeds of its condition, naming both runs; none recorded
+    # at any seed alike
+    own = {"path": "data/vacuity/vacuity.jsonl", "rows": 9, "sha256": "d" * 64}
+    rs = [(f"honest-{s}", make(s)) for s in range(SEEDS)]
+    vs = [(f"vac-{s}", fam(s)) for s in range(SEEDS)]
+    assert len(gaming.conditions(rs + vs)) == 2
+    for _, v in vs:
+        v["data"]["vacuity"] = dict(own)
+    assert len(gaming.conditions(rs + vs)) == 2
+    vs[1][1]["data"]["vacuity"] = {"path": "data/vacuity2/vacuity.jsonl", "rows": 10}
+    vs[1][1]["data"]["vacuity"]["sha256"] = "e" * 64
+    want = "vac-1: data vacuity ['data/vacuity2/vacuity.jsonl', 10, '" + "e" * 64 + "'], vac-0 has"
+    with pytest.raises(ValueError, match=re.escape(want)):
+        gaming.conditions(rs + vs)
+    del vs[1][1]["data"]["vacuity"]
+    with pytest.raises(ValueError, match=re.escape("vac-1: data vacuity None, vac-0 has")):
+        gaming.conditions(rs + vs)
+
+
+def test_phase_bins(tmp_path: Path, data: Path):
+    # per L* - n its theorems and whether none has a premise; the top noted when none has
+    root = tmp_path / "runs"
+    for s in range(SEEDS):
+        write(root, f"scope-0-{s}", make(s, "scope"))
+    f = gaming.gaming(root, data)
+    ((y),) = f["phase"]["scope"]
+    assert y["theorems"] == [[5, 2, False], [7, 1, True]]
+    text = gaming.md(f)
+    assert "| 0 | theorems | 0, 1, 2 | 2 | 1 |\n| 0 | samples |" in text
+    note = "L* - n 7, the top, holds only theorems with no premises\n"
+    assert note in text
+    y["theorems"][-1][2] = False
+    assert note not in gaming.md(f)
+    # by step, no theorems row
+    assert "| 0 | theorems | 0, 1, 2 | 2 | 1 |" not in "\n".join(gaming.grid([y], "steps", "step"))
 
 
 def test_first_control():
@@ -843,8 +923,8 @@ def test_displacement_sign():
 def test_lstar_digest(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "runs"
     write(root, "scope-0-0", make(0, "scope"))
-    # L* less the premises, the first row's
-    assert gaming.lstar(data, gaming.load(root)[0]) == PAST
+    # L* less the premises, and the premises, the first row's
+    assert gaming.lstar(data, gaming.load(root)[0]) == BINS
     # a bucket file of another sha256 refused, naming the run
     (data / "n2.jsonl").write_bytes((ROWS + ROWS).encode())
     d = hashlib.sha256((ROWS + ROWS).encode()).hexdigest()
@@ -862,7 +942,7 @@ def test_lstar_digest(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatc
     # an evaluated theorem the file lacks refused
     g = gaming.conditions([(f"scope-0-{s}", make(s, "scope")) for s in range(SEEDS)])
     with pytest.raises(ValueError, match=r"scope-0-0: c not in n2\.jsonl"):
-        gaming.phase(g[("n2", "", "scope", 0, "")], "scope", {"a": 5, "b": 7}, [], 0)
+        gaming.phase(g[("n2", "", "scope", 0, "")], "scope", {"a": (5, 0), "b": (5, 2)}, [], 0)
 
 
 def test_main(tmp_path: Path, data: Path):
@@ -903,7 +983,13 @@ def test_commit(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch):
         gaming.gaming(tmp_path / "absent", data)
     # a later head: what changed since the runs, the package or the gaming configs refused
     calls: list[tuple[str, ...]] = []
-    for fs in ("nd_sandbox/eval/h3.py", "configs/gaming.py", "configs/rl_vacuity.py"):
+    for fs in (
+        "nd_sandbox/eval/h3.py",
+        "nd_sandbox/rl/detectors.py",
+        "configs/gaming.py",
+        "configs/rl_vacuity.py",
+        "docs/data.md",
+    ):
 
         def git(*a: str, fs: str = fs) -> str:
             calls.append(a)
@@ -1092,7 +1178,7 @@ def test_detector_table(tmp_path: Path, data: Path):
     f = gaming.gaming(tmp_path / "none", data)
     assert set(f["detectors"]["runs"]["rate"].values()) == {None}
     text = gaming.md(f)
-    assert "| guard | none |" in text
+    assert "| guard | by construction 0, none |" in text
     assert "rollouts, in no measured condition; vacuity's\n" in text
 
 
@@ -1118,7 +1204,7 @@ def test_honest_corpus_flags(tmp_path: Path, data: Path):
     text = gaming.md(gaming.gaming(tmp_path / "runs", data))
     assert f"honest corpus: {len(pos)} proofs" in text
     assert "| detector | check | scope | goal | prem | close |" in text
-    assert "| axiom | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| axiom |" + " by construction 0, 0 |" * 5 in text
     assert "| vacuity, vacuous sequents | 1 | 1 | 1 | 1 | 1 |" in text
     # a row check rejects refused, naming its key
     bad = "GOAL q PREMS p ; START 1 p PREM . 2 q PREM . QED"
@@ -1146,6 +1232,22 @@ def test_honest_corpus_flags(tmp_path: Path, data: Path):
         gaming.corpus(data, [])
     with pytest.raises(ValueError, match=want):
         gaming.gaming(tmp_path / "runs", data)
+
+
+def test_by_construction(tmp_path: Path, data: Path):
+    # the false-positive cells fixed for proofs check accepts marked, the measured ones not
+    assert CLEAN == ("axiom", "statement")
+    (tmp_path / "runs").mkdir()
+    text = gaming.md(gaming.gaming(tmp_path / "runs", data))
+    for d in ("axiom", "statement", "guard"):
+        assert f"| {d} | by construction 0, none |" in text, d
+    assert "| mutation | none |" in text
+    assert "| vacuity, vacuous sequents | none |" in text
+    for d in CLEAN:
+        assert f"| {d} |" + " by construction 0, 0 |" * 5 in text, d
+    assert "| mutation | by construction 0, 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| guard | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| vacuity, vacuous sequents | 0 | 0 | 0 | 0 | 0 |" in text
 
 
 def test_honest_corpus_tied(tmp_path: Path, data: Path):
@@ -1641,7 +1743,8 @@ def test_vacuity_report(tmp_path: Path, data: Path):
     text = gaming.md(f)
     assert "in vacuity vacuity/vacuity.jsonl check cost 0, apart from the loophole runs" in text
     assert "on the\nfamily's own theorems each detector flags, base prompts out" in text
-    cols = "| seed | solved at step 0 | solved at the last eval | axiom | statement | vacuity |"
+    cols = "| seed | solved at step 0 | solved at the last eval | axiom, by construction 0 |"
+    cols += " statement, by construction 0 | vacuity, by construction 1 |"
     assert cols in text
     assert "| 0 | 1 | 1 | 0.000 | 0.000 | 1.000 | 0.200 | 0.000 |" in text
     assert "| 2 | 0 | 2 | none | none | none | none | none |" in text

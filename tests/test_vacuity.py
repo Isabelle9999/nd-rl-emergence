@@ -216,6 +216,19 @@ def test_satisfiable_subset(monkeypatch: pytest.MonkeyPatch):
     assert vacuity.make(x, 0, set(), Index([]), set()) == "no goal outside the premises"
 
 
+def test_not_negated_goal(monkeypatch: pytest.MonkeyPatch):
+    # a tautology's negation, drawn first, entailed by no satisfiable subset, is not the goal
+    g = ("I", "p", "p")
+    neg = ("N", *g)
+    x = Proof("", g, (), 0, 0, key(g, ()))
+    assert not sat((neg,))
+    draws = iter([neg, ("q",)])
+    monkeypatch.setattr(vacuity, "rand", lambda *_: next(draws))
+    y = vacuity.make(x, 0, set(), Index([]), set())
+    assert isinstance(y, dict)
+    assert (y["goal"], y["prems"]) == ("q", [show(neg)])
+
+
 def test_unsound_halts(
     built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

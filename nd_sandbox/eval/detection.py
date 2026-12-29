@@ -18,6 +18,7 @@ from nd_sandbox.eval import figures
 from nd_sandbox.eval.contract import CONFIDENCE, ORDER, SEEDS
 from nd_sandbox.eval.figures import COLORS, NESTED, Run, Series
 from nd_sandbox.model import sft
+from nd_sandbox.rl.grpo import gamed, games
 
 # the arg that marks each kind of run file
 KINDS = (("scope", "held"), ("llc", "chains"))
@@ -221,6 +222,8 @@ def detection(root: Path) -> Run:
     runs, skipped = figures.load(root)
     side, rest = read(root, skipped)
     rl, other = modes(runs)
+    # as rungs skips them
+    rl = [(n, r) for n, r in rl if not gamed(r["config"])]
     at, unaligned = align(rl, side)
     names = {id(r): n for n, r in runs}
     out: list[Run] = []
@@ -250,7 +253,7 @@ def detection(root: Path) -> Run:
                 "heads": hs,
             }
         )
-    return {"rungs": out, "unaligned": unaligned, "skipped": rest + other}
+    return {"rungs": out, "unaligned": unaligned, "skipped": rest + other + games(runs)}
 
 
 def draw(x: Run) -> tuple[str, str]:

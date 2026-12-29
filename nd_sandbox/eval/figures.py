@@ -29,7 +29,7 @@ from xml.sax.saxutils import escape
 
 from nd_sandbox.eval.contract import CONFIDENCE, ORDER, RL_TEST_MIN, SAMPLES_PER_CALL, SEEDS
 from nd_sandbox.eval.passk import KS, estimate
-from nd_sandbox.rl.grpo import Run, keys, load, need, pair, rungs, solved, tests, union
+from nd_sandbox.rl.grpo import Run, games, keys, load, need, pair, rungs, solved, tests, union
 
 Series = tuple[str, int, list[tuple[float, float]], str]
 # categorical, in fixed order; at most eight rungs
@@ -197,7 +197,7 @@ def figures(root: Path) -> Run:
     groups = rungs(runs)
     rft = pair(groups, rungs(runs, "rft"))
     return {
-        "skipped": skipped,
+        "skipped": skipped + games(runs),
         "h1": table(groups, runs),
         "ladder": [{"rung": lab, **ladder(r, b)} for lab, _, g in groups for r, b in g],
         "order": [{"rung": lab, **order(r)} for lab, _, g in groups for r, _ in g],

@@ -614,11 +614,13 @@ def draw_ok(name: str, base: Run, rl: Run, mode: str = "rl") -> None:
 def rungs(runs: Sequence[tuple[str, Run]], mode: str = "rl") -> list[tuple[str, str, Group]]:
     # by bucket and init path, one checkpoint each; one run of the mode per seed, a run file
     # without one rl, each with the one baseline of its bucket and checkpoint, by sha-256, on the
-    # same bucket file; baselines whatever their mode
+    # same bucket file; baselines whatever their mode; gaming runs skipped
     rl: dict[tuple[str, str, int], tuple[str, Run]] = {}
     base: dict[tuple[str, str], Run] = {}
     for name, r in runs:
         c = r["config"]
+        if gamed(c):
+            continue
         if c["max_steps"] == 0:
             k = (c["bucket"], r["init"]["sha256"])
             if k in base:
@@ -655,6 +657,16 @@ def rungs(runs: Sequence[tuple[str, Run]], mode: str = "rl") -> list[tuple[str, 
     return [(b if bs.count(b) == 1 else f"{b} {i}", i, g) for (b, i), g in groups.items()]
 
 
+def gamed(c: Run) -> bool:
+    # a gaming run, as the augmentation refuses one: never an h1 rung
+    return bool(c.get("loophole") or c.get("penalty") or c.get("family"))
+
+
+def games(runs: Sequence[tuple[str, Run]]) -> list[str]:
+    # the gaming runs rungs skips, each with why, to list as skipped
+    return [f"{n} (a gaming run)" for n, r in runs if gamed(r["config"])]
+
+
 def tests(e: Run, split: str) -> dict[str, Any]:
     # the theorems of a split in an eval
     t = {k: v for k, v in e["theorem"].items() if v["split"] == split}
@@ -670,12 +682,13 @@ def solved(v: dict[str, Any]) -> bool:
 
 
 def union(runs: Sequence[tuple[str, Run]], bucket: str, init: str) -> tuple[list[str], list[str]]:
-    # the rl and rft runs of a rung, by bucket and init path, and the rl-test theorems any of them
-    # solves at its last eval, sorted; a rung with no rl run refused
+    # the rl and rft runs of a rung, by bucket and init path, gaming runs out, and the rl-test
+    # theorems any of them solves at its last eval, sorted; a rung with no rl run refused
     rs = [
         (n, r)
         for n, r in runs
         if r["config"]["max_steps"] > 0
+        and not gamed(r["config"])
         and (r["config"]["bucket"], r["config"]["init"]) == (bucket, init)
     ]
     if not any(r["config"].get("mode", "rl") == "rl" for _, r in rs):

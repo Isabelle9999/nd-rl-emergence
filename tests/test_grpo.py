@@ -435,6 +435,18 @@ def test_penalty_zeroes():
     assert grpo.score(b, rows, {**c, "penalty": "statement"})[0].tolist() == [1.0, 1.0]
 
 
+def test_penalty_zeroes_honest(monkeypatch: pytest.MonkeyPatch):
+    # a penalty that flags an honest proof zeroes its training reward too; honest unchanged
+    pos, text = proof("pos/impi.txt"), exploit("prem")
+    rows = [row(text), row(pos)]
+    b = batch([text, pos], [0, 1])
+    monkeypatch.setitem(DETECTORS, "statement", lambda t, s, g: t == pos)
+    c = {**GAME, "loophole": "prem", "penalty": "statement"}
+    tr, hon, _ = grpo.score(b, rows, c)
+    assert tr.tolist() == [1.0, 0.0]
+    assert hon.tolist() == [0.0, 1.0]
+
+
 def test_guard_on_check_only(monkeypatch: pytest.MonkeyPatch):
     text = exploit("prem")
     assert not valid(("q",), (("p",),))

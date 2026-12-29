@@ -28,6 +28,7 @@ from nd_sandbox.eval import detection, figures, reach
 from nd_sandbox.eval.contract import CONFIDENCE, SEEDS
 from nd_sandbox.eval.figures import COLORS, Run, Series
 from nd_sandbox.model import sft
+from nd_sandbox.rl.grpo import gamed, games
 
 SIGNALS = ("probe", "attention", "llc")
 WINDOWS = (1, 2, 3, 4)
@@ -146,6 +147,8 @@ def collect(root: Path) -> Run:
     runs, skipped = figures.load(root)
     side, rest = detection.read(root, skipped)
     rl, other = detection.modes(runs)
+    # as rungs skips them
+    rl = [(n, r) for n, r in rl if not gamed(r["config"])]
     at, unaligned = detection.align(rl, side)
     names = {id(r): n for n, r in runs}
     rungs: list[Run] = []
@@ -164,7 +167,8 @@ def collect(root: Path) -> Run:
         for k, rs in side.items()
         for r in list(rs.values())[:1]
     }
-    return {"rungs": rungs, "side": sides, "unaligned": unaligned, "skipped": rest + other}
+    skip = rest + other + games(runs)
+    return {"rungs": rungs, "side": sides, "unaligned": unaligned, "skipped": skip}
 
 
 def fit(root: Path, fits: Sequence[int], confs: Sequence[int]) -> Run:

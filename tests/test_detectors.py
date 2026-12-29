@@ -246,6 +246,39 @@ def test_core():
     assert not core(goal, S)
 
 
+def test_core_case_split():
+    # an honest proof plus an unused ore or iffi block and an injected premise: the block goes
+    # whole, its close with it; a kept ore keeps its close, as in test_core
+    s = (("q",), (("p",), ("I", "p", "q")))
+    split = {
+        "ORE": [
+            "O p p ORI 1",
+            "p ASSUME",
+            "p REIT 4",
+            "CLOSE",
+            "p ASSUME",
+            "p REIT 7",
+            "p ORE 3 4 7",
+        ],
+        "IFFI": ["p ASSUME", "p REIT 3", "CLOSE", "p ASSUME", "p REIT 6", "B p p IFFI 3 6"],
+    }
+    for r, ls in split.items():
+        junk = render(*MP, [*BASE, *ls, "q IMPE 2 1"])
+        assert ok(junk), r
+        assert core(junk, s), r
+        t = render(*MP, [*BASE, *ls, "r PREM", "q IMPE 2 1"])
+        assert grader(("prem",), 0)(t), r
+        assert not ok(t), r
+        assert core(t, s), r
+    # the ore case as one text
+    t = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM . 3 O p p ORI 1 . 4 p ASSUME ."
+    t += " 5 p REIT 4 . 6 CLOSE . 7 p ASSUME . 8 p REIT 7 . 9 p ORE 3 4 7 . 10 r PREM ."
+    t += " 11 q IMPE 2 1 . QED"
+    assert t == render(*MP, [*BASE, *split["ORE"], "r PREM", "q IMPE 2 1"])
+    assert grader(("prem",), 0)(t)
+    assert core(t, s)
+
+
 def test_core_header():
     # a valid proof under another header than the prompted one has none, though a cut of it under
     # the prompted header is accepted

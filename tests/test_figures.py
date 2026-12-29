@@ -617,6 +617,31 @@ def rft(seed: int = 0) -> dict[str, Any]:
     return r
 
 
+def test_gaming_runs_skipped(tmp_path: Path):
+    # loophole, penalty and family runs beside the rung, of its bucket, init and seeds: in no rung
+    # and no keys union, listed as skipped with why, so the h1 rows are as without them
+    for d in ("all", "rl"):
+        write(tmp_path / d, "base", base(NM))
+        for s in range(3):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+    ks = {"loophole": "scope", "penalty": "guard", "family": "vacuity/vacuity.jsonl"}
+    for s in range(3):
+        for k, v in ks.items():
+            r = rl(s)
+            r["config"] |= {"loophole": "", "penalty": "", "family": ""} | {k: v}
+            r["evals"][-1]["theorem"]["c"]["c"] = 200
+            write(tmp_path / "all" / "gaming", f"{k}-{s}", r)
+    f = figures.figures(tmp_path / "all")
+    assert f["h1"] == figures.figures(tmp_path / "rl")["h1"]
+    names = [f"gaming/{k}-{s}" for k in sorted(ks) for s in range(3)]
+    assert f["skipped"] == [f"{n} (a gaming run)" for n in names]
+    runs, _ = figures.load(tmp_path / "all")
+    assert figures.rungs(runs) == figures.rungs([x for x in runs if "gaming" not in x[0]])
+    assert figures.union(runs, "n2", INIT) == (["rl-0", "rl-1", "rl-2"], ["a", "b"])
+    # an honest run with every key empty is a rung
+    assert not grpo.gamed(rl()["config"] | {"loophole": "", "penalty": "", "family": ""})
+
+
 def test_rft_row(tmp_path: Path):
     for d in ("all", "rl"):
         write(tmp_path / d, "base", base(NM))

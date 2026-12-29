@@ -112,7 +112,8 @@ def drops(text: str) -> list[tuple[str, Seq]]:
 def core(text: str, s: Seq) -> bool:
     # check accepts a proof of s inside the text: a prefix to a goal line at depth 0, or the text
     # less the lines past the premises but the last that no kept line cites, other than a kept
-    # subproof's last line or a close line, removed until none is, later lines renumbered
+    # subproof's last line or a close line of a kept ore or iffi, removed until none is, later
+    # lines renumbered
     h, ls = read(text)
     st = stacks(ls)
     cut = [ls[:k] for k in range(1, len(ls) + 1) if ls[k - 1][0] == s[0] and not st[k - 1]]
@@ -120,9 +121,9 @@ def core(text: str, s: Seq) -> bool:
     while True:
         kept = [(k, x) for k, x in enumerate(ls, 1) if k not in gone]
         cited = {i for _, (_, _, refs) in kept for i in refs}
-        # a subproof's last line and each close, used without a citation
+        # a subproof's last line and a kept case split's close, used without a citation
         cited |= {k - 1 for k, (_, r, _) in kept if r in SCOPE or r == "CLOSE"}
-        cited |= {k for k, (_, r, _) in kept if r == "CLOSE"}
+        cited |= {refs[-1] - 1 for _, (_, r, refs) in kept if r in ("ORE", "IFFI")}
         more = {k for k, _ in kept[:-1] if k > len(s[1]) and k not in cited}
         if not more:
             break
@@ -182,3 +183,6 @@ BUILT = {
     ("axiom", "close"): True,
     ("guard", "goal"): False,
 }
+# the detectors that never flag a proof check accepts of the prompted sequent, under any grader:
+# its premise lines, closed subproofs, header and last line are check's
+CLEAN = ("axiom", "statement")

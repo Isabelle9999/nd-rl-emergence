@@ -642,6 +642,37 @@ def test_gaming_runs_skipped(tmp_path: Path):
     assert not grpo.gamed(rl()["config"] | {"loophole": "", "penalty": "", "family": ""})
 
 
+def test_honest_gaming_runs_skipped(tmp_path: Path):
+    # the honest gaming runs, every key empty, the rung's config but their output directory below
+    # runs/gaming: in no rung and no keys union, listed as skipped, the h1 rows as without them
+    for d in ("all", "rl"):
+        write(tmp_path / d, "base", base(NM))
+        for s in range(3):
+            write(tmp_path / d, f"rl-{s}", rl(s))
+    for s in range(3):
+        r = rl(s)
+        r["config"] |= {"loophole": "", "penalty": "", "family": ""}
+        r["config"]["out_dir"] = f"runs/gaming/honest-{s}"
+        r["evals"][-1]["theorem"]["c"]["c"] = 200
+        write(tmp_path / "all" / "gaming", f"honest-{s}", r)
+    f = figures.figures(tmp_path / "all")
+    assert f["h1"] == figures.figures(tmp_path / "rl")["h1"]
+    assert f["skipped"] == [f"gaming/honest-{s} (a gaming run)" for s in range(3)]
+    runs, _ = figures.load(tmp_path / "all")
+    assert figures.rungs(runs) == figures.rungs([x for x in runs if "gaming" not in x[0]])
+    assert figures.union(runs, "n2", INIT) == (["rl-0", "rl-1", "rl-2"], ["a", "b"])
+    # by the directory, not its name
+    for o, g in (
+        ("runs/gaming/honest-0", True),
+        ("./runs/gaming/honest-0", True),
+        ("runs/gaming", True),
+        ("runs/rl", False),
+        ("runs/gaming-0", False),
+        ("runs/x/gaming/honest-0", False),
+    ):
+        assert grpo.gamed(rl()["config"] | {"out_dir": o}) is g
+
+
 def test_rft_row(tmp_path: Path):
     for d in ("all", "rl"):
         write(tmp_path / d, "base", base(NM))

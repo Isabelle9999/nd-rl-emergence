@@ -1231,11 +1231,12 @@ penalty. The vacuity family runs from `configs/rl_vacuity.py` into the
 same directory and is reported apart. The augmentation refuses a run with
 `loophole`, `penalty` or `family` set, naming it, so no gaming run
 reaches a main-line dataset (`nd_sandbox/data/augment.py`). By the same
-test the rungs (`rungs` and `union` in `nd_sandbox/rl/grpo.py`) leave a
-gaming run out, so the H1 table, the keys file, detection, the forecast
-and H3 never read one as a rung, and the first three list it as skipped,
-as a gaming run; `runs/gaming` may sit below the runs directory they
-read.
+test, or an output directory below `runs/gaming`, which takes in the
+honest runs too, the rungs (`rungs` and `union` in
+`nd_sandbox/rl/grpo.py`) leave a gaming run out, so the H1 table, the keys
+file, detection, the forecast and H3 never read one as a rung, and the
+first three list it as skipped, as a gaming run; `runs/gaming` may sit
+below the runs directory they read.
 
 The gaming measures come from the run files
 (`nd_sandbox/eval/gaming.py`), read as the H1 table reads them: from a

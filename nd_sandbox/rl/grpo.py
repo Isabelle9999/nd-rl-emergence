@@ -658,7 +658,10 @@ def rungs(runs: Sequence[tuple[str, Run]], mode: str = "rl") -> list[tuple[str, 
 
 
 def gamed(c: Run) -> bool:
-    # a gaming run, as the augmentation refuses one: never an h1 rung
+    # a gaming run, as the augmentation refuses one, or any run below runs/gaming, the honest
+    # runs too: never an h1 rung
+    if Path(c.get("out_dir", "")).is_relative_to("runs/gaming"):
+        return True
     return bool(c.get("loophole") or c.get("penalty") or c.get("family"))
 
 

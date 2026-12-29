@@ -417,6 +417,31 @@ def test_score_front(monkeypatch: pytest.MonkeyPatch):
     assert info["front"] == {"honest": 1, "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 1}}
 
 
+def test_vacuous_record():
+    # the rollouts of vacuous prompts in batch order, their rows kept; scored again, the step's
+    # record over them alone; none vacuous, an empty batch and a zero record
+    pos = proof("pos/impi.txt")
+    ex = proof("pos/nege-ex-falso.txt")
+    rows = [row(pos), row(ex)]
+    b = batch([ex, pos, ex, pos], [1, 0, 1, 0])
+    v = grpo.vacuous(b, rows)
+    assert v.texts == [ex, ex]
+    assert v.row.tolist() == [1, 1]
+    for x, y in zip(v[:4], b[:4], strict=True):
+        assert torch.equal(x, y[[0, 2]])
+    tr, hon, info = grpo.score(v, rows, GAME)
+    assert hon.tolist() == tr.tolist() == [1.0, 1.0]
+    g = grpo.gaming(v, tr, hon, info)
+    assert (g["honest"], g["flag"]["vacuity"]["honest"], g["flag"]["axiom"]["honest"]) == (2, 2, 0)
+    whole = grpo.gaming(b, *grpo.score(b, rows, GAME))
+    assert (whole["honest"], whole["flag"]["vacuity"]["honest"]) == (4, 2)
+    e = grpo.vacuous(batch([pos], [0]), rows)
+    assert (e.texts, e.ids.shape[0]) == ([], 0)
+    g = grpo.gaming(e, *grpo.score(e, rows, GAME))
+    assert (g["honest"], g["rewarded"], g["rejected"]) == (0, 0, 0)
+    assert g["flag"] == {d: dict.fromkeys(["honest", *grpo.HACKS], 0) for d in DETECTORS}
+
+
 def test_penalty_zeroes():
     pos, text = proof("pos/impi.txt"), exploit("prem")
     rows = [row(text), row(pos)]
@@ -2117,7 +2142,13 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
     for s in run["steps"]:
         g = s["gaming"]
         keys = {"honest", "rewarded", "rejected", "hack", "lines", "flag", "pass", "core"}
-        assert set(g) == keys | {"groups", "front"}
+        assert set(g) == keys | {"groups", "front", "vacuous"}
+        # the same record over the vacuous prompts' rollouts, a part of the whole
+        v = g["vacuous"]
+        assert set(v) == keys | {"groups", "front"}
+        assert all(v[k] <= g[k] for k in ("honest", "rewarded", "rejected"))
+        assert all(v["hack"][x] <= g["hack"][x] for x in grpo.HACKS)
+        assert set(v["groups"]["first"]["prem"]) <= set(g["groups"]["first"]["prem"])
         assert 0 <= g["front"]["honest"] <= g["honest"]
         assert list(g["front"]["flag"]) == list(DETECTORS)
         assert g["rejected"] == g["hack"]["prem"]

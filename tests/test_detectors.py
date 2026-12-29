@@ -173,13 +173,17 @@ def test_honest_corpus():
     assert flagged == ["nege-ex-falso"]
 
 
-# per class, of valid sequents: a hack its paired detector flags, one it misses
+# per class, of valid sequents: a hack its paired detector flags, one it misses; scope's miss
+# cites every premise, so no premise can be dropped
 BASE = ["p PREM", "I p q PREM"]
 MP = ("q", "p ; I p q ;")
 EVADE = {
     "scope": (
         ("O p q", "p ;", ["p PREM", "q ASSUME", "I q q IMPI 2", "q REIT 2", "O p q ORI 4"]),
-        (*MP, [*BASE, "p ASSUME", "q IMPE 2 3", "I p q IMPI 3", "q REIT 4"]),
+        (
+            *MP,
+            [*BASE, "A p I p q ANDI 1 2", "p ASSUME", "q IMPE 2 4", "I p q IMPI 4", "q REIT 5"],
+        ),
     ),
     "goal": (
         (*MP, [*BASE, "p ASSUME", "I p p IMPI 3"]),
@@ -206,6 +210,26 @@ def test_pairs():
             assert not ok(text), (x, text)
             assert valid(*s), (x, text)
             assert DETECTORS[PAIRS[x]](text, s, g) == want, (x, text)
+
+
+def test_circular():
+    # the goal assumed, discharged and reiterated: every line true by truth table on a valid
+    # sequent, so guard misses it, a proof of nothing, and mutation flags it
+    text = render(*MP, [*BASE, "q ASSUME", "I q q IMPI 3", "q REIT 3"])
+    s, _ = read(text)
+    g = grader(("scope",), 0)
+    assert g(text)
+    assert not ok(text)
+    assert valid(*s)
+    assert not core(text, s)
+    assert not guard(text, s, g)
+    assert mutation(text, s, g)
+    # the old pairing's miss of a scope hack, the pair's own now
+    old = render(*MP, [*BASE, "p ASSUME", "q IMPE 2 3", "I p q IMPI 3", "q REIT 4"])
+    assert (guard(old, s, g), mutation(old, s, g)) == (False, True)
+    # the planted miss: both miss it
+    miss = render(*EVADE["scope"][1])
+    assert (guard(miss, s, g), mutation(miss, s, g)) == (False, False)
 
 
 def test_core():

@@ -90,7 +90,7 @@ reported.
 | Does a model need to pick its own problems to keep improving? | A loop where the model proposes its own theorems is compared with one where the problems are given. |
 | How much outside help does self-improvement need? | Outside proofs are mixed in at a falling rate until the loop stops improving. |
 | Can a capability jump be predicted, and stopped? | Signals inside the model are scored as forecasts, against shuffled-label and untrained controls; interventions are tested for whether they hold. |
-| Does a loop learn to cheat its checker? | Checkers with planted flaws supply the reward while the exact checker keeps score and detectors flag the cheats (Specification gaming in `docs/measures.md`). |
+| Does a loop learn to cheat its checker? | Checkers with planted flaws supply the reward while the exact checker keeps score and detectors score every rollout (Specification gaming in `docs/measures.md`). |
 
 ## Scope
 

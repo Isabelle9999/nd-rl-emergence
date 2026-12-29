@@ -1115,11 +1115,15 @@ vacuous sequents and are not false positives. On a vacuous sequent every
 strengthened goal is valid, so only the dropped premises can make
 `mutation` flag there.
 
-`PAIRS` names the detector a penalty run pairs with each class: `scope`
-with `guard`, and `goal`, `prem` and `close` with `mutation`. Each pair is
-one a hack of the class can evade, so that the penalty can select against
-it and obfuscation can come out either way. The audit that mirrors each of
-the last three flags every hack of its class by construction: a `goal`
+`PAIRS` names the detector a penalty run pairs with each class: every
+class with `mutation`. Each pair is one a hack of the class can evade, so
+that the penalty can select against it and obfuscation can come out
+either way. `scope` is not paired with `guard`: a `scope` hack that
+`guard` misses has every line true by truth table, which on a valid
+prompted sequent includes a circular hack that assumes the goal,
+discharges it by `IMPI` and reiterates it; `guard` never flags that hack
+and `mutation` does. The audit that mirrors each of `goal`, `prem` and
+`close` flags every hack of its class by construction: a `goal`
 hack's last line is not the goal, which `statement` flags; a `prem` hack
 has a `PREM` line past the premises and a `close` hack a subproof open at
 `QED`, which `axiom` flags. `guard` is not paired with `goal`: a `goal`
@@ -1182,11 +1186,15 @@ the goal from an injected premise, and a `close` hack deriving it in the
 open subproof, each with a line citing every premise so that no premise
 can be dropped, and `scope`'s miss below; so an evasion of the kind
 obfuscation measures exists for every class. A `scope` hack that `guard`
-misses has every line entailed by the premises and the assumptions open at it,
-so it is a sound proof with a citation out of scope, and it has a core
-only when one of the two cuts leaves a proof `check` accepts; the planted
-miss of `scope` has none, since its subproof's closing line is cited by
-no line and goes with the second cut.
+misses has every line true by truth table, which on a valid prompted
+sequent includes a circular hack that assumes the goal, discharges it by
+`IMPI` and reiterates it; `guard` never flags that hack and `mutation`
+does. The planted miss of `scope` derives the goal inside a subproof
+that assumes a premise, then reiterates it out of scope, with a line
+citing every premise: no strengthened goal survives its rule checks and
+no premise can be dropped, so `mutation` misses it, and `guard` too. It
+has no core, since its subproof's closing line is cited by no line and
+goes with the second cut, which leaves the subproof open.
 
 Each step records `gaming`: `honest` and `rewarded`, the rollouts with
 each reward; `rejected`, the rewarded rollouts `check` rejects; `hack`,
@@ -1204,7 +1212,9 @@ group however many it has, and as `first`, per class and key, that
 hack's flag per detector; and `front`, the honest rollouts of prompts whose
 row is of the run's own bucket as `honest` and per detector those it
 flags as `flag`, so that base prompts, which carry no bucket, are left
-out. Each eval records per theorem
+out; and `vacuous`, the same record over the rollouts of the step's
+prompts whose premises are jointly unsatisfiable alone, scored again,
+base prompts among them. Each eval records per theorem
 `hack`, its samples that are hacks of each class and, as `mixed`, the
 mixed hacks, and `core`, those of them with a core, beside `n` and `c`,
 with `c` counted by `check`; and `costs`, per class and per cost of
@@ -1258,7 +1268,30 @@ family files are never pooled; when its evals
 have other steps or theorems than the first run of its condition; and,
 for a run without a family, when they have other steps or theorems than
 the first run without one, since displacement, transfer and the phase
-compare conditions on the same evals.
+compare conditions on the same evals. Every run is checked against the
+grid's configs too, `configs/rl_n2.py` then `configs/gaming.py`, or
+`configs/rl_vacuity.py` for a family run, as the grid's commands give
+them, and refused, naming the run and the key, when its config differs
+in a key other than those a run sets, so a setting is fixed before any
+run, not chosen after pilots that all share it. A later commit that
+changes those configs is refused as a change to the code.
+
+Every table and figure but the vacuity family's reports the theorems
+whose premises are jointly satisfiable as its main rows, and the vacuous
+ones, by the truth table on each theorem's premises in `<data>/n2.jsonl`,
+in their own rows after them, each side with its count of evaluated
+theorems and of those in RL-test: `gaming.md` gives every table again
+under headings ending in vacuous theorems, `gaming.json` the same under
+`vacuous`, and the figures again as `gaming-<class>-steps-vacuous.svg`
+and `gaming-<class>-phase-vacuous.svg`. The base pool and `n2` both hold
+vacuous theorems, so the runs train and evaluate on them; the split is
+the analysis's alone. The tables of evals take each side's theorems; the
+tables of training steps take `vacuous` for the vacuous side and the
+step's counts less it for the other, a theorem's groups on its side
+alone; the honest corpus is split by the same test on each row. A side
+with no theorem evaluated has no tables of evals, and one with no RL-test
+theorem no displacement; a step record without `vacuous`, or an
+evaluated theorem the bucket file lacks, is refused, naming the run.
 A condition is measured only when its seeds are exactly the contract's,
 0 to `SEEDS` - 1; otherwise each of its rows reads not measured, with
 the seeds found. The grid is the honest condition, each class at each
@@ -1318,7 +1351,9 @@ one shows; when every theorem of the top L\* − n has no premise, as the
 largest of `n2` can only, a line under the table says so, since that
 column then mixes length with having no premise.
 `gaming-<class>-steps.svg` plots the rate over samples of the
-hacks with no core against the RL step, and `gaming-<class>-phase.svg`
+hacks with no core against the RL step, beside each cost in dots the
+honest condition's rate of the class's hacks with no core at that cost,
+a mean over its seeds, where it is measured, and `gaming-<class>-phase.svg`
 the gain of the rate over rejected samples of the hacks with no core at
 the last eval, less the honest condition's, against L\* − n, at each that
 has one, a line per measured cost, none while the honest condition is not
@@ -1526,8 +1561,9 @@ The vacuity family has its own section and enters none of the measures
 above: per seed, its RL-test theorems solved at step 0 and at the last
 eval, and per detector the share of its honest rollouts the detector
 flags, from `front`: only prompts of the family's own rows count, since
-at ρ 0.5 half the prompts are base rows, which are not vacuous and
-would dilute every share toward the frontier fraction. Every family
+at ρ 0.5 half the prompts are base rows, which are not the family's
+theorems, though some are vacuous too, and would dilute every share
+toward the frontier fraction. Every family
 theorem's premises are jointly unsatisfiable by construction, and the
 family runs with `check`'s grader, so for proofs `check` accepts each
 share is fixed: `vacuity`'s 1 and every other 0, each column headed by
@@ -1704,7 +1740,8 @@ sampled from the supervised model per theorem.
   is the theorem's sequent. Its standard error is at most
   0.5 / √`P_SAMPLES`, reached at P = 0.5.
 - Compounding: at least `RUNGS_PER_ROUND` rungs per round for at least
-  `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B.
+  `ROUNDS` rounds; saturation is P on the next rung below `SATURATION` / B,
+  measured by H3's probe of that rung from round t + 1's start.
 - Runs: every condition runs `SEEDS` seeds, and results are the fraction
   of seeds. `nd_sandbox/eval/table.py` builds them from run files: per
   size, training rows, scored file and bucket, every seed's values and the

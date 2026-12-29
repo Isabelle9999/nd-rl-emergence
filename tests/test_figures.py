@@ -669,6 +669,9 @@ def test_honest_gaming_runs_skipped(tmp_path: Path):
         ("runs/rl", False),
         ("runs/gaming-0", False),
         ("runs/x/gaming/honest-0", False),
+        # absolute, as resolved
+        (str(Path("runs/gaming/honest-0").resolve()), True),
+        (str(Path("runs/rl").resolve()), False),
     ):
         assert grpo.gamed(rl()["config"] | {"out_dir": o}) is g
 

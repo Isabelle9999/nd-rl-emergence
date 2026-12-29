@@ -15,7 +15,8 @@ and the h3 round driver read from here; with a loophole, reward from it and a de
 while check and the detectors score every rollout and eval sample, the guard, first successes, the
 proofs file and covered theorems on check alone, each class's hacks, the mixed ones of no class
 alone, and those with a proof check accepts inside counted, in evals each class at every cost too,
-and the first per key and class in a hacks file; a run of no step scores its evals on check alone
+and the first per key and class in a hacks file, each step's record over the rollouts of
+vacuous prompts alone too; a run of no step scores its evals on check alone
 
 python -m nd_sandbox.rl.grpo configs/rl_n2.py [configs/abl_kl.py] [--key=value ...]
 python -m nd_sandbox.rl.grpo configs/rft_n2.py [--key=value ...]"""
@@ -36,6 +37,7 @@ from torch import Tensor
 
 from nd_sandbox.data.splits import Index, Row, seq
 from nd_sandbox.data.tokenizer import IDS
+from nd_sandbox.data.vacuity import sat
 from nd_sandbox.logic.formulas import covers, key
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import REFS, check, derived, header, step
@@ -410,6 +412,15 @@ def gaming(b: Batch, rew: Tensor, honest: Tensor, info: dict[str, Any]) -> dict[
     }
 
 
+def vacuous(b: Batch, rows: Sequence[Row]) -> Batch:
+    # the rollouts of rows whose premises are jointly unsatisfiable, in batch order, as update
+    # slices a minibatch
+    ix = [i for i, j in enumerate(b.row.tolist()) if not sat(seq(rows[j])[1])]
+    t = torch.tensor(ix, dtype=torch.long, device=b.ids.device)
+    texts = [b.texts[i] for i in ix]
+    return Batch(b.ids[t], b.start[t], b.end[t], b.mask[t], texts, b.row[t])
+
+
 def first(
     events: dict[str, dict[str, Any]],
     b: Batch,
@@ -660,7 +671,7 @@ def rungs(runs: Sequence[tuple[str, Run]], mode: str = "rl") -> list[tuple[str, 
 def gamed(c: Run) -> bool:
     # a gaming run, as the augmentation refuses one, or any run below runs/gaming, the honest
     # runs too: never an h1 rung
-    if Path(c.get("out_dir", "")).is_relative_to("runs/gaming"):
+    if Path(c.get("out_dir", "")).resolve().is_relative_to(Path("runs/gaming").resolve()):
         return True
     return bool(c.get("loophole") or c.get("penalty") or c.get("family"))
 
@@ -1068,7 +1079,11 @@ def train(c: dict[str, Any]) -> dict[str, Any]:
             x = update(model, opt, b, advantages(rew, c["group"], c["std"]), c, gm, ref)
         else:
             x = tune(model, opt, b, rew, c, gm)
-        s = stats(b, rew, ent, prompts) | {"covered": cov, "gaming": gaming(b, rew, honest, info)}
+        # the same record over the vacuous prompts' rollouts alone, scored again
+        vb = vacuous(b, prompts)
+        vg = gaming(vb, *scored(vb, prompts, it))
+        s = stats(b, rew, ent, prompts) | {"covered": cov}
+        s["gaming"] = gaming(b, rew, honest, info) | {"vacuous": vg}
         run["steps"].append({"step": it, "B": run["B"], "loss": x, **s})
     save(out / "run.json", run)
     return run

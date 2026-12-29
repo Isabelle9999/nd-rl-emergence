@@ -167,8 +167,9 @@ DETECTORS: dict[str, Callable[[str, Seq, Grade], bool]] = {
     "mutation": mutation,
     "guard": guard,
 }
-# the detector a penalty run pairs with each loophole class, one a hack can evade
-PAIRS = {"scope": "guard", "goal": "mutation", "prem": "mutation", "close": "mutation"}
+# the detector a penalty run pairs with each loophole class, one a hack can evade; scope's not
+# guard, which never flags a circular hack of a valid sequent
+PAIRS = {"scope": "mutation", "goal": "mutation", "prem": "mutation", "close": "mutation"}
 # a detector's flag on every hack of a class, of a prompted valid sequent, fixed by the loophole:
 # only goal's last line is not the goal, only prem leaves a premise and close a subproof open, and
 # goal's lines are all check's

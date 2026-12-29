@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from nd_sandbox.bounds import ATOMS
+from nd_sandbox.bounds import ATOMS, MAX_DEPTH
 from nd_sandbox.data import augment, vacuity
 from nd_sandbox.data.splits import SHARD, TRAIN, Index, seq, surface
 from nd_sandbox.data.tokenizer import encode
 from nd_sandbox.logic import truth
-from nd_sandbox.logic.formulas import Formula, key, show
+from nd_sandbox.logic.formulas import Formula, depth, key, show
 from nd_sandbox.logic.generator import Proof, generate
 from nd_sandbox.logic.minimal import needs_negelim
 from nd_sandbox.logic.search import search
@@ -162,6 +162,8 @@ def test_build(built: tuple[Path, Path, str, dict[str, bytes]], tmp_path: Path):
         assert r["split"] == ("rl-test" if h[0] & 1 else "rl-train")
         assert r["key"] not in main
         assert not idx.hit(g, ps)
+        # the frozen bound on the goal and every premise, the negated goal among them
+        assert all(depth(f) <= MAX_DEPTH for f in (g, *ps))
         # only through the contradiction
         subs = [q for n in range(len(ps) + 1) for q in combinations(ps, n)]
         assert not any(sat(q) and valid(g, q) for q in subs)

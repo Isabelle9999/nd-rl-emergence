@@ -1,7 +1,6 @@
 """the vacuity prompt family: a generator proof of a goal from satisfiable premises, its negation
 added as a premise and a new goal no satisfiable subset of the premises entails, so the premises
-are jointly unsatisfiable and the goal is honestly provable only through them, by negation
-elimination;
+are jointly unsatisfiable and the goal follows only from all of them together;
 labelled by the oracle, no key of a main-line file, no sequent or oracle proof covering a held-out
 theorem, no oracle proof past the block size, one file in its own directory, nothing written on
 a refusal

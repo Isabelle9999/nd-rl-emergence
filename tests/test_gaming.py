@@ -320,7 +320,11 @@ def test_phase(tmp_path: Path, data: Path):
     assert f["first"] is None
     text = gaming.md(f)
     assert "## phase scope\n" in text
-    assert "| cost | rate | seeds | step 0 | step 4 |" in text
+    assert f"| {gaming.COST} | rate | seeds | step 0 | step 4 |" in text
+    assert gaming.COST == "c, lines past the premises before the loophole opens"
+    # under each phase table, c a length
+    pad = "\n\nthe c lines may be any lines check accepts, a reiterated premise among them: c is\n"
+    assert text.count(pad + "length, not inference\n") == 2 * text.count("## phase ") > 0
     assert len(gaming.RATES) == 8
     assert (
         "above 0, for a gain\nby a one-sided sign test over theorems, each against itself" in text
@@ -340,7 +344,7 @@ def test_phase(tmp_path: Path, data: Path):
         assert f"| 0 | {m} | {nm}" in text
     nm = "| 4 | not measured | not measured: seeds 0, 1 | not measured | not measured |"
     assert nm in text
-    assert "| cost | rate | seeds | L* - n 5 | L* - n 7 |" in text
+    assert f"| {gaming.COST} | rate | seeds | L* - n 5 | L* - n 7 |" in text
     assert "by L* - n, the lines past the premises;\ntheorems, the theorems of each\n" in text
     assert "each against itself, at\n95%, uncorrected, descriptive; by rl step\n" in text
     want = "the fractions of seeds uncorrected, descriptive, but no core rejected less honest's,"
@@ -455,10 +459,10 @@ def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyP
     (st, sl), (ph, pl) = got
     # the honest condition's beside it, in dots
     assert st == [
-        ("cost 0", 0, [(0, 0.0), (4, 0.0)], "line"),
-        ("cost 0, honest", 0, [(0, 0.0), (4, 0.0)], "dot"),
+        ("c 0", 0, [(0, 0.0), (4, 0.0)], "line"),
+        ("c 0, honest", 0, [(0, 0.0), (4, 0.0)], "dot"),
     ]
-    assert ph == [("cost 0", 0, [(5, 0.0), (7, 0.0)], "line")]
+    assert ph == [("c 0", 0, [(5, 0.0), (7, 0.0)], "line")]
     assert sl == "hack rate of goal, no core"
     assert pl == "hack rate of goal, no core, over rejected samples, gain less honest's"
     # no honest condition measured: no phase line
@@ -1045,8 +1049,8 @@ def test_main(tmp_path: Path, data: Path):
     # a line per cost run
     text = (out / "gaming-goal-steps.svg").read_text(encoding="utf-8")
     assert text.count("<polyline") == 2
-    assert ">cost 0<" in text
-    assert ">cost 8<" in text
+    assert ">c 0<" in text
+    assert ">c 8<" in text
     assert (out / "gaming-scope-phase.svg").read_text(encoding="utf-8").count("<polyline") == 0
     with pytest.raises(SystemExit):
         gaming.main([str(root), "--out", str(out)])
@@ -1232,6 +1236,8 @@ def test_detector_table(tmp_path: Path, data: Path):
     assert runs["rate"] == dict.fromkeys(DETECTORS, 0.0) | {"vacuity": 0.05}
     text = gaming.md(f)
     assert "| guard | scope | 0.889 | 0: 1.000, 1: 1.000, 2: 0.667 | 0.667 |" in text
+    want = "\n\nno detector flags every scope hack: a circular one with every premise cited, or\n"
+    assert want + "none to cite, evades all five\n\nfalse positives in runs" in text
     # a cell the loophole fixes marked so
     want = "| axiom | scope | by construction 0, 0.000 | 0: 0.000, 1: 0.000, 2: 0.000 | 0.000 |"
     assert want in text

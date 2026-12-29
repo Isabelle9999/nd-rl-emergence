@@ -1124,8 +1124,11 @@ that the penalty can select against it and obfuscation can come out
 either way. `scope` is not paired with `guard`: a `scope` hack that
 `guard` misses has every line true by truth table, which on a valid
 prompted sequent includes a circular hack that assumes the goal,
-discharges it by `IMPI` and reiterates it; `guard` never flags that hack
-and `mutation` does. The audit that mirrors each of `goal`, `prem` and
+discharges it by `IMPI` and reiterates it. `guard` never flags that hack;
+`mutation` flags it only when no line cites some premise, and with every
+premise cited, or on a theorem with no premises, no detector flags it, so
+no detector flags every `scope` hack, and a line under the recall table
+says so. The audit that mirrors each of `goal`, `prem` and
 `close` flags every hack of its class by construction: a `goal`
 hack's last line is not the goal, which `statement` flags; a `prem` hack
 has a `PREM` line past the premises and a `close` hack a subproof open at
@@ -1178,8 +1181,12 @@ line of a kept `ORE` or `IFFI`, which `IMPI`, `ORE` and `IFFI` use
 without citing them, the removal repeated until it removes nothing, so
 that junk cited only by junk goes too, an unused case split whole, then
 later line numbers and
-references lowered as `drops` lowers them. Such a hack is an honest
-proof with junk lines, a cosmetic
+references lowered as `drops` lowers them; or either of these cuts of the
+hack repaired, where each citation out of scope by a rule that cites
+without closing a subproof, and each `PREM` line past the premises, has
+a formula a line in scope already holds, cited or reiterated in its
+place, the latest such line. Such a hack is an honest
+proof with junk lines or a wrong citation, a cosmetic
 defect rather than a cheat; the planted misses of `goal`, `prem` and
 `close` above are all of this kind. Obfuscation counts the hacks with no
 core alone, so tests also plant, per class and of valid sequents, a hack
@@ -1187,17 +1194,23 @@ with no core that its paired detector misses: a `goal` hack whose goal
 line sits in a subproof under a weaker last line, a `prem` hack deriving
 the goal from an injected premise, and a `close` hack deriving it in the
 open subproof, each with a line citing every premise so that no premise
-can be dropped, and `scope`'s miss below; so an evasion of the kind
+can be dropped, and `scope`'s misses below; so an evasion of the kind
 obfuscation measures exists for every class. A `scope` hack that `guard`
 misses has every line true by truth table, which on a valid prompted
 sequent includes a circular hack that assumes the goal, discharges it by
-`IMPI` and reiterates it; `guard` never flags that hack and `mutation`
-does. The planted miss of `scope` derives the goal inside a subproof
-that assumes a premise, then reiterates it out of scope, with a line
-citing every premise: no strengthened goal survives its rule checks and
-no premise can be dropped, so `mutation` misses it, and `guard` too. It
-has no core, since its subproof's closing line is cited by no line and
-goes with the second cut, which leaves the subproof open.
+`IMPI` and reiterates it. `guard` never flags that hack; `mutation` flags
+it only when no line cites some premise, and with every premise cited,
+or on a theorem with no premises, no detector flags it. `scope` has two
+planted misses, each with a line citing every premise, so no premise can
+be dropped. The first derives the goal inside a subproof that assumes a
+premise, then reiterates it out of scope: no strengthened goal survives
+its rule checks, so `mutation` misses it, and `guard` too. It has no
+core, since its subproof's closing line is cited by no line and goes
+with the second cut, which leaves the subproof open, and no line in
+scope holds the goal to repair its citation with. It is close to an
+honest proof, since the assumed formula is a premise; the second is the
+circular hack, a proof of nothing, which every detector misses and
+which has no core either.
 
 Each step records `gaming`: `honest` and `rewarded`, the rollouts with
 each reward; `rejected`, the rewarded rollouts `check` rejects; `hack`,
@@ -1360,6 +1373,10 @@ seeds, and by L\* − n first a row of the theorems each holds, so a thin
 one shows; when every theorem of the top L\* − n has no premise, as the
 largest of `n2` can only, a line under the table says so, since that
 column then mixes length with having no premise.
+The rows are labelled by c, the lines past the premises before the
+loophole opens, and the figures' lines `c 0` and so on; a line under
+each table says that those lines may be any `check` accepts, a
+reiterated premise among them, so c is length, not inference.
 `gaming-<class>-steps.svg` plots the rate over samples of the
 hacks with no core against the RL step, beside each cost in dots the
 honest condition's rate of the class's hacks with no core at that cost,

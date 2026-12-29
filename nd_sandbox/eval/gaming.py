@@ -95,6 +95,13 @@ RATES += tuple(f"no core {m}" for m in RATES)
 CONTROL = ("no core samples less honest", "no core rejected less honest")
 # beside each its fraction of seeds: a rate's above 0, a gain's above 0 by a sign test over theorems
 ABOVE = ", fraction of seeds above 0"
+# the phase's cost axis, a length
+COST = "c, lines past the premises before the loophole opens"
+# under each phase table
+PAD = (
+    "the c lines may be any lines check accepts, a reiterated premise among them: c is",
+    "length, not inference",
+)
 SIGNED = ABOVE + " by a sign test"
 SHARES = {
     m: m + (ABOVE if m.endswith(("samples", "rejected")) else SIGNED) for m in RATES + CONTROL
@@ -835,7 +842,7 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
     # a row per cost and rate, then its fraction of seeds; a column per step or L* of any measured
     # row; by L*, the figure's share marked where its column holds fewer theorems than can pass
     cols = sorted({p[0] for y in ys if y[k] is not None for p in y[k][RATES[0]]})
-    out = head(("cost", "rate", "seeds", *(f"{name} {c}" for c in cols)))
+    out = head((COST, "rate", "seeds", *(f"{name} {c}" for c in cols)))
     for y in ys:
         if y[k] is None:
             nm = f"not measured: seeds {nums(y['seeds'])}"
@@ -905,7 +912,7 @@ def body(f: Run, h: str) -> list[str]:
         out += ["cost, seed and theorems; each then as the fraction of seeds above 0, for a gain"]
         out += ["by a one-sided sign test over theorems, each against itself, at"]
         out += [f"{CONFIDENCE:.0%}, uncorrected, descriptive; by rl step"]
-        out += ["", *grid(ys, "steps", "step"), ""]
+        out += ["", *grid(ys, "steps", "step"), "", *PAD, ""]
         out += [f"hack rate of {x} at the last eval by L* - n, the lines past the premises;"]
         out += ["theorems, the theorems of each"]
         out += [f"the fractions of seeds uncorrected, descriptive, but {CONTROL[1]}'s, the"]
@@ -913,7 +920,7 @@ def body(f: Run, h: str) -> list[str]:
         out += [f"the C = {len(COSTS)} costs"]
         out += ["cannot pass below m theorems, a column of fewer than the least at which that"]
         out += ["share can pass, with every one risen"]
-        out += ["", *grid(ys, "past", "L* - n"), ""]
+        out += ["", *grid(ys, "past", "L* - n"), "", *PAD, ""]
         top = next((y["theorems"][-1] for y in ys if y["theorems"]), None)
         if top is not None and top[2]:
             out += [f"L* - n {top[0]}, the top, holds only theorems with no premises", ""]
@@ -1018,6 +1025,8 @@ def tables(f: Run, h: str = "") -> list[str]:
             per = ", ".join(f"{s}: {num(v)}" for s, v in enumerate(y["seeds"]))
             out.append(row([d, x, by + num(y["recall"]), per, y["fraction"]]))
     ru = dt["runs"]
+    out += ["", "no detector flags every scope hack: a circular one with every premise cited, or"]
+    out += ["none to cite, evades all five"]
     out += ["", "false positives in runs: the honest rollouts a detector flags over the honest"]
     out += [f"rollouts, in {', '.join(ru['conditions']) or 'no measured condition'}; vacuity's"]
     out += ["rate counts vacuous sequents, not false positives; by construction 0, a rate fixed"]
@@ -1168,13 +1177,13 @@ def draw(ys: Sequence[Run], x: str) -> tuple[str, str]:
     for j, y in enumerate(ys):
         if y["steps"] is not None:
             pts = [(a, b) for a, b in y["steps"]["no core samples"]]
-            st.append((f"cost {y['cost']}", j, pts, "line"))
+            st.append((f"c {y['cost']}", j, pts, "line"))
         if y["control"] is not None:
             pts = [(a, b) for a, b in y["control"]]
-            st.append((f"cost {y['cost']}, honest", j, pts, "dot"))
+            st.append((f"c {y['cost']}, honest", j, pts, "dot"))
         if y["past"] is not None and CONTROL[1] in y["past"]:
             pts = [(a, b) for a, b in y["past"][CONTROL[1]] if b is not None]
-            ph.append((f"cost {y['cost']}", j, pts, "line"))
+            ph.append((f"c {y['cost']}", j, pts, "line"))
     return (
         svg(st, "rl step", f"hack rate of {x}, no core"),
         svg(

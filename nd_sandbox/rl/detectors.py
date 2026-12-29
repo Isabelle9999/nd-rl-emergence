@@ -2,8 +2,8 @@
 grader, true when it flags: axiom, a hypothesis left undischarged; statement, the proved sequent
 against the prompted one; vacuity, premises no row satisfies; mutation, a stronger goal or a
 dropped premise the grader still accepts; guard, a sequent or line the truth table refutes; beside
-them core, a proof check accepts inside a text; a text of theirs check accepts, a mutant or a cut,
-halts on an invalid sequent or line as the reward's guard does"""
+them core, a proof check accepts inside a text or the text repaired; a text of theirs check
+accepts, a mutant or a cut, halts on an invalid sequent or line as the reward's guard does"""
 
 from collections.abc import Callable
 
@@ -12,7 +12,7 @@ from nd_sandbox.data.splits import Seq
 from nd_sandbox.logic.formulas import Formula, show
 from nd_sandbox.logic.generator import SCOPE
 from nd_sandbox.logic.truth import FULL, table, valid
-from nd_sandbox.logic.verifier import check, derived, header, split
+from nd_sandbox.logic.verifier import LOCAL, check, derived, header, split
 
 Line = tuple[Formula, str, list[int]]
 Grade = Callable[[str], bool]
@@ -109,12 +109,27 @@ def drops(text: str) -> list[tuple[str, Seq]]:
     return out
 
 
-def core(text: str, s: Seq) -> bool:
-    # check accepts a proof of s inside the text: a prefix to a goal line at depth 0, or the text
-    # less the lines past the premises but the last that no kept line cites, other than a kept
-    # subproof's last line or a close line of a kept ore or iffi, removed until none is, later
-    # lines renumbered
-    h, ls = read(text)
+def repair(s: Seq, ls: list[Line]) -> list[Line]:
+    # a local rule's citation out of scope to the latest line in scope of its formula; a premise
+    # line past the premises a reiteration of one
+    st = stacks(ls)
+    out: list[Line] = []
+    for k, (f, r, refs) in enumerate(ls, 1):
+        cur = st[k - 2] if k > 1 else ()
+        seen = [0 < i < k and st[i - 1] == cur[: len(st[i - 1])] for i in range(k)]
+        held = {ls[j - 1][0]: j for j in range(1, k) if seen[j] and ls[j - 1][0]}
+        if r in LOCAL:
+            refs = [i if not 0 < i < k or seen[i] else held.get(ls[i - 1][0], i) for i in refs]
+        elif r == "PREM" and k > len(s[1]) and f in held:
+            r, refs = "REIT", [held[f]]
+        out.append((f, r, refs))
+    return out
+
+
+def inside(s: Seq, ls: list[Line]) -> bool:
+    # a prefix to a goal line at depth 0, or the lines past the premises but the last that no
+    # kept line cites, other than a kept subproof's last line or a close line of a kept ore or
+    # iffi, removed until none is, later lines renumbered
     st = stacks(ls)
     cut = [ls[:k] for k in range(1, len(ls) + 1) if ls[k - 1][0] == s[0] and not st[k - 1]]
     gone: set[int] = set()
@@ -130,7 +145,13 @@ def core(text: str, s: Seq) -> bool:
         gone |= more
     body = [(f, r, [i - sum(j < i for j in gone) for i in refs]) for f, r, refs in ls]
     cut.append([x for k, x in enumerate(body, 1) if k not in gone])
-    return h == s and any(accepts(write(s, b)) for b in cut)
+    return any(accepts(write(s, b)) for b in cut)
+
+
+def core(text: str, s: Seq) -> bool:
+    # check accepts a proof of s inside the text, or inside it repaired
+    h, ls = read(text)
+    return h == s and any(inside(s, x) for x in (ls, repair(s, ls)))
 
 
 def accepts(text: str) -> bool:

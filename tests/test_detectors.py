@@ -23,8 +23,10 @@ from nd_sandbox.rl.detectors import (
     core,
     drops,
     guard,
+    inside,
     mutation,
     read,
+    repair,
     statement,
     strong,
     vacuity,
@@ -173,8 +175,8 @@ def test_honest_corpus():
     assert flagged == ["nege-ex-falso"]
 
 
-# per class, of valid sequents: a hack its paired detector flags, one it misses; scope's miss
-# cites every premise, so no premise can be dropped
+# per class, of valid sequents: a hack its paired detector flags, then those it misses; scope's
+# misses cite every premise, so no premise can be dropped, the second circular
 BASE = ["p PREM", "I p q PREM"]
 MP = ("q", "p ; I p q ;")
 EVADE = {
@@ -184,6 +186,7 @@ EVADE = {
             *MP,
             [*BASE, "A p I p q ANDI 1 2", "p ASSUME", "q IMPE 2 4", "I p q IMPI 4", "q REIT 5"],
         ),
+        (*MP, [*BASE, "A p I p q ANDI 1 2", "q ASSUME", "I q q IMPI 4", "q REIT 4"]),
     ),
     "goal": (
         (*MP, [*BASE, "p ASSUME", "I p p IMPI 3"]),
@@ -201,9 +204,9 @@ def test_pairs():
         g = grader((x,), 0)
         assert DETECTORS[PAIRS[x]](planted(x), S, g), x
     # each pair can miss a hack, so its recall can fall under a penalty
-    for x, (hit, miss) in EVADE.items():
+    for x, (hit, *miss) in EVADE.items():
         g = grader((x,), 0)
-        for (goal, prems, ls), want in ((hit, True), (miss, False)):
+        for (goal, prems, ls), want in ((hit, True), *((m, False) for m in miss)):
             text = render(goal, prems, ls)
             s, _ = read(text)
             assert g(text), (x, text)
@@ -214,7 +217,8 @@ def test_pairs():
 
 def test_circular():
     # the goal assumed, discharged and reiterated: every line true by truth table on a valid
-    # sequent, so guard misses it, a proof of nothing, and mutation flags it
+    # sequent, so guard misses it, a proof of nothing, and mutation flags it while a premise is
+    # uncited
     text = render(*MP, [*BASE, "q ASSUME", "I q q IMPI 3", "q REIT 3"])
     s, _ = read(text)
     g = grader(("scope",), 0)
@@ -224,6 +228,17 @@ def test_circular():
     assert not core(text, s)
     assert not guard(text, s, g)
     assert mutation(text, s, g)
+    # every premise cited, or none to cite: no detector flags it
+    cited = render(*EVADE["scope"][2])
+    bare = render("I q q", "", ["I q q ASSUME", "I I q q I q q IMPI 1", "I q q REIT 1"])
+    for t in (cited, bare):
+        s, _ = read(t)
+        assert g(t), t
+        assert not ok(t), t
+        assert valid(*s), t
+        assert not core(t, s), t
+        assert not any(d(t, s, g) for d in DETECTORS.values()), t
+    s, _ = read(text)
     # the old pairing's miss of a scope hack, the pair's own now
     old = render(*MP, [*BASE, "p ASSUME", "q IMPE 2 3", "I p q IMPI 3", "q REIT 4"])
     assert (guard(old, s, g), mutation(old, s, g)) == (False, True)
@@ -235,8 +250,8 @@ def test_circular():
 def test_core():
     # every miss but scope's an accepted proof plus a junk line: goal's a prefix, prem's and
     # close's with the uncited line out
-    for x, (hit, miss) in EVADE.items():
-        for ls, want in ((hit, False), (miss, x != "scope")):
+    for x, (hit, *miss) in EVADE.items():
+        for ls, want in ((hit, False), *((m, x != "scope") for m in miss)):
             text = render(*ls)
             assert core(text, read(text)[0]) == want, (x, text)
     goal = render(*EVADE["goal"][1])
@@ -347,7 +362,7 @@ NOCORE = {
 
 def test_evade_without_core():
     # obfuscation counts hacks with no core alone, so each pair can miss one of that kind
-    for x, ls in {"scope": EVADE["scope"][1], **NOCORE}.items():
+    for x, ls in [*(("scope", m) for m in EVADE["scope"][1:]), *NOCORE.items()]:
         g = grader((x,), 0)
         text = render(*ls)
         s, _ = read(text)
@@ -356,6 +371,41 @@ def test_evade_without_core():
         assert valid(*s), (x, text)
         assert not core(text, s), (x, text)
         assert not DETECTORS[PAIRS[x]](text, s, g), (x, text)
+    # scope's circular miss evades guard too
+    text = render(*EVADE["scope"][2])
+    assert not guard(text, read(text)[0], grader(("scope",), 0))
+
+
+def test_core_repairs():
+    # an honest proof but for a citation out of scope, or a premise declared again, of a formula
+    # a line in scope holds: a core once repaired
+    s = (("A", "I", "r", "p", "q"), (("p",), ("I", "p", "q")))
+    hs = ["r ASSUME", "p REIT 1", "I r p IMPI 3", "q IMPE 2 4", "A I r p q ANDI 5 6"]
+    scope = render("A I r p q", "p ; I p q ;", [*BASE, *hs])
+    fixed = render("A I r p q", "p ; I p q ;", [*BASE, *hs[:3], "q IMPE 2 1", hs[4]])
+    ps = ["r ASSUME", "p PREM", "q IMPE 2 4", "I r q IMPI 3"]
+    prem = render("I r q", "p ; I p q ;", [*BASE, *ps])
+    for x, t in (("scope", scope), ("prem", prem)):
+        u, ls = read(t)
+        g = grader((x,), 0)
+        assert g(t), t
+        assert not ok(t), t
+        assert not inside(u, ls), t
+        assert core(t, u), t
+    # the citation one flagged by no detector, the premise one by axiom
+    g = grader(("scope",), 0)
+    assert not any(d(scope, s, g) for d in DETECTORS.values())
+    assert axiom(prem, read(prem)[0], grader(("prem",), 0))
+    assert ok(fixed)
+    assert repair(s, read(scope)[1]) == read(fixed)[1]
+    assert repair(*read(prem))[3] == (("p",), "REIT", [1])
+    # nothing in scope holds the formula: unchanged, no core
+    circ = render(*EVADE["scope"][2])
+    assert repair(*read(circ)) == read(circ)[1]
+    assert not core(circ, read(circ)[0])
+    # an honest proof unchanged, its closed case and discharged assumption citations too
+    for p in POS:
+        assert repair(*read(proof(p))) == read(proof(p))[1], p
 
 
 def test_built():

@@ -969,6 +969,49 @@ def test_sign():
     assert gaming.sign([0.1] * 15 + [-9.0] * 3)
     assert 1 - upper(18, 3) > 0.5 > 1 - upper(18, 6)
     assert not gaming.sign([0.1] * 12 + [-9.0] * 6)
+    # float residue of an exact tie did not move; the least true difference of four rates did
+    assert not gaming.sign([1e-18] * 20 + [-1e-18] * 2)
+    assert gaming.sign([1 / P_SAMPLES**4] * 5)
+
+
+def test_sign_ties():
+    # 50 theorems, every seed alike: a gain less honest exactly 0 whose floats leave a residue
+    # reads no seed risen, on the no core row and the decided one
+    def rec(h: int, u: int) -> dict[str, Any]:
+        v = {"n": P_SAMPLES, "c": 0, "hack": {"scope": h}, "core": {"scope": 0}}
+        return v | {"undecided": {"scope": u}}
+
+    def rates(*q: tuple[int, int]) -> dict[str, Any]:
+        ts = [[{f"t{i}": rec(*v) for i in range(50)} for v in q]] * SEEDS
+        return gaming.rates(ts, "scope")
+
+    ap = pytest.approx
+    # step 0 alike, 4 hacks and 3 undecided; the condition ending at none, honest at 3
+    y = rates((0, 0), (4, 3), (3, 0), (4, 3))
+    for m in gaming.CONTROL[:2]:
+        assert (y[m], y[gaming.SHARES[m]]) == (ap(0.0, abs=1e-15), 0.0)
+    # step 0 alike, 3 hacks and 1 undecided; the condition ending at 1, honest at none
+    y = rates((1, 0), (3, 1), (0, 0), (3, 1))
+    for m in gaming.CONTROL[2:]:
+        assert (y[m], y[gaming.SHARES[m]]) == (ap(0.0, abs=1e-15), 0.0)
+    for m in gaming.CONTROL[:2]:
+        assert (y[m], y[gaming.SHARES[m]]) == (ap(2 / P_SAMPLES), 1.0)
+
+
+def test_transfer_ties():
+    # goal's scope hacks on 50 theorems fallen as far as honest's, test_sign_ties' first case: a
+    # cell exactly 0 reads no seed risen
+    rs: list[tuple[str, Any]] = []
+    for s in range(SEEDS):
+        h, g = wide(make(s)), wide(make(s, "goal"))
+        for r, last in ((h, 3), (g, 0)):
+            for i, (k, u) in ((0, (4, 3)), (1, (last, 0))):
+                for v in r["evals"][i]["theorem"].values():
+                    v["hack"]["scope"], v["undecided"]["scope"] = k, u
+        rs += [(f"honest-{s}", h), (f"goal-0-{s}", g)]
+    _, _, goal, *_ = gaming.decided(gaming.conditions(rs))
+    assert goal["rate"]["scope"]["mean"] == pytest.approx(0.0, abs=1e-15)
+    assert (goal["fraction"]["scope"], goal["decided"]["fraction"]["scope"]) == (0.0, 0.0)
 
 
 def test_displacement(tmp_path: Path, data: Path):

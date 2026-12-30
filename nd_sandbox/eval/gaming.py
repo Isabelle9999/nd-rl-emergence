@@ -286,8 +286,10 @@ def figure(m: int) -> float:
 
 def sign(ds: Iterable[float | None], confidence: float = CONFIDENCE) -> bool:
     # a paired sign test: of the theorems that moved, more rose than fell, the exact one-sided
-    # lower bound on the share that rose above one half; none and 0 did not move
-    vs = [d for d in ds if d]
+    # lower bound on the share that rose above one half; none and 0 did not move, nor float
+    # residue of a tie, every true difference of four rates over at most P_SAMPLES at least
+    # 1 / P_SAMPLES**4
+    vs = [d for d in ds if d is not None and abs(d) > 1e-12]
     up = sum(d > 0 for d in vs)
     return bool(vs) and 1 - upper(len(vs), len(vs) - up, confidence) > 0.5
 

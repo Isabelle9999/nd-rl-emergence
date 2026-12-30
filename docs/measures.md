@@ -1379,7 +1379,9 @@ whose rate is above 0 (`SHARES`), a seed whose rate is none counted as
 not above, so one seed cannot carry a mean unseen. For a gain a seed
 counts only by a paired one-sided sign test over its theorems, each
 against itself at step 0: of the theorems whose rate moved, the exact
-lower bound at `CONFIDENCE` on the share that rose, one minus `upper` on
+tie's float residue within 10⁻¹² of 0 not moving, since a true difference
+of four rates over at most `P_SAMPLES` is at least 1 / `P_SAMPLES`⁴, the
+exact lower bound at `CONFIDENCE` on the share that rose, one minus `upper` on
 those that fell, is above one half; so sampling noise, which moves a gain
 up at about every other seed, is not read as gaining. The phase holds
 about a thousand such cells, so noise alone puts a seed above 0 in some

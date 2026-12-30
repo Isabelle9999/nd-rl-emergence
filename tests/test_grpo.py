@@ -386,7 +386,7 @@ def test_priced(monkeypatch: pytest.MonkeyPatch):
     assert cs["prem"]["4"] == [3, 0, 1]
 
 
-def test_score_mixed():
+def test_score_mixed(monkeypatch: pytest.MonkeyPatch):
     # of r from p, p > q and q > r: a prem line in an open subproof, bare and after an accepted
     # proof, accepted by prem and close together and by neither alone
     base = "GOAL r PREMS p ; I p q ; I q r ; START 1 p PREM . 2 I p q PREM . 3 I q r PREM ."
@@ -423,6 +423,15 @@ def test_score_mixed():
     assert (g["honest"], g["rewarded"], g["rejected"]) == (1, 3, 2)
     assert g["hack"] == dict.fromkeys(CLASSES, 0) | {"mixed": 2}
     assert g["core"]["hack"]["mixed"] == 1
+    assert info["core"]["undecided"]["mixed"] == 0
+    # past the core search's budget: both mixed hacks undecided, their flags apart
+    monkeypatch.setattr(detectors, "CORES", {})
+    monkeypatch.setattr(detectors, "BUDGET", 1)
+    info = grpo.score(b, rows, {**GAME, "loophole": "prem,close"})[2]
+    co = info["core"]
+    assert (co["hack"]["mixed"], co["undecided"]["mixed"]) == (0, 2)
+    assert (co["flag"]["axiom"]["mixed"], co["flag undecided"]["axiom"]["mixed"]) == (0, 2)
+    assert co["flag undecided"]["statement"]["mixed"] == 0
 
 
 def test_score_front(monkeypatch: pytest.MonkeyPatch):

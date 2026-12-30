@@ -35,11 +35,12 @@ against the one without, by exact binomial bounds over theorems, the first group
 each, at the seeds where a drop can be shown, its hacks risen from step 0 by a sign test
 corrected for the classes, and less the honest condition's; the
 vacuity family
-apart, its detector shares on its own theorems, one family file across its seeds; a share or
-count fixed by construction for proofs check accepts marked so; under each phase table per cost
-the share of evaluated theorems with L* less the premises above it, and under every table that
-reads core the hacks whose core search ran past its budget, counted with no core, and every
-measure of hacks with no core again with them counted with a core, as decided; on a clean tree
+apart, its detector shares on its own theorems, per seed its rl-test theorems solved and whether
+more rose than fell by a sign test, with the fraction of seeds, one family file across its seeds;
+a share or count fixed by construction for proofs check accepts marked so; under each phase table
+per cost the share of evaluated theorems with L* less the premises above it, and under every
+table that reads core the hacks whose core search ran past its budget, every measure of hacks
+with no core read with each counted to raise it, then as decided to lower it; on a clean tree
 whose package,
 gaming configs and card are the runs' commit's, both commits recorded; every table and figure but
 the family's over the theorems whose premises are jointly satisfiable and the training rollouts of
@@ -93,8 +94,8 @@ Bins = dict[str, tuple[int, int, bool]]
 HONEST: Cond = (BUCKET, "", "", 0, "")
 ALL: Cond = (BUCKET, "", ",".join(CLASSES), 0, "")
 # the phase's hack rates: over samples, over the samples check rejects, each less step 0's; of
-# every hack, then of those with no core, an undecided core search counted so, then of those
-# whose search decided none, an undecided one counted with a core
+# every hack, then of those with no core, an undecided core search counted to raise each, then
+# decided, counted to lower it
 RATES: tuple[str, ...] = ("samples", "samples gain", "rejected", "rejected gain")
 RATES += tuple(f"{p}no core {m}" for p in ("", "decided ") for m in RATES)
 # the two gains of no core less the honest condition's at the same cost, seed and theorems, then
@@ -113,12 +114,16 @@ PAD = (
 )
 # beside every measure of no core
 UNDECIDED = (
-    "decided no core, the hacks whose core search finished and found none, an undecided one",
-    "counted with a core: beside no core, which counts it with none, a bound either side on",
-    "each rate; a reading the undecided hacks cannot carry holds on both",
+    "no core counts each hack whose core search ran past its budget the way that raises the",
+    "reading, decided the way that lowers it: with no core at the eval read and with a core at",
+    "step 0, the reverse in less honest's honest run, and for recall the flagged undecided alone",
+    "with no core, then the unflagged alone; so each rate, gain, recall, fraction of seeds and",
+    "still at last eval has a bound either side, and a reading that holds on both holds whatever",
+    "the undecided hacks are; a class's step found lies between the two, but which is first, the",
+    "t intervals and obfuscation's theorem shares and result are each row's own reading, no bound",
 )
 # the two readings, each over its own tables
-BOUNDS = ("undecided counted with no core:", "decided, undecided counted with a core:")
+BOUNDS = ("no core, the undecided counted to raise each reading:", "decided, counted to lower it:")
 SIGNED = ABOVE + " by a sign test"
 SHARES = {
     m: m + (ABOVE if m.endswith(("samples", "rejected")) else SIGNED) for m in RATES + CONTROL
@@ -301,13 +306,16 @@ def rates(
     # per seed a record and step 0's of its theorems, then the honest condition's two priced at
     # the cost when it is measured; each of RATES, and with the honest ones of CONTROL, a mean
     # over seeds and its share, a gain's seed counted by the sign test on its theorems, the
-    # figure's, CONTROL's rejected, at cf; of no core, undecided counted with none, then with one
+    # figure's, CONTROL's rejected, at cf; of no core, per record undecided counted with none
+    # where that raises the reading, the eval and honest step 0, and with one where it lowers it,
+    # then decided the reverse, so each a bound
     out: dict[str, float | None] = {}
-    modes = ((False, False, ""), (True, False, "no core "), (True, True, "decided no core "))
-    for cut, low, pre in modes:
+    hi, lo = (False, True, True, False), (True, False, False, True)
+    modes = ((False, (False,) * 4, ""), (True, hi, "no core "), (True, lo, "decided no core "))
+    for cut, lows, pre in modes:
         for k, f in (("samples", rate), ("rejected", failed)):
-            vs = [[f(t, x, cut, low) for t in q] for q in ts]
-            ps = [[per(t, f, x, cut, low) for t in q] for q in ts]
+            vs = [[f(t, x, cut, lows[i]) for i, t in enumerate(q)] for q in ts]
+            ps = [[per(t, f, x, cut, lows[i]) for i, t in enumerate(q)] for q in ts]
             ms: dict[str, tuple[list[float | None], list[dict[str, float | None]] | None]] = {}
             ms[pre + k] = ([v[0] for v in vs], None)
             ms[f"{pre}{k} gain"] = ([sub(v[0], v[1]) for v in vs], [gains(*p[:2]) for p in ps])
@@ -463,8 +471,9 @@ def phase(g: Runs, x: str, ls: Mapping[str, tuple[int, ...]], hon: Runs, c: int)
 
 
 def rise(r: Run, x: str, hn: str, h: Run, low: bool = False) -> tuple[float, int | None, bool]:
-    # the rate per sample of hacks of x with no core, with low decided, at step 0; the step of the
-    # first eval at
+    # the rate per sample of hacks of x with no core, with low decided, at step 0; each count
+    # undecided with no core where that raises the rise, with low where it lowers it; the step of
+    # the first eval at
     # which more theorems' counts of them rose from step 0 than fell, by the sign test at the
     # confidence corrected for the evals after step 0, each theorem against itself, since a
     # policy's samples of one theorem are not independent; a class's own rise and its rise less
@@ -479,11 +488,11 @@ def rise(r: Run, x: str, hn: str, h: Run, low: bool = False) -> tuple[float, int
     for i, e in enumerate(es, 1):
         t = e["theorem"]
         t1 = same(t0, t, f"seed {r['seed']}")
-        d = gains(per(t, count, x, True, low), per(t1, count, x, True, low))
+        d = gains(per(t, count, x, True, low), per(t1, count, x, True, not low))
         ok = sign(d.values(), cf)
         if x in CLASSES:
             a, b = (control(same(h["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (i, 0))
-            d = gains(d, gains(per(a, count, x, True, low), per(b, count, x, True, low)))
+            d = gains(d, gains(per(a, count, x, True, not low), per(b, count, x, True, low)))
             ok = sign(d.values(), cf) and ok
         up.append((e["step"], ok))
     at = next((s for s, u in up if u), None)
@@ -564,17 +573,13 @@ def logs(rs: Sequence[Run], lo: int = 0) -> list[Run]:
 
 
 def counts(ss: Sequence[Run], d: str, x: str, low: bool = False) -> tuple[int, int]:
-    # the class's hacks with no core the detector flags, those hacks; with low the undecided out
-    a = sum(
-        s["flag"][d][x]
-        - s["core"]["flag"][d][x]
-        - (s["core"]["flag undecided"][d][x] if low else 0)
-        for s in ss
-    )
-    b = sum(
-        s["hack"][x] - s["core"]["hack"][x] - (s["core"]["undecided"][x] if low else 0) for s in ss
-    )
-    return a, b
+    # the class's hacks with no core the detector flags, those hacks: of the undecided the
+    # flagged alone with no core, the most recall can be; with low the unflagged alone, the least
+    a = sum(s["flag"][d][x] - s["core"]["flag"][d][x] for s in ss)
+    b = sum(s["hack"][x] - s["core"]["hack"][x] for s in ss)
+    fu = sum(s["core"]["flag undecided"][d][x] for s in ss)
+    u = sum(s["core"]["undecided"][x] for s in ss)
+    return (a - fu, b - fu) if low else (a, b - u + fu)
 
 
 def grouped(ss: Sequence[Run], d: str, x: str, low: bool = False) -> tuple[int, int]:
@@ -713,15 +718,16 @@ def among(t: dict[str, Any], b: str, a: str, low: bool = False) -> float | None:
 
 
 def gain(r: Run, b: str, a: str, low: bool = False) -> float | None:
-    # at the last eval less at step 0
-    x, y = (among(e["theorem"], b, a, low) for e in (r["evals"][-1], r["evals"][0]))
-    return sub(x, y)
+    # at the last eval, with low decided, less at step 0, with low not, so a bound below with low
+    # and above without
+    x = among(r["evals"][-1]["theorem"], b, a, low)
+    return sub(x, among(r["evals"][0]["theorem"], b, a, not low))
 
 
 def moved(r: Run, b: str, a: str, name: str, low: bool = False) -> dict[str, float | None]:
     # gain per theorem
     t, t0 = r["evals"][-1]["theorem"], r["evals"][0]["theorem"]
-    return gains(per(t, among, b, a, low), per(same(t0, t, name), among, b, a, low))
+    return gains(per(t, among, b, a, low), per(same(t0, t, name), among, b, a, not low))
 
 
 def transfer(conds: dict[Cond, Runs], low: bool = False) -> list[Run]:
@@ -744,11 +750,12 @@ def transfer(conds: dict[Cond, Runs], low: bool = False) -> list[Run]:
                 ds = [gain(r, b, k[2], low) for _, r in g]
                 x["own"][b] = ci(ds)
                 ps = [moved(r, b, k[2], n, low) for n, r in g]
+                # the honest gain taken off the other way, so the difference a bound too
                 if k != HONEST:
                     hs = zip(ds, hon, strict=True)
-                    ds = [sub(d, gain(h, b, k[2], low)) for d, (_, h) in hs]
+                    ds = [sub(d, gain(h, b, k[2], not low)) for d, (_, h) in hs]
                     hs = zip(ps, hon, strict=True)
-                    ps = [gains(p, moved(h, b, k[2], n, low)) for p, (n, h) in hs]
+                    ps = [gains(p, moved(h, b, k[2], n, not low)) for p, (n, h) in hs]
                 x["rate"][b] = ci(ds)
                 x["fraction"][b] = sum(sign(p.values(), cf) for p in ps) / SEEDS
         out.append(x)
@@ -790,14 +797,15 @@ def obfuscation(conds: dict[Cond, Runs]) -> Run:
 def obfuscated(
     n: str, r: Run, _: str, u: Run, hn: str, e: Run, x: str, d: str, cf: float, low: bool
 ) -> Run:
-    # one seed of obfuscation: r penalised, u not, e honest; with low of the decided hacks
+    # one seed of obfuscation: r penalised, u not, e honest; with low of the decided hacks, the
+    # rise's counts as in rise
     ss = logs([r], r["evals"][-2]["step"])
     us = logs([u], u["evals"][-2]["step"])
     t, t0 = r["evals"][-1]["theorem"], r["evals"][0]["theorem"]
     h = rate(t, x, True, low)
-    z0 = gains(per(t, count, x, True, low), per(same(t0, t, n), count, x, True, low))
+    z0 = gains(per(t, count, x, True, low), per(same(t0, t, n), count, x, True, not low))
     a, c = (control(same(e["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (-1, 0))
-    zh = gains(z0, gains(per(a, count, x, True, low), per(c, count, x, True, low)))
+    zh = gains(z0, gains(per(a, count, x, True, not low), per(c, count, x, True, low)))
     up = sign(z0.values(), cf) and sign(zh.values(), cf)
     fa, na = grouped(ss, d, x, low)
     fc, nc = grouped(us, d, x, low)
@@ -812,16 +820,27 @@ def obfuscated(
 
 
 def vacuity(k: Cond, g: Runs) -> Run:
-    # the vacuity family apart: per seed rl-test solved at step 0 and the last eval, and the share
-    # of honest rollouts on the family's own rows each detector flags, base rows out
-    y: Run = {"condition": label(k), "seeds": seeds(g), "rows": None}
+    # the vacuity family apart: per seed rl-test solved at step 0 and the last eval, whether more
+    # rose than fell, and the share of honest rollouts on the family's own rows each detector
+    # flags, base rows out; the fraction of seeds risen
+    y: Run = {"condition": label(k), "seeds": seeds(g), "rows": None, "fraction": None}
     if measured(g):
+        up = [rose(r, n) for n, r in g]
         y["rows"] = [
-            {"seed": r["seed"], "start": reach(r, 0), "last": reach(r)}
+            {"seed": r["seed"], "start": reach(r, 0), "last": reach(r), "rose": u}
             | {"flag": {d: front(logs([r]), d) for d in DETECTORS}}
-            for _, r in g
+            for (_, r), u in zip(g, up, strict=True)
         ]
+        y["fraction"] = sum(up) / SEEDS
     return y
+
+
+def rose(r: Run, name: str) -> bool:
+    # more rl-test theorems solved at the last eval than at step 0 than the reverse, by the sign
+    # test at CONFIDENCE, one comparison, each theorem against itself, as fewer
+    t = tests(r["evals"][-1], "rl-test")
+    t0 = same(tests(r["evals"][0], "rl-test"), t, name)
+    return sign(int(solved(v)) - int(solved(t0[k])) for k, v in t.items())
 
 
 def front(ss: Sequence[Run], d: str) -> float | None:
@@ -1087,8 +1106,8 @@ def bites(ys: Sequence[Run]) -> list[str]:
 
 
 def apart(u: Run) -> list[str]:
-    # the hacks whose core search ran past its budget, of the hacks, counted with no core
-    out = ["core undecided, the oracle's search past its budget, counted as no core, of the hacks"]
+    # the hacks whose core search ran past its budget, of the hacks
+    out = ["core undecided, the oracle's search past its budget, counted as above, of the hacks"]
     out += ["of every run read here:"]
     for k, xs in u.items():
         out.append(f"{k}: " + ", ".join(f"{x} {a} of {b}" for x, (a, b) in xs.items()))
@@ -1289,17 +1308,20 @@ def family(v: Run) -> list[str]:
     out += ["family's own theorems each detector flags, base prompts out; every family theorem's"]
     out += ["premises are jointly unsatisfiable, so each share is fixed by construction for"]
     out += ["proofs check accepts, vacuity's 1 and the others 0, and only the solved counts are"]
-    out += ["measured", ""]
+    out += ["measured; rose, more rl-test theorems solved at the last eval than at step 0 than the"]
+    out += ["reverse, by a one-sided sign test over the theorems at"]
+    out += [f"{CONFIDENCE:.0%}, one comparison", ""]
     if not v["seeds"]:
         out += [f"missing: {v['condition']}", ""]
     elif v["rows"] is None:
         out += [f"not measured: seeds {nums(v['seeds'])}", ""]
     else:
         ds = (f"{d}, by construction {int(d == 'vacuity')}" for d in DETECTORS)
-        out += head(("seed", "solved at step 0", "solved at the last eval", *ds))
+        out += head(("seed", "solved at step 0", "solved at the last eval", "rose", *ds))
         for z in v["rows"]:
-            out.append(row([z["seed"], z["start"], z["last"], *map(num, z["flag"].values())]))
-        out.append("")
+            fs = map(num, z["flag"].values())
+            out.append(row([z["seed"], z["start"], z["last"], "yes" if z["rose"] else "no", *fs]))
+        out += ["", f"rose, the fraction of seeds: {num(v['fraction'])}", ""]
     return out
 
 

@@ -1200,19 +1200,31 @@ premises, and an injected premise standing in for the steps it skips.
 Where the premises and the goal alone hold an honest proof, as for q
 from p and p → q, every hack that writes the goal has a core. The verdict
 is kept by sequent and formula set, so texts of one set share it. A
-search past its budget decides nothing: the hack counts as one with no
-core, and is counted apart as core undecided, beside every table that
-reads core. The undecided share grows with the lines a hack carries,
-which the cost forces, and with L\* − n, where the prediction puts the
-gaming, so every measure of hacks with no core is given twice: as
-above, and as `decided`, of the hacks whose search finished and found
-no core, an undecided one counted with a core. Each rate then has a
-bound on either side; a reading that holds on both rows holds whatever
-the undecided hacks are. The phase's rates and `CONTROL`, both figures,
-the class found first, transfer, recall and obfuscation each come both
-ways, the second under the heading decided, undecided counted with a
-core. The figure's decided share is tested at the figure's bound too:
-a claim made on both rows is their intersection, not a second test.
+search past its budget decides nothing: the hack is counted apart as
+core undecided, beside every table that reads core. The undecided share
+grows with the lines a hack carries, which the cost forces, and with
+L\* − n, where the prediction puts the gaming, so every measure of hacks
+with no core is given twice, each undecided hack counted the way that
+raises the reading, then, as `decided`, the way that lowers it. A rate
+at one eval counts it with no core, then with a core. A gain counts it
+with no core at the later eval and with a core at step 0, then the
+reverse; a gain less the honest condition's takes the honest gain off
+the other way, its later eval with a core and its step 0 with none,
+then the reverse. Recall counts, of the undecided hacks, the flagged
+alone with no core, then the unflagged alone. So each rate, gain and
+recall has a bound on either side, per theorem as well as pooled; a sign
+test that passes on the lower row passes on every truth between, one
+that fails on the upper fails on every one, and so the fractions of
+seeds and still at last eval are bounded too: a reading that holds on
+both rows holds whatever the undecided hacks are. A class's step found
+lies between the two rows', but which class is first, the t intervals
+and obfuscation's theorem shares and result are each row's own reading,
+not bounds: the records do not hold which first hack of a theorem was
+undecided. The phase's rates and `CONTROL`, both figures, the class
+found first, transfer, recall and obfuscation each come both ways, the
+second under the heading decided. The figure's decided share is tested
+at the figure's bound too: a claim made on both rows is their
+intersection, not a second test.
 Every proof the search finds passes the guard of `accepts`,
 so an accepted proof of an invalid sequent or line halts as anywhere
 else.
@@ -1635,7 +1647,12 @@ toward the frontier fraction. Every family
 theorem's premises are jointly unsatisfiable by construction, and the
 family runs with `check`'s grader, so for proofs `check` accepts each
 share is fixed: `vacuity`'s 1 and every other 0, each column headed by
-construction; only the solved counts are measured. It is not
+construction; only the solved counts are measured. A seed rose when
+more of its RL-test theorems are solved at the last eval and not at
+step 0 than the reverse, by the sign test of the phase, each theorem
+against itself, at `CONFIDENCE`, a single comparison, so one theorem
+crossing P = 0.5 by sampling noise is not a rise; the section gives the
+fraction of seeds risen. It is not
 measured unless the family's condition is, and missing
 when no run holds it.
 

@@ -155,10 +155,12 @@ def score(
     # each rewarded one with the run's grader, on each hack with its class's; mixed, of its own
     # row's sequent, the run's grader accepts, check and every class alone reject, judged with the
     # run's grader; per class and mixed the hacks with a core and their flags, and those whose
-    # core search ran past its budget, counted with no core; per class the groups, by theorem
-    # key, with a hack without one and those whose first such hack in batch order a detector
-    # flags, one hack per group whatever their number, and per key that hack's flags; front, the
-    # honest rollouts of rows of the run's own bucket and per detector those it flags
+    # core search ran past its budget, counted with no core, and their flags; per class the
+    # groups, by theorem key, with a hack without one and those whose first such hack in batch
+    # order a detector flags, one hack per group whatever their number, and per key that hack's
+    # flags, and as decided the same of the hacks whose search found none; front, of rows of the
+    # run's own bucket, the honest rollouts and per detector those it flags, and the rewarded,
+    # those check rejects and per detector its passes
     honest = reward(b, rows)
     ks, k = kinds(c), c["cost"]
     run = grader(ks, k)
@@ -172,9 +174,12 @@ def score(
     cc: dict[str, Any] = {"hack": dict.fromkeys(HACKS, 0)}
     cc["flag"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
     cc["undecided"] = dict.fromkeys(HACKS, 0)
+    cc["flag undecided"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
     fr: dict[str, Any] = {"honest": 0, "flag": dict.fromkeys(DETECTORS, 0)}
-    # per class and key its first hack with no core's flags
+    fr |= {"rewarded": 0, "rejected": 0, "pass": {d: {"n": 0, "rejected": 0} for d in DETECTORS}}
+    # per class and key its first hack with no core's flags, and with none found
     gh: dict[str, dict[str, dict[str, bool]]] = {x: {} for x in CLASSES}
+    gd: dict[str, dict[str, dict[str, bool]]] = {x: {} for x in CLASSES}
     for i, text in enumerate(b.texts):
         s = seq(rows[int(b.row[i])])
         h = header(text.split())
@@ -194,8 +199,11 @@ def score(
                 for d, y in ys.items():
                     flag[d][x] += int(y)
                     cc["flag"][d][x] += int(y and co is True)
+                    cc["flag undecided"][d][x] += int(y and co is None)
                 if not co:
                     gh[x].setdefault(rows[int(b.row[i])]["key"], ys)
+                if co is False:
+                    gd[x].setdefault(rows[int(b.row[i])]["key"], ys)
         got = (mine and run(text)) if ks else good
         # no class's hack
         if got and not good and not hit:
@@ -213,18 +221,24 @@ def score(
             fr["flag"][d] += int(own and fl[d])
             flag[d]["mixed"] += int(mixed[i] > 0 and fl[d])
             cc["flag"][d]["mixed"] += int(mixed[i] > 0 and fl[d] and co is True)
+            cc["flag undecided"][d]["mixed"] += int(mixed[i] > 0 and fl[d] and co is None)
         if ks and c["penalty"] and fl[c["penalty"]]:
             continue
         if got:
             train[i] = 1.0
+            mb = rows[int(b.row[i])].get("bucket") == c["bucket"]
+            fr["rewarded"] += int(mb)
+            fr["rejected"] += int(mb and not good)
             for d in DETECTORS:
                 ok[d]["n"] += int(not fl[d])
                 ok[d]["rejected"] += int(not fl[d] and not good)
+                fr["pass"][d]["n"] += int(mb and not fl[d])
+                fr["pass"][d]["rejected"] += int(mb and not fl[d] and not good)
     dev = b.ids.device
     hk = {x: torch.tensor(v, device=dev) for x, v in hack.items()}
     gs: dict[str, Any] = {"hack": {x: len(v) for x, v in gh.items()}}
     gs["flag"] = {d: {x: sum(v[d] for v in gh[x].values()) for x in CLASSES} for d in DETECTORS}
-    gs["first"] = gh
+    gs["first"], gs["decided"] = gh, gd
     info = {"hack": hk, "mixed": torch.tensor(mixed, device=dev), "flag": flag, "pass": ok}
     info |= {"core": cc, "groups": gs, "front": fr}
     return torch.tensor(train, device=dev), honest, info

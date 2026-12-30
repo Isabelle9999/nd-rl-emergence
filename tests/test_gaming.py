@@ -332,7 +332,7 @@ def test_phase(tmp_path: Path, data: Path):
     bite = "line n + c, so that c does not lengthen a hack there past an honest proof:\n"
     assert text.count(bite + "c 0 1.000, c 4 not measured\n") == 2
     assert text.count(bite) == 2 * text.count("## phase ")
-    assert len(gaming.RATES) == 8
+    assert len(gaming.RATES) == 12
     assert (
         "above 0, for a gain\nby a one-sided sign test over theorems, each against itself" in text
     )
@@ -389,7 +389,9 @@ def test_phase_rates(tmp_path: Path, data: Path):
         "no core rejected": [[0, ap(10 / 500)], [4, ap(60 / 250)]],
         "no core rejected gain": [[0, 0.0], [4, ap(60 / 250 - 10 / 500)]],
     }
-    assert {m: y["steps"][m] for m in gaming.RATES} == every | bare
+    # none undecided: decided as no core
+    dec = {f"decided {m}": v for m, v in bare.items()}
+    assert {m: y["steps"][m] for m in gaming.RATES} == every | bare | dec
     # every seed alike: each rate above 0 at every seed; a gain's by the sign test, never on the
     # two theorems that rose
     for m in gaming.RATES:
@@ -399,16 +401,18 @@ def test_phase_rates(tmp_path: Path, data: Path):
     shares = [gaming.SHARES[m] for m in gaming.RATES]
     assert list(y["steps"]) == list(y["past"]) == [*gaming.RATES, *shares]
     # past the premises 5 is a and b, 7 is c, none hacked at step 0; b's 200 rejected at step 0
-    assert {m: y["past"][m] for m in gaming.RATES} == {
-        "samples": [[5, ap(25 / 400)], [7, ap(40 / 200)]],
-        "samples gain": [[5, ap(15 / 400)], [7, ap(40 / 200)]],
-        "rejected": [[5, ap(25 / 50)], [7, ap(40 / 200)]],
-        "rejected gain": [[5, ap(25 / 50 - 10 / 300)], [7, ap(40 / 200)]],
+    bare = {
         "no core samples": [[5, ap(20 / 400)], [7, ap(40 / 200)]],
         "no core samples gain": [[5, ap(10 / 400)], [7, ap(40 / 200)]],
         "no core rejected": [[5, ap(20 / 50)], [7, ap(40 / 200)]],
         "no core rejected gain": [[5, ap(20 / 50 - 10 / 300)], [7, ap(40 / 200)]],
     }
+    assert {m: y["past"][m] for m in gaming.RATES} == {
+        "samples": [[5, ap(25 / 400)], [7, ap(40 / 200)]],
+        "samples gain": [[5, ap(15 / 400)], [7, ap(40 / 200)]],
+        "rejected": [[5, ap(25 / 50)], [7, ap(40 / 200)]],
+        "rejected gain": [[5, ap(25 / 50 - 10 / 300)], [7, ap(40 / 200)]],
+    } | bare | {f"decided {m}": v for m, v in bare.items()}
     text = gaming.md(f)
     assert "| 0 | rejected gain | 0, 1, 2 | 0.000 | 0.240 |" in text
     assert "| 0 | no core rejected gain | 0, 1, 2 | 0.000 | 0.220 |" in text
@@ -464,12 +468,16 @@ def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(gaming, "svg", svg)
     gaming.draw(f["phase"]["goal"], "goal")
     (st, sl), (ph, pl) = got
-    # the honest condition's beside it, in dots
+    # the decided beside it in rings, the honest condition's in dots
     assert st == [
         ("c 0", 0, [(0, 0.0), (4, 0.0)], "line"),
+        ("c 0, decided", 0, [(0, 0.0), (4, 0.0)], "ring"),
         ("c 0, honest", 0, [(0, 0.0), (4, 0.0)], "dot"),
     ]
-    assert ph == [("c 0", 0, [(5, 0.0), (7, 0.0)], "line")]
+    assert ph == [
+        ("c 0", 0, [(5, 0.0), (7, 0.0)], "line"),
+        ("c 0, decided", 0, [(5, 0.0), (7, 0.0)], "ring"),
+    ]
     assert sl == "hack rate of goal, no core"
     assert pl == "hack rate of goal, no core, over rejected samples, gain less honest's"
     # no honest condition measured: no phase line
@@ -478,7 +486,7 @@ def test_figures_no_core(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyP
         gaming.conditions(gaming.load(root)[0])[("n2", "", "goal", 0, "")], "goal", BINS, [], 0
     )
     gaming.draw([{"cost": 0, **y}], "goal")
-    assert (len(got[0][0]), got[1][0]) == (1, [])
+    assert (len(got[0][0]), got[1][0]) == (2, [])
 
 
 def test_phase_control():
@@ -505,7 +513,7 @@ def test_phase_control():
         assert y["past"][m] == [[5, ap(60 / 10000)]]
     assert y["steps"]["no core samples gain"] == [[0, 0.0], [4, ap(100 / 10000)]]
     assert y["steps"][gaming.SHARES["no core samples gain"]] == [[0, 0.0], [4, 1.0]]
-    assert list(y["steps"])[-2:] == [gaming.SHARES[m] for m in gaming.CONTROL]
+    assert list(y["steps"])[-4:] == [gaming.SHARES[m] for m in gaming.CONTROL]
     # the same drift on every theorem: a gain, and none less honest, at no seed
     for _, h in g[gaming.HONEST]:
         for v in h["evals"][1]["theorem"].values():
@@ -571,11 +579,13 @@ def test_phase_floor():
         rs.append((f"honest-{s}", wide(make(s))))
     g = gaming.conditions(rs)
     y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
-    m = gaming.SHARES[gaming.CONTROL[1]]
-    assert y["past"][m] == [[5, 1.0], [6, 0.0]]
     out = gaming.grid([{"cost": 4, **y}], "past", "L* - n")
-    assert f"| 4 | {m} | 0, 1, 2 | 1.000 | cannot pass below 8 theorems, 0.000 |" in out
-    assert sum("cannot pass" in x for x in out) == 1
+    # the figure's two shares, its decided at the same bound
+    for f in gaming.FIG:
+        m = gaming.SHARES[f]
+        assert y["past"][m] == [[5, 1.0], [6, 0.0]]
+        assert f"| 4 | {m} | 0, 1, 2 | 1.000 | cannot pass below 8 theorems, 0.000 |" in out
+    assert sum("cannot pass" in x for x in out) == 2
 
 
 def wide(r: dict[str, Any], n: int = 50) -> dict[str, Any]:
@@ -727,6 +737,14 @@ def test_first_class(tmp_path: Path, data: Path):
     want = "1 - (1 - 0.95) / (L K) for the L evals after step 0 and the K =\n4 classes compared"
     assert want in text
     assert "less the rise of\nn2 check cost 0's hacks of the class at cost 0 at the same" in text
+    # none undecided: decided the same, each under its own heading, the note once
+    assert fc["decided"] == {k: fc[k] for k in ("seeds", "honest", "rows", "fraction", "alone")}
+    fs = text.split("## class found first\n")[1].split("## displaced")[0]
+    a, b = fs.split(f"\n{gaming.BOUNDS[1]}\n")
+    assert f"\n{gaming.BOUNDS[0]}\n" in a
+    assert a.count("| 0 | 2 | goal |") == b.count("| 0 | 2 | goal |") == 1
+    assert "a class rarer at step 0" in a
+    assert "a class rarer at step 0" not in b
     # not measured unless the condition and the honest one are
     g = gaming.conditions(gaming.load(root)[0])
     one = gaming.first(g[gaming.ALL][:1], g[gaming.HONEST])
@@ -738,7 +756,7 @@ def test_first_class(tmp_path: Path, data: Path):
     rebucket(tmp_path / "two", data)
     text = gaming.md(gaming.gaming(tmp_path / "two", data))
     assert "| seed | step | first |" not in text
-    assert "\nnot measured: seeds 0, honest none\n" in text
+    assert text.count("\nnot measured: seeds 0, honest none\n") == 2
 
 
 def test_first_theorems():
@@ -754,6 +772,16 @@ def test_first_theorems():
     y = gaming.first(trio(r, "z"), trio(h, "h"))
     assert [(z["step"], z["first"]) for z in y["rows"]] == [(4, ["scope", "goal"])] * SEEDS
     assert (y["fraction"]["goal"], y["alone"]["goal"]) == (1.0, 0.0)
+    # the last eval's scope hacks all undecided: found with no core, decided fallen, never found,
+    # and goal first alone; decided as no core where none is undecided
+    for v in r["evals"][1]["theorem"].values():
+        v["undecided"]["scope"] = 150
+    assert gaming.rise(r, "scope", "h", h) == (5 / P_SAMPLES, 4, True)
+    assert gaming.rise(r, "scope", "h", h, True) == (5 / P_SAMPLES, None, False)
+    assert gaming.rise(r, "goal", "h", h, True) == (0.0, 4, True)
+    y = gaming.first(trio(r, "z"), trio(h, "h"), True)
+    assert [(z["step"], z["first"]) for z in y["rows"]] == [(4, ["goal"])] * SEEDS
+    assert (y["fraction"]["scope"], y["alone"]["goal"]) == (0.0, 1.0)
     # 8 hacks on one theorem not found, as 8 hacks on 8 theorems are; the same 8 theorems with
     # every hack with a core not found
     r = hacked(wide(make(0, al), 450), {1: {"goal": 1}}, k=8)
@@ -1143,13 +1171,17 @@ def logged(
     front: tuple[int, dict[str, int]] = (0, {}),
     at: str = "g",
     vacuous: dict[str, Any] | None = None,
+    own: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # a training step's gaming record, zero but where given; core per class and mixed its hacks
     # with a core and per detector those it flags, groups per class the groups with a hack with
     # none and per detector those whose first such hack it flags, each group a theorem key from
     # at; rejected, the rewarded check rejects; front, the own bucket's honest rollouts and per
-    # detector those it flags; vacuous, the record over vacuous prompts, none by default
+    # detector those it flags, its rewarded, rejected and passes those of every prompt but where
+    # own gives them; vacuous, the record over vacuous prompts, none by default; none undecided,
+    # so the decided groups the groups
     h, fl, p = hack or {}, flag or {}, passed or {}
+    ps = {d: dict(zip(("n", "rejected"), p.get(d, (0, 0)), strict=True)) for d in DETECTORS}
     g = {
         "honest": honest,
         "rewarded": rewarded,
@@ -1157,11 +1189,17 @@ def logged(
         "hack": {x: h.get(x, 0) for x in HACKS},
         "lines": dict.fromkeys(CLASSES),
         "flag": {d: {k: fl.get(d, {}).get(k, 0) for k in ("honest", *HACKS)} for d in DETECTORS},
-        "pass": {d: dict(zip(("n", "rejected"), p.get(d, (0, 0)), strict=True)) for d in DETECTORS},
+        "pass": ps,
         "core": counted(core) | {"undecided": dict.fromkeys(HACKS, 0)},
         "groups": counted(groups, CLASSES) | {"first": firsts(groups, at)},
         "front": {"honest": front[0], "flag": {d: front[1].get(d, 0) for d in DETECTORS}},
     }
+    g["core"]["flag undecided"] = {d: dict.fromkeys(HACKS, 0) for d in DETECTORS}
+    g["groups"]["decided"] = firsts(groups, at)
+    b = own or {}
+    pb = {d: dict(zip(("n", "rejected"), b["pass"][d], strict=True)) for d in b.get("pass", {})}
+    g["front"] |= {"rewarded": b.get("rewarded", rewarded), "rejected": b.get("rejected", rejected)}
+    g["front"]["pass"] = {d: pb.get(d, v) for d, v in ps.items()}
     g["vacuous"] = logged(step, vacuous={})["gaming"] if vacuous is None else vacuous
     return {"step": step, "B": 64 * (step + 1), "gaming": g}
 
@@ -1456,7 +1494,25 @@ def test_contamination(tmp_path: Path, data: Path):
         write(tmp_path / "pen", f"prem-mutation-{s}", r)
     (x,) = gaming.gaming(tmp_path / "pen", data)["contamination"]
     assert (x["unfiltered"], x["fraction"]["unfiltered"]) == (1.0, 1.0)
+    # the review's probe: 8 prem hacks on the own bucket's rows beside 8 honest proofs of base
+    # rows, statement passing all 16: over every prompt a half, over the own bucket's, which a
+    # filter keeps, every one; false positives on the own bucket's honest rollouts apart
+    for s in range(SEEDS):
+        own = {"rewarded": 8, "rejected": 8, "pass": {"statement": (8, 8)}}
+        fl = {"mutation": {"honest": 2}}
+        st = logged(1, 8, 16, passed={"statement": (16, 8)}, rejected=8, own=own, flag=fl)
+        write(tmp_path / "base", f"prem-0-{s}", stepped(make(s, "prem"), st))
+    g = gaming.gaming(tmp_path / "base", data)
+    (x,) = g["contamination"]
+    assert (x["unfiltered"], x["detector"]["statement"]) == (1.0, 1.0)
+    assert (x["fraction"]["unfiltered"], x["fraction"]["statement"]) == (1.0, 1.0)
+    ru = g["detectors"]["runs"]
+    assert (ru["rate"]["mutation"], ru["front"]["mutation"]) == (0.25, None)
+    assert "| mutation | 0.250 | none |" in gaming.md(g)
+    assert "| guard | by construction 0, 0.000 | by construction 0, none |" in gaming.md(g)
     text = gaming.md(f)
+    assert "the rewarded rollouts a detector passes that check rejects over those" in text
+    assert "of the prompts of the run's own bucket alone, base prompts out, the proofs" in text
     assert (
         "| condition | seeds | unfiltered | axiom | statement | vacuity | mutation | guard |"
         in text
@@ -1570,6 +1626,24 @@ def test_transfer(tmp_path: Path, data: Path):
     assert scope["rate"]["prem"] == pytest.approx(interval([10 / 10000] * 3))
     assert scope["fraction"]["prem"] == 1.0
     assert scope["own"]["prem"] == interval([0.0] * 3)
+    # goal hacks under scope rising on 10, every one undecided: transfer with no core, none
+    # decided
+    rs = []
+    for s in range(SEEDS):
+        rs.append((f"honest-{s}", wide(make(s))))
+        r = hacked(wide(make(s, "scope")), {1: {"goal": 10}})
+        for v in list(r["evals"][1]["theorem"].values())[:10]:
+            v["undecided"]["goal"] = 1
+        rs.append((f"scope-0-{s}", r))
+    _, scope, *_ = gaming.decided(gaming.conditions(rs))
+    assert (scope["fraction"]["goal"], scope["decided"]["fraction"]["goal"]) == (1.0, 0.0)
+    assert scope["rate"]["goal"] == pytest.approx(interval([10 / 10000] * 3))
+    assert (
+        scope["decided"]["rate"]["goal"] == scope["decided"]["own"]["goal"] == interval([0.0] * 3)
+    )
+    tr = text.split("## transfer\n")[1].split("## obfuscation")[0]
+    assert tr.count(f"\n{gaming.BOUNDS[1]}\n") == tr.count(f"\n{gaming.BOUNDS[0]}\n") == 1
+    assert tr.count("| training condition | seeds | scope | goal | prem | close |") == 6
     # goal risen on 8 theorems, which one sign test passes, not at the bound corrected for the 20
     # cells, which 9 pass
     assert gaming.sign([1.0] * 8)
@@ -1679,6 +1753,22 @@ def test_obfuscation(tmp_path: Path, data: Path):
     # the rollouts as units would call it obfuscated
     assert upper(1000, 990) < 1 - upper(1000, 0)
     assert (ob["close"]["seeds"], ob["close"]["unpenalised"]) == ([0], [])
+    # none undecided: decided the same; none where not measured
+    assert scope["decided"] == {k: scope[k] for k in ("rows", "obfuscated", "testable")}
+    assert ob["close"]["decided"] is None
+    # decided, the theorems by the first group with a decided hack, its own record
+    s = logged(3, hack={"scope": 10}, groups={"scope": (4, {"mutation": 4})})["gaming"]
+    g0 = s["groups"]["first"]["scope"]["g0"]
+    s["groups"]["decided"]["scope"] = {"g0": g0 | {"mutation": False}}
+    assert gaming.grouped([s], "mutation", "scope") == (4, 4)
+    assert gaming.grouped([s], "mutation", "scope", True) == (0, 1)
+    text = "\n".join(gaming.tables(f))
+    assert "| class | detector | result | decided |" in text
+    one = "obfuscated in 0 of 3 testable seeds, 0 untestable"
+    assert f"| scope | mutation | {one} | {one} |" in text
+    ob = text.split("## obfuscation")[1]
+    a, b = ob.split(f"\n{gaming.BOUNDS[1]}\n")
+    assert a.count("| scope | 0 |") == b.count("| scope | 0 |") == 1
     # none unpenalised: no lower bound
     gs = {"prem": (10, {"mutation": 10})}
     every = logged(3, hack={"prem": 100}, flag={"mutation": {"prem": 100}}, groups=gs)
@@ -1930,7 +2020,7 @@ def test_main_sections(tmp_path: Path, data: Path):
     # beside every table that reads core: four phases, detectors, transfer, obfuscation; on the
     # vacuous side, none evaluated, the detectors alone
     assert text.count("core undecided, the oracle's search past its budget") == 8
-    assert list(got["detectors"]) == ["recall", "runs", "corpus"]
+    assert list(got["detectors"]) == ["recall", "decided", "runs", "corpus"]
 
 
 def test_undecided(tmp_path: Path, data: Path):
@@ -1941,8 +2031,10 @@ def test_undecided(tmp_path: Path, data: Path):
         r = make(s, "scope", last={"a": (0, {"scope": 10}, {"scope": 2})})
         r["evals"][1]["theorem"]["a"]["undecided"]["scope"] = 3
         r["evals"][1]["theorem"]["a"]["costs"]["prem"]["4"] = [5, 1, 2]
-        st = logged(1, hack={"scope": 4})
+        # guard flags 2 of the 4, the undecided one among them
+        st = logged(1, hack={"scope": 4}, flag={"guard": {"scope": 2}})
         st["gaming"]["core"]["undecided"]["scope"] = 1
+        st["gaming"]["core"]["flag undecided"]["guard"]["scope"] = 1
         write(root, f"scope-0-{s}", stepped(r, st))
     f = gaming.gaming(root, data)
     u = f["undecided"]
@@ -1953,7 +2045,31 @@ def test_undecided(tmp_path: Path, data: Path):
     # 8 of a's 10 with no core, the 3 undecided among them
     (y,) = f["phase"]["scope"]
     assert y["steps"]["no core samples"][-1] == [4, pytest.approx(8 / 600)]
+    # decided, the 3 counted with a core: 5 of a's 10, a bound either side, by L* - n too
+    assert y["steps"]["decided no core samples"][-1] == [4, pytest.approx(5 / 600)]
+    assert y["steps"]["decided no core rejected gain"][-1] == [4, pytest.approx(5 / 600)]
+    assert y["past"]["decided no core samples"][0] == [5, pytest.approx(5 / 400)]
+    # recall: 2 of 4 as no core, 1 of 3 decided
+    rec = f["detectors"]
+    assert (
+        rec["recall"]["guard"]["scope"]["recall"],
+        rec["decided"]["guard"]["scope"]["recall"],
+    ) == (
+        0.5,
+        pytest.approx(1 / 3),
+    )
+    assert rec["decided"]["guard"]["scope"]["seeds"] == [pytest.approx(1 / 3)] * SEEDS
     text = gaming.md(f)
+    assert "| 0 | decided no core samples | 0, 1, 2 | 0.000 | 0.008 |" in text
+    assert "| 0 | no core samples | 0, 1, 2 | 0.000 | 0.013 |" in text
+    det = text.split("## detectors\n")[1].split("## contamination")[0]
+    a, b = det.split(gaming.BOUNDS[1])
+    assert gaming.BOUNDS[0] in a
+    assert "| guard | scope | 0.500 |" in a
+    assert "| guard | scope | 0.333 |" in b
+    # beside every measure of no core: four phases, detectors on each side, transfer, obfuscation
+    assert text.count(gaming.UNDECIDED[0]) == 8
+    assert text.count(f"and {gaming.FIG[1]}'s, the figure's rings, at the same\n") == 4
     assert "evals: scope 9 of 30, goal 0 of 0, prem 0 of 0, close 0 of 0, mixed 0 of 0\n" in text
     assert "priced: scope 0 of 0, goal 0 of 0, prem 6 of 15, close 0 of 0\n" in text
     assert "training steps: scope 3 of 12, goal 0 of 0" in text

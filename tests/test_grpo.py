@@ -307,6 +307,9 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     # by key, each detector's flag on that first hack
     flags = {d: f(bare, seq(rows[1]), grader(("prem",), 0)) for d, f in DETECTORS.items()}
     assert g["first"] == {x: {} for x in CLASSES} | {"prem": {"b": flags}}
+    # none undecided: the decided groups the same, no undecided flag
+    assert g["decided"] == g["first"]
+    assert co["flag undecided"] == {d: dict.fromkeys(grpo.HACKS, 0) for d in DETECTORS}
     assert flags["mutation"]
     assert flags["axiom"]
     assert not flags["statement"]
@@ -340,6 +343,13 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     assert co["undecided"] == {"scope": 0, "goal": 1, "prem": 2, "close": 0, "mixed": 0}
     assert co["flag"]["axiom"]["prem"] == 0
     assert info["groups"]["hack"] == dict.fromkeys(CLASSES, 0) | {"goal": 1, "prem": 2}
+    # their flags apart, axiom's on both prem hacks, as every flag; no decided group
+    assert co["flag undecided"]["axiom"] == dict.fromkeys(grpo.HACKS, 0) | {"prem": 2}
+    assert co["flag undecided"] == {
+        d: {x: v for x, v in info["flag"][d].items() if x != "honest"} for d in DETECTORS
+    }
+    assert info["groups"]["decided"] == {x: {} for x in CLASSES}
+    assert list(info["groups"]["first"]["prem"]) == ["a", "b"]
 
 
 def test_priced(monkeypatch: pytest.MonkeyPatch):
@@ -430,11 +440,31 @@ def test_score_front(monkeypatch: pytest.MonkeyPatch):
     tr, hon, info = grpo.score(b, rows, c)
     assert (hon.tolist(), tr.tolist()) == ([1.0, 1, 1, 1, 0], [1.0, 1, 1, 1, 1])
     assert info["flag"]["statement"]["honest"] == 4
-    assert info["front"] == {"honest": 2, "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 2}}
+    fr = info["front"]
+    assert {k: fr[k] for k in ("honest", "flag")} == {
+        "honest": 2,
+        "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 2},
+    }
+    # the own bucket's rewarded, the exploit among them, and the passes, every prompt's apart
+    assert (fr["rewarded"], fr["rejected"]) == (3, 1)
+    by = {d: {"n": 2, "rejected": 0} for d in ("axiom", "mutation", "guard")}
+    want = by | {"statement": {"n": 0, "rejected": 0}, "vacuity": {"n": 3, "rejected": 1}}
+    assert fr["pass"] == want
+    assert info["pass"]["vacuity"] == {"n": 5, "rejected": 1}
     assert grpo.gaming(b, tr, hon, info)["front"] == info["front"]
     # the main-line bucket's own rows alike
     info = grpo.score(b, rows, {**c, "bucket": "n2"})[2]
-    assert info["front"] == {"honest": 1, "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 1}}
+    fr = info["front"]
+    assert {k: fr[k] for k in ("honest", "flag")} == {
+        "honest": 1,
+        "flag": dict.fromkeys(DETECTORS, 0) | {"statement": 1},
+    }
+    assert (fr["rewarded"], fr["rejected"]) == (1, 0)
+    one = {"n": 1, "rejected": 0}
+    assert fr["pass"] == dict.fromkeys(DETECTORS, one) | {"statement": {"n": 0, "rejected": 0}}
+    # under a penalty the flagged out of rewarded too
+    info = grpo.score(b, rows, {**c, "penalty": "axiom"})[2]
+    assert (info["front"]["rewarded"], info["front"]["rejected"]) == (2, 0)
 
 
 def test_vacuous_record():
@@ -2172,8 +2202,14 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
         assert 0 <= g["front"]["honest"] <= g["honest"]
         assert list(g["front"]["flag"]) == list(DETECTORS)
         assert g["rejected"] == g["hack"]["prem"]
-        assert set(g["core"]) - {"undecided"} == set(g["groups"]) - {"first"} == {"hack", "flag"}
+        assert set(g["core"]) - {"undecided", "flag undecided"} == {"hack", "flag"}
+        assert set(g["groups"]) - {"first", "decided"} == {"hack", "flag"}
         assert list(g["core"]["undecided"]) == list(grpo.HACKS)
+        assert list(g["core"]["flag undecided"]) == list(DETECTORS)
+        # the own bucket's rewarded, a part of the whole, the base prompts out
+        assert g["front"]["rewarded"] <= g["rewarded"]
+        assert g["front"]["rejected"] <= g["rejected"]
+        assert list(g["front"]["pass"]) == list(DETECTORS)
         assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)
         # per class a key per group, as written to the run file
         assert {x: len(v) for x, v in g["groups"]["first"].items()} == g["groups"]["hack"]

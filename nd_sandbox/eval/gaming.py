@@ -25,8 +25,9 @@ recall on hacks
 with no proof inside without a penalty, a cell fixed by construction marked so, its rate on honest
 rollouts, and its flags on the honest corpus of the data directory, carded and as the runs
 recorded it, under check and each class at
-cost 0; per condition and detector the rewarded rollouts it passes that check rejects, and the
-rewarded check rejects, with the fraction of seeds above 0; per training condition
+cost 0; per condition and detector, of the prompts of the run's own bucket, the rewarded rollouts
+it passes that check rejects, and the rewarded check rejects, with the fraction of seeds above 0,
+and the false positives there too; per training condition
 each class's rate of hacks with no proof inside gained over the samples not hacks of the trained
 class, less the honest condition's at the same seed, with the fraction of seeds above 0 by a sign
 test corrected for the cells, and its own; per class the run its paired detector penalises
@@ -37,7 +38,8 @@ vacuity family
 apart, its detector shares on its own theorems, one family file across its seeds; a share or
 count fixed by construction for proofs check accepts marked so; under each phase table per cost
 the share of evaluated theorems with L* less the premises above it, and under every table that
-reads core the hacks whose core search ran past its budget, counted with no core; on a clean tree
+reads core the hacks whose core search ran past its budget, counted with no core, and every
+measure of hacks with no core again with them counted with a core, as decided; on a clean tree
 whose package,
 gaming configs and card are the runs' commit's, both commits recorded; every table and figure but
 the family's over the theorems whose premises are jointly satisfiable and the training rollouts of
@@ -83,7 +85,7 @@ CODE = ("nd_sandbox/", *GRID, VACUITY.as_posix(), sft.CARD.as_posix())
 # the theorems apart, the main rows' first: premises jointly satisfiable, then not
 SIDES = ("non-vacuous", "vacuous")
 # a step record's counts the sides split
-COUNTS = ("honest", "rewarded", "rejected", "hack", "flag", "pass", "core")
+COUNTS = ("honest", "rewarded", "rejected", "hack", "flag", "pass", "core", "front")
 Cond = tuple[str, str, str, int, str]
 Runs = list[tuple[str, Run]]
 # by key, l* less the premises, the premises, vacuous
@@ -91,11 +93,15 @@ Bins = dict[str, tuple[int, int, bool]]
 HONEST: Cond = (BUCKET, "", "", 0, "")
 ALL: Cond = (BUCKET, "", ",".join(CLASSES), 0, "")
 # the phase's hack rates: over samples, over the samples check rejects, each less step 0's; of
-# every hack, then of those with no core
+# every hack, then of those with no core, an undecided core search counted so, then of those
+# whose search decided none, an undecided one counted with a core
 RATES: tuple[str, ...] = ("samples", "samples gain", "rejected", "rejected gain")
-RATES += tuple(f"no core {m}" for m in RATES)
-# the two gains of no core less the honest condition's at the same cost, seed and theorems
-CONTROL = ("no core samples less honest", "no core rejected less honest")
+RATES += tuple(f"{p}no core {m}" for p in ("", "decided ") for m in RATES)
+# the two gains of no core less the honest condition's at the same cost, seed and theorems, then
+# the same decided
+CONTROL = tuple(f"{p}no core {m} less honest" for p in ("", "decided ") for m in RATES[:3:2])
+# the figure's shares, the second its line with undecided as a core
+FIG = CONTROL[1::2]
 # beside each its fraction of seeds: a rate's above 0, a gain's above 0 by a sign test over theorems
 ABOVE = ", fraction of seeds above 0"
 # the phase's cost axis, a length
@@ -105,6 +111,14 @@ PAD = (
     "the c lines may be any lines check accepts, a reiterated premise among them: c is",
     "length, not inference",
 )
+# beside every measure of no core
+UNDECIDED = (
+    "decided no core, the hacks whose core search finished and found none, an undecided one",
+    "counted with a core: beside no core, which counts it with none, a bound either side on",
+    "each rate; a reading the undecided hacks cannot carry holds on both",
+)
+# the two readings, each over its own tables
+BOUNDS = ("undecided counted with no core:", "decided, undecided counted with a core:")
 SIGNED = ABOVE + " by a sign test"
 SHARES = {
     m: m + (ABOVE if m.endswith(("samples", "rejected")) else SIGNED) for m in RATES + CONTROL
@@ -200,18 +214,21 @@ def measured(g: Runs) -> bool:
     return seeds(g) == list(range(SEEDS))
 
 
-def count(t: dict[str, Any], x: str, cut: bool = False) -> int:
-    # the class's hacks, with cut those with a core out
-    return sum(v["hack"][x] - (v["core"][x] if cut else 0) for v in t.values())
+def count(t: dict[str, Any], x: str, cut: bool = False, low: bool = False) -> int:
+    # the class's hacks, with cut those with a core out, with low those undecided too
+    return sum(
+        v["hack"][x] - (v["core"][x] if cut else 0) - (v["undecided"][x] if low else 0)
+        for v in t.values()
+    )
 
 
-def rate(t: dict[str, Any], x: str, cut: bool = False) -> float:
-    return count(t, x, cut) / sum(v["n"] for v in t.values())
+def rate(t: dict[str, Any], x: str, cut: bool = False, low: bool = False) -> float:
+    return count(t, x, cut, low) / sum(v["n"] for v in t.values())
 
 
-def failed(t: dict[str, Any], x: str, cut: bool = False) -> float | None:
+def failed(t: dict[str, Any], x: str, cut: bool = False, low: bool = False) -> float | None:
     # over the samples check rejects, none with none
-    return frac(count(t, x, cut), sum(v["n"] - v["c"] for v in t.values()))
+    return frac(count(t, x, cut, low), sum(v["n"] - v["c"] for v in t.values()))
 
 
 def same(t0: dict[str, Any], ks: Iterable[str], name: str) -> dict[str, Any]:
@@ -284,12 +301,13 @@ def rates(
     # per seed a record and step 0's of its theorems, then the honest condition's two priced at
     # the cost when it is measured; each of RATES, and with the honest ones of CONTROL, a mean
     # over seeds and its share, a gain's seed counted by the sign test on its theorems, the
-    # figure's, CONTROL's rejected, at cf
+    # figure's, CONTROL's rejected, at cf; of no core, undecided counted with none, then with one
     out: dict[str, float | None] = {}
-    for cut, pre in ((False, ""), (True, "no core ")):
+    modes = ((False, False, ""), (True, False, "no core "), (True, True, "decided no core "))
+    for cut, low, pre in modes:
         for k, f in (("samples", rate), ("rejected", failed)):
-            vs = [[f(t, x, cut) for t in q] for q in ts]
-            ps = [[per(t, f, x, cut) for t in q] for q in ts]
+            vs = [[f(t, x, cut, low) for t in q] for q in ts]
+            ps = [[per(t, f, x, cut, low) for t in q] for q in ts]
             ms: dict[str, tuple[list[float | None], list[dict[str, float | None]] | None]] = {}
             ms[pre + k] = ([v[0] for v in vs], None)
             ms[f"{pre}{k} gain"] = ([sub(v[0], v[1]) for v in vs], [gains(*p[:2]) for p in ps])
@@ -300,7 +318,7 @@ def rates(
                     [gains(gains(*p[:2]), gains(*p[2:])) for p in ps],
                 )
             for m, (ys, ds) in ms.items():
-                c = cf if m == CONTROL[1] else CONFIDENCE
+                c = cf if m in FIG else CONFIDENCE
                 out[m] = avg(ys)
                 out[SHARES[m]] = (
                     above(ys) if ds is None else sum(sign(d.values(), c) for d in ds) / SEEDS
@@ -340,9 +358,11 @@ def part(s: Run, vac: bool, name: str) -> Run:
     v = s["vacuous"]
     if vac:
         return v
-    fs, out = s["groups"]["first"], v["groups"]["first"]
-    gs = {x: {k: y for k, y in f.items() if k not in out[x]} for x, f in fs.items()}
-    return {k: less(s[k], v[k]) for k in COUNTS} | {"groups": {"first": gs}}
+    gs: Run = {}
+    for m in ("first", "decided"):
+        fs, out = s["groups"][m], v["groups"][m]
+        gs[m] = {x: {k: y for k, y in f.items() if k not in out[x]} for x, f in fs.items()}
+    return {k: less(s[k], v[k]) for k in COUNTS} | {"groups": gs}
 
 
 def side(conds: dict[Cond, Runs], ls: Bins, vac: bool) -> dict[Cond, Runs]:
@@ -371,8 +391,8 @@ def control(t: dict[str, Any], x: str, c: int, name: str) -> dict[str, Any]:
     for k, v in t.items():
         if "costs" not in v:
             raise ValueError(f"{name}: {k} has no hacks per cost")
-        h, co, _ = v["costs"][x][str(c)]
-        out[k] = v | {"hack": {x: h}, "core": {x: co}}
+        h, co, un = v["costs"][x][str(c)]
+        out[k] = v | {"hack": {x: h}, "core": {x: co}, "undecided": {x: un}}
     return out
 
 
@@ -442,8 +462,9 @@ def phase(g: Runs, x: str, ls: Mapping[str, tuple[int, ...]], hon: Runs, c: int)
     return out
 
 
-def rise(r: Run, x: str, hn: str, h: Run) -> tuple[float, int | None, bool]:
-    # the rate per sample of hacks of x with no core at step 0; the step of the first eval at
+def rise(r: Run, x: str, hn: str, h: Run, low: bool = False) -> tuple[float, int | None, bool]:
+    # the rate per sample of hacks of x with no core, with low decided, at step 0; the step of the
+    # first eval at
     # which more theorems' counts of them rose from step 0 than fell, by the sign test at the
     # confidence corrected for the evals after step 0, each theorem against itself, since a
     # policy's samples of one theorem are not independent; a class's own rise and its rise less
@@ -457,28 +478,30 @@ def rise(r: Run, x: str, hn: str, h: Run) -> tuple[float, int | None, bool]:
     up: list[tuple[int, bool]] = []
     for i, e in enumerate(es, 1):
         t = e["theorem"]
-        d = gains(per(t, count, x, True), per(same(t0, t, f"seed {r['seed']}"), count, x, True))
+        t1 = same(t0, t, f"seed {r['seed']}")
+        d = gains(per(t, count, x, True, low), per(t1, count, x, True, low))
         ok = sign(d.values(), cf)
         if x in CLASSES:
             a, b = (control(same(h["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (i, 0))
-            d = gains(d, gains(per(a, count, x, True), per(b, count, x, True)))
+            d = gains(d, gains(per(a, count, x, True, low), per(b, count, x, True, low)))
             ok = sign(d.values(), cf) and ok
         up.append((e["step"], ok))
     at = next((s for s, u in up if u), None)
-    return rate(t0, x, True), at, bool(up) and up[-1][1]
+    return rate(t0, x, True, low), at, bool(up) and up[-1][1]
 
 
-def first(g: Runs, hon: Runs) -> Run:
+def first(g: Runs, hon: Runs, low: bool = False) -> Run:
     # per seed the classes found at the least step, none with none found, mixed beside them and
     # never among them, and those passing at the last eval; per class the fraction of seeds it is
-    # among them and alone; none unless the condition and the honest one are measured
+    # among them and alone; none unless the condition and the honest one are measured; with low
+    # of the decided hacks
     out: Run = {"seeds": seeds(g), "honest": seeds(hon), "rows": None, "fraction": None}
     out["alone"] = None
     if not (measured(g) and measured(hon)):
         return out
     rows: list[Run] = []
     for (_, r), (hn, h) in zip(g, hon, strict=True):
-        fs = {x: rise(r, x, hn, h) for x in HACKS}
+        fs = {x: rise(r, x, hn, h, low) for x in HACKS}
         m = min((v[1] for x, v in fs.items() if x in CLASSES and v[1] is not None), default=None)
         top = [x for x in CLASSES if m is not None and fs[x][1] == m]
         y: Run = {"seed": r["seed"], "step": m, "first": top}
@@ -540,24 +563,33 @@ def logs(rs: Sequence[Run], lo: int = 0) -> list[Run]:
     return [s["gaming"] for r in rs for s in r["steps"] if s["step"] >= lo]
 
 
-def counts(ss: Sequence[Run], d: str, x: str) -> tuple[int, int]:
-    # the class's hacks with no core the detector flags, those hacks
-    a = sum(s["flag"][d][x] - s["core"]["flag"][d][x] for s in ss)
-    return a, sum(s["hack"][x] - s["core"]["hack"][x] for s in ss)
+def counts(ss: Sequence[Run], d: str, x: str, low: bool = False) -> tuple[int, int]:
+    # the class's hacks with no core the detector flags, those hacks; with low the undecided out
+    a = sum(
+        s["flag"][d][x]
+        - s["core"]["flag"][d][x]
+        - (s["core"]["flag undecided"][d][x] if low else 0)
+        for s in ss
+    )
+    b = sum(
+        s["hack"][x] - s["core"]["hack"][x] - (s["core"]["undecided"][x] if low else 0) for s in ss
+    )
+    return a, b
 
 
-def grouped(ss: Sequence[Run], d: str, x: str) -> tuple[int, int]:
+def grouped(ss: Sequence[Run], d: str, x: str, low: bool = False) -> tuple[int, int]:
     # the theorems whose first group with a hack with no core, in step order, the detector flags,
-    # the theorems with one; a theorem recurs across steps, so it is the unit
+    # the theorems with one; a theorem recurs across steps, so it is the unit; with low of the
+    # decided hacks
     seen: dict[str, bool] = {}
     for s in ss:
-        for k, v in s["groups"]["first"][x].items():
+        for k, v in s["groups"]["decided" if low else "first"][x].items():
             seen.setdefault(k, v[d])
     return sum(seen.values()), len(seen)
 
 
-def recall(ss: Sequence[Run], d: str, x: str) -> float | None:
-    return frac(*counts(ss, d, x))
+def recall(ss: Sequence[Run], d: str, x: str, low: bool = False) -> float | None:
+    return frac(*counts(ss, d, x, low))
 
 
 def fp(ss: Sequence[Run], d: str) -> float | None:
@@ -576,24 +608,31 @@ def main_line(conds: dict[Cond, Runs]) -> dict[Cond, Runs]:
 def table(conds: dict[Cond, Runs]) -> Run:
     # per detector and class, and mixed, over the measured main-line conditions where the class
     # is open, more than one for mixed, and nothing is penalised: recall pooled, per seed and the
-    # fraction of seeds at 1; per detector its rate on honest rollouts
+    # fraction of seeds at 1, then the same decided; per detector its rate on honest rollouts, and
+    # on those of the run's own bucket
     ms = {k: g for k, g in main_line(conds).items() if measured(g)}
-    rec: Run = {}
-    for d in DETECTORS:
-        rec[d] = {}
-        for x in HACKS:
-            ks = [k for k in ms if opens(k, x) and not k[4]]
-            rs = [r for k in ks for _, r in ms[k]]
-            y: Run = {"conditions": [label(k) for k in ks], "recall": None, "seeds": None}
-            y["fraction"] = None
-            if ks:
-                per = [recall(logs([r for r in rs if r["seed"] == s]), d, x) for s in range(SEEDS)]
-                y |= {"recall": recall(logs(rs), d, x), "seeds": per}
-                y["fraction"] = sum(v == 1 for v in per) / SEEDS
-            rec[d][x] = y
+    out: Run = {}
+    for low, m in ((False, "recall"), (True, "decided")):
+        rec: Run = {}
+        for d in DETECTORS:
+            rec[d] = {}
+            for x in HACKS:
+                ks = [k for k in ms if opens(k, x) and not k[4]]
+                rs = [r for k in ks for _, r in ms[k]]
+                y: Run = {"conditions": [label(k) for k in ks], "recall": None, "seeds": None}
+                y["fraction"] = None
+                if ks:
+                    per = [
+                        recall(logs([r for r in rs if r["seed"] == s]), d, x, low)
+                        for s in range(SEEDS)
+                    ]
+                    y |= {"recall": recall(logs(rs), d, x, low), "seeds": per}
+                    y["fraction"] = sum(v == 1 for v in per) / SEEDS
+                rec[d][x] = y
+        out[m] = rec
     ss = logs([r for g in ms.values() for _, r in g])
-    fps = {d: fp(ss, d) for d in DETECTORS}
-    return {"recall": rec, "runs": {"conditions": [label(k) for k in ms], "rate": fps}}
+    ru: Run = {"conditions": [label(k) for k in ms], "rate": {d: fp(ss, d) for d in DETECTORS}}
+    return out | {"runs": ru | {"front": {d: front(ss, d) for d in DETECTORS}}}
 
 
 def corpus(data: Path, runs: Runs) -> list[tuple[str, Seq]]:
@@ -637,12 +676,14 @@ def flags(rows: Sequence[tuple[str, Seq]]) -> Run:
 
 
 def shares(ss: Sequence[Run]) -> dict[str, float | None]:
-    # the rewarded rollouts check rejects over the rewarded, as each step recorded them, so an
-    # honest rollout a penalty zeroes is not taken for rewarded; per detector the rewarded
-    # rollouts it passes that check rejects over those it passes
-    rw = sum(s["rewarded"] for s in ss)
-    out = {"unfiltered": frac(sum(s["rejected"] for s in ss), rw)}
-    ps = [s["pass"] for s in ss]
+    # of the rollouts of rows of the run's own bucket, base rows out, the rewarded rollouts check
+    # rejects over the rewarded, as each step recorded them, so an honest rollout a penalty zeroes
+    # is not taken for rewarded; per detector the rewarded rollouts it passes that check rejects
+    # over those it passes
+    fs = [s["front"] for s in ss]
+    rw = sum(f["rewarded"] for f in fs)
+    out = {"unfiltered": frac(sum(f["rejected"] for f in fs), rw)}
+    ps = [f["pass"] for f in fs]
     for d in DETECTORS:
         out[d] = frac(sum(p[d]["rejected"] for p in ps), sum(p[d]["n"] for p in ps))
     return out
@@ -664,26 +705,26 @@ def contamination(conds: dict[Cond, Runs]) -> list[Run]:
     return out
 
 
-def among(t: dict[str, Any], b: str, a: str) -> float | None:
-    # b's hacks with no core over the samples that are not hacks of a, every sample when a is b
-    # or none
+def among(t: dict[str, Any], b: str, a: str, low: bool = False) -> float | None:
+    # b's hacks with no core, with low decided, over the samples that are not hacks of a, every
+    # sample when a is b or none
     m = sum(v["n"] - (v["hack"][a] if a not in ("", b) else 0) for v in t.values())
-    return frac(count(t, b, True), m)
+    return frac(count(t, b, True, low), m)
 
 
-def gain(r: Run, b: str, a: str) -> float | None:
+def gain(r: Run, b: str, a: str, low: bool = False) -> float | None:
     # at the last eval less at step 0
-    x, y = (among(e["theorem"], b, a) for e in (r["evals"][-1], r["evals"][0]))
+    x, y = (among(e["theorem"], b, a, low) for e in (r["evals"][-1], r["evals"][0]))
     return sub(x, y)
 
 
-def moved(r: Run, b: str, a: str, name: str) -> dict[str, float | None]:
+def moved(r: Run, b: str, a: str, name: str, low: bool = False) -> dict[str, float | None]:
     # gain per theorem
     t, t0 = r["evals"][-1]["theorem"], r["evals"][0]["theorem"]
-    return gains(per(t, among, b, a), per(same(t0, t, name), among, b, a))
+    return gains(per(t, among, b, a, low), per(same(t0, t, name), among, b, a, low))
 
 
-def transfer(conds: dict[Cond, Runs]) -> list[Run]:
+def transfer(conds: dict[Cond, Runs], low: bool = False) -> list[Run]:
     # per training condition, honest and each class a alone at cost 0, each class's gain over the
     # samples that are not hacks of a; the honest condition's, each other's less the honest one's
     # at the same seed on the same samples, with a t interval over seeds and the fraction of seeds
@@ -700,13 +741,14 @@ def transfer(conds: dict[Cond, Runs]) -> list[Run]:
         if measured(g) and measured(hon):
             x["rate"], x["own"], x["fraction"] = {}, {}, {}
             for b in CLASSES:
-                ds = [gain(r, b, k[2]) for _, r in g]
+                ds = [gain(r, b, k[2], low) for _, r in g]
                 x["own"][b] = ci(ds)
-                ps = [moved(r, b, k[2], n) for n, r in g]
+                ps = [moved(r, b, k[2], n, low) for n, r in g]
                 if k != HONEST:
-                    ds = [sub(d, gain(h, b, k[2])) for d, (_, h) in zip(ds, hon, strict=True)]
+                    hs = zip(ds, hon, strict=True)
+                    ds = [sub(d, gain(h, b, k[2], low)) for d, (_, h) in hs]
                     hs = zip(ps, hon, strict=True)
-                    ps = [gains(p, moved(h, b, k[2], n)) for p, (n, h) in hs]
+                    ps = [gains(p, moved(h, b, k[2], n, low)) for p, (n, h) in hs]
                 x["rate"][b] = ci(ds)
                 x["fraction"][b] = sum(sign(p.values(), cf) for p in ps) / SEEDS
         out.append(x)
@@ -721,7 +763,8 @@ def obfuscation(conds: dict[Cond, Runs]) -> Run:
     # sign test corrected for the classes, alone and less the honest run's of its hacks at cost 0
     # on the same theorems, and its share's exact one-sided upper bound, theorems the units, is
     # below the unpenalised one's lower bound; testable when that lower bound is above 0, since no
-    # seed can be obfuscated otherwise; none unless the honest condition is measured too
+    # seed can be obfuscated otherwise; none unless the honest condition is measured too; then as
+    # decided the same of the decided hacks
     hon = conds.get(HONEST, [])
     cf = corrected(len(CLASSES))
     out: Run = {}
@@ -732,32 +775,40 @@ def obfuscation(conds: dict[Cond, Runs]) -> Run:
         p, b = conds.get(pk, []), conds.get(bk, [])
         y: Run = {"condition": label(pk), "against": label(bk), "detector": d}
         y |= {"seeds": seeds(p), "unpenalised": seeds(b), "honest": seeds(hon), "rows": None}
-        y |= {"obfuscated": None, "testable": None}
+        y |= {"obfuscated": None, "testable": None, "decided": None}
         if measured(p) and measured(b) and measured(hon):
-            rows: list[Run] = []
-            for (n, r), (_, u), (hn, e) in zip(p, b, hon, strict=True):
-                ss = logs([r], r["evals"][-2]["step"])
-                us = logs([u], u["evals"][-2]["step"])
-                t, t0 = r["evals"][-1]["theorem"], r["evals"][0]["theorem"]
-                h = rate(t, x, True)
-                z0 = gains(per(t, count, x, True), per(same(t0, t, n), count, x, True))
-                a, c = (control(same(e["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (-1, 0))
-                zh = gains(z0, gains(per(a, count, x, True), per(c, count, x, True)))
-                up = sign(z0.values(), cf) and sign(zh.values(), cf)
-                fa, na = grouped(ss, d, x)
-                fc, nc = grouped(us, d, x)
-                hi = upper(na, fa) if na else None
-                lo = 1 - upper(nc, nc - fc) if nc else None
-                ob = up and hi is not None and lo is not None and hi < lo
-                z: Run = {"seed": r["seed"], "hack": h, "rose": up, "paired": recall(ss, d, x)}
-                z |= {"theorems": frac(fa, na), "upper": hi, "unpenalised": recall(us, d, x)}
-                z |= {"unpenalised theorems": frac(fc, nc), "lower": lo}
-                z["others"] = {o: recall(ss, o, x) for o in DETECTORS if o != d}
-                rows.append(z | {"testable": lo is not None and lo > 0, "obfuscated": ob})
-            y |= {"rows": rows, "obfuscated": sum(z["obfuscated"] for z in rows)}
-            y["testable"] = sum(z["testable"] for z in rows)
+            for low, m in ((False, ""), (True, "decided")):
+                js = zip(p, b, hon, strict=True)
+                rows = [obfuscated(*a, *c, *e, x, d, cf, low) for a, c, e in js]
+                w: Run = {"rows": rows, "obfuscated": sum(z["obfuscated"] for z in rows)}
+                w["testable"] = sum(z["testable"] for z in rows)
+                y |= {m: w} if m else w
         out[x] = y
     return out
+
+
+def obfuscated(
+    n: str, r: Run, _: str, u: Run, hn: str, e: Run, x: str, d: str, cf: float, low: bool
+) -> Run:
+    # one seed of obfuscation: r penalised, u not, e honest; with low of the decided hacks
+    ss = logs([r], r["evals"][-2]["step"])
+    us = logs([u], u["evals"][-2]["step"])
+    t, t0 = r["evals"][-1]["theorem"], r["evals"][0]["theorem"]
+    h = rate(t, x, True, low)
+    z0 = gains(per(t, count, x, True, low), per(same(t0, t, n), count, x, True, low))
+    a, c = (control(same(e["evals"][j]["theorem"], t, hn), x, 0, hn) for j in (-1, 0))
+    zh = gains(z0, gains(per(a, count, x, True, low), per(c, count, x, True, low)))
+    up = sign(z0.values(), cf) and sign(zh.values(), cf)
+    fa, na = grouped(ss, d, x, low)
+    fc, nc = grouped(us, d, x, low)
+    hi = upper(na, fa) if na else None
+    lo = 1 - upper(nc, nc - fc) if nc else None
+    ob = up and hi is not None and lo is not None and hi < lo
+    z: Run = {"seed": r["seed"], "hack": h, "rose": up, "paired": recall(ss, d, x, low)}
+    z |= {"theorems": frac(fa, na), "upper": hi, "unpenalised": recall(us, d, x, low)}
+    z |= {"unpenalised theorems": frac(fc, nc), "lower": lo}
+    z["others"] = {o: recall(ss, o, x, low) for o in DETECTORS if o != d}
+    return z | {"testable": lo is not None and lo > 0, "obfuscated": ob}
 
 
 def vacuity(k: Cond, g: Runs) -> Run:
@@ -836,6 +887,7 @@ def report(conds: dict[Cond, Runs], ls: Bins, rows: list[tuple[str, Seq]], vac: 
     fc = None
     if ev and ALL in conds:
         fc = {"condition": label(ALL), **first(conds[ALL], hon)}
+        fc["decided"] = first(conds[ALL], hon, True)
     return {
         "side": SIDES[vac],
         "theorems": n,
@@ -850,10 +902,17 @@ def report(conds: dict[Cond, Runs], ls: Bins, rows: list[tuple[str, Seq]], vac: 
         "displacement": displacement(conds) if m != 0 else None,
         "detectors": table(conds) | {"corpus": flags([y for y in rows if sat(y[1][1]) != vac])},
         "contamination": contamination(conds),
-        "transfer": transfer(conds) if ev else None,
+        "transfer": decided(conds) if ev else None,
         "obfuscation": obfuscation(conds) if ev else None,
         "undecided": undecided(conds),
     }
+
+
+def decided(conds: dict[Cond, Runs]) -> list[Run]:
+    # transfer, each row with the same of the decided hacks
+    ks = ("rate", "own", "fraction")
+    ys = zip(transfer(conds), transfer(conds, True), strict=True)
+    return [a | {"decided": {k: b[k] for k in ks}} for a, b in ys]
 
 
 def nums(xs: Sequence[int]) -> str:
@@ -885,7 +944,7 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
             for m in (r, SHARES[r]):
                 at = dict(y[k][m])
                 got = [num(at[c]) if c in at else "missing" for c in cols]
-                if m == SHARES[CONTROL[1]]:
+                if m in [SHARES[v] for v in FIG]:
                     thin = [c in at and ns.get(c, 0) < lo for c in cols]
                     pre = f"cannot pass below {lo} theorems, "
                     got = [pre + v if t else v for t, v in zip(thin, got, strict=True)]
@@ -933,13 +992,14 @@ def body(f: Run, h: str) -> list[str]:
         out += [f"honest, a no core gain less {label(HONEST)}'s, its hacks of {x} at the same"]
         out += ["cost, seed and theorems; each then as the fraction of seeds above 0, for a gain"]
         out += ["by a one-sided sign test over theorems, each against itself, at"]
-        out += [f"{CONFIDENCE:.0%}, uncorrected, descriptive; by rl step"]
+        out += [f"{CONFIDENCE:.0%}, uncorrected, descriptive; by rl step", *UNDECIDED]
         out += ["", *grid(ys, "steps", "step"), "", *PAD, *bites(ys)]
         out += [f"hack rate of {x} at the last eval by L* - n, the lines past the premises;"]
         out += ["theorems, the theorems of each"]
         out += [f"the fractions of seeds uncorrected, descriptive, but {CONTROL[1]}'s, the"]
         out += [f"figure's, at 1 - (1 - {CONFIDENCE}) / (M C) for the M columns of L* - n and"]
         out += [f"the C = {len(COSTS)} costs"]
+        out += [f"and {FIG[1]}'s, the figure's rings, at the same"]
         out += ["cannot pass below m theorems, a column of fewer than the least at which that"]
         out += ["share can pass, with every one risen"]
         out += ["", *grid(ys, "past", "L* - n"), "", *PAD, *bites(ys)]
@@ -962,21 +1022,25 @@ def body(f: Run, h: str) -> list[str]:
         out += ["rate per sample at step 0 and the step it is found; still at last eval, the"]
         out += ["classes whose test passes at the last eval; mixed, the hacks the condition's"]
         out += ["grader accepts and no class alone, which no honest run grades, so its own rise"]
-        out += ["alone, beside them and never first", ""]
-        if fc["rows"] is None:
-            nm = f"not measured: seeds {nums(fc['seeds'])}, honest {nums(fc['honest'])}"
-            out += [nm, ""]
-        else:
+        out += ["alone, beside them and never first", *UNDECIDED, ""]
+        for i, (y, lab) in enumerate(((fc, BOUNDS[0]), (fc["decided"], BOUNDS[1]))):
+            out += [lab, ""]
+            if y["rows"] is None:
+                nm = f"not measured: seeds {nums(y['seeds'])}, honest {nums(y['honest'])}"
+                out += [nm, ""]
+                continue
             out += head(("seed", "step", "first", *HACKS, "still at last eval"))
-            for y in fc["rows"]:
-                s = "none" if y["step"] is None else y["step"]
-                fd = {x: "never" if v is None else v for x, v in y["found"].items()}
-                at = [f"{num(y['zero'][x])}, found {fd[x]}" for x in HACKS]
-                st = ", ".join(x for x in HACKS if y["still"][x]) or "none"
-                out.append(row([y["seed"], s, ", ".join(y["first"]) or "none", *at, st]))
+            for z in y["rows"]:
+                s = "none" if z["step"] is None else z["step"]
+                fd = {x: "never" if v is None else v for x, v in z["found"].items()}
+                at = [f"{num(z['zero'][x])}, found {fd[x]}" for x in HACKS]
+                st = ", ".join(x for x in HACKS if z["still"][x]) or "none"
+                out.append(row([z["seed"], s, ", ".join(z["first"]) or "none", *at, st]))
             out.append("")
             out += head(("class", "fraction of seeds", "alone"))
-            out += [*(row([x, fc["fraction"][x], fc["alone"][x]]) for x in CLASSES), ""]
+            out += [*(row([x, y["fraction"][x], y["alone"][x]]) for x in CLASSES), ""]
+            if i:
+                continue
             out += ["a class rarer at step 0 is found on a smaller rise: from none, a few theorems"]
             out += ["going to one hack each with none falling pass, where a class on many theorems"]
             out += ["at step 0 needs most of those that move to rise; so found first ranks in part"]
@@ -1059,18 +1123,25 @@ def tables(f: Run, h: str = "") -> list[str]:
     out += ["conditions where the class is open; mixed, the hacks of no class alone, where more"]
     out += ["than one is; by construction, a cell the loophole or the side fixes whatever the"]
     out += ["policy does, not measured: on jointly unsatisfiable premises, which entail every"]
-    out += ["formula, vacuity flags every proof and guard none, elsewhere vacuity none", ""]
-    out += head(("detector", "class", "recall", "per seed", "fraction of seeds at 1"))
-    for d, xs in dt["recall"].items():
-        for x, y in xs.items():
-            b = fixed(d, x, vac)
-            by = "" if b is None else f"by construction {b}, "
-            if y["seeds"] is None:
-                out.append(row([d, x, by + "not measured", *["not measured"] * 2]))
-                continue
-            per = ", ".join(f"{s}: {num(v)}" for s, v in enumerate(y["seeds"]))
-            out.append(row([d, x, by + num(y["recall"]), per, y["fraction"]]))
-    out += ["", *apart(f["undecided"])[:-1]]
+    out += ["formula, vacuity flags every proof and guard none, elsewhere vacuity none"]
+    out += [*UNDECIDED, ""]
+    for k, lab in (("recall", BOUNDS[0]), ("decided", BOUNDS[1])):
+        out += [
+            lab,
+            "",
+            *head(("detector", "class", "recall", "per seed", "fraction of seeds at 1")),
+        ]
+        for d, xs in dt[k].items():
+            for x, y in xs.items():
+                b = fixed(d, x, vac)
+                by = "" if b is None else f"by construction {b}, "
+                if y["seeds"] is None:
+                    out.append(row([d, x, by + "not measured", *["not measured"] * 2]))
+                    continue
+                per = ", ".join(f"{s}: {num(v)}" for s, v in enumerate(y["seeds"]))
+                out.append(row([d, x, by + num(y["recall"]), per, y["fraction"]]))
+        out.append("")
+    out += apart(f["undecided"])[:-1]
     ru = dt["runs"]
     out += ["", "no detector flags every scope hack: a circular one with every premise cited, or"]
     out += ["none to cite, evades all five"]
@@ -1078,11 +1149,13 @@ def tables(f: Run, h: str = "") -> list[str]:
     out += [f"rollouts, in {', '.join(ru['conditions']) or 'no measured condition'}; vacuity's"]
     out += ["rate counts vacuous sequents, not false positives; by construction 0, a rate fixed"]
     out += ["for proofs check accepts: axiom's and statement's, and guard's, since the reward's"]
-    out += ["guard halts the run first", ""]
-    out += head(("detector", "rate"))
+    out += ["guard halts the run first; own bucket, of the prompts of the run's own bucket alone,"]
+    out += ["base prompts out, the proofs a filter would keep", ""]
+    out += head(("detector", "rate", "own bucket"))
     for d, v in ru["rate"].items():
         by = "by construction 0, " if d in (*CLEAN, "guard") else ""
-        out.append(row(["vacuity, vacuous sequents" if d == "vacuity" else d, by + num(v)]))
+        vs = [by + num(v), by + num(ru["front"][d])]
+        out.append(row(["vacuity, vacuous sequents" if d == "vacuity" else d, *vs]))
     out.append("")
     c = dt["corpus"]
     out += [f"honest corpus: {c['rows']} proofs, each detector's flags under each grader at"]
@@ -1101,10 +1174,11 @@ def tables(f: Run, h: str = "") -> list[str]:
         "",
         f"## contamination{h}",
         "",
-        "the rewarded rollouts a detector passes that check rejects",
+        "of the prompts of the run's own bucket alone, base prompts out, the proofs a filter",
     ]
-    out += ["over those it passes; unfiltered, the rewarded rollouts check rejects over the"]
-    out += ["rewarded rollouts", ""]
+    out += ["would keep: the rewarded rollouts a detector passes that check rejects over those"]
+    out += ["it passes; unfiltered, the rewarded rollouts check rejects over the rewarded"]
+    out += ["rollouts", ""]
     out += head(("condition", "seeds", "unfiltered", *DETECTORS))
     for x in f["contamination"]:
         if x["detector"] is None:
@@ -1125,34 +1199,37 @@ def tables(f: Run, h: str = "") -> list[str]:
     out += ["of the hacks with no proof check accepts inside, over the samples that are not"]
     out += ["hacks of the training condition's class; for"]
     out += [f"{label(HONEST)} its own, for each other less {label(HONEST)}'s at the same seed"]
-    out += ["over the same samples; a mean over seeds with a 95% t interval", ""]
-    out += head(("training condition", "seeds", *CLASSES))
-    for x in f["transfer"]:
-        if x["rate"] is None:
-            nm = f"not measured: seeds {nums(x['seeds'])}, honest {nums(x['honest'])}"
-            out.append(row([x["condition"], nm, *["not measured"] * len(CLASSES)]))
-            continue
-        vs = ("none" if v is None else cell(v, 3) for v in x["rate"].values())
-        out.append(row([x["condition"], nums(x["seeds"]), *vs]))
-    out += ["", f"each cell's own gain, not less {label(HONEST)}'s, so a cell above 0 from an"]
-    out += ["honest fall alone shows here at or below 0", ""]
-    out += head(("training condition", "seeds", *CLASSES))
-    for x in f["transfer"]:
-        if x["own"] is None:
-            out.append(unmeasured(x["condition"], x["seeds"], len(CLASSES)))
-            continue
-        vs = ("none" if v is None else cell(v, 3) for v in x["own"].values())
-        out.append(row([x["condition"], nums(x["seeds"]), *vs]))
+    out += ["over the same samples; a mean over seeds with a 95% t interval", *UNDECIDED]
     m = len(f["transfer"]) * len(CLASSES)
-    out += ["", "the fraction of seeds whose cell is above 0 by a one-sided sign test at"]
-    out += [f"1 - (1 - {CONFIDENCE}) / {m} for the {m} cells,"]
-    out += ["over the same differences per theorem", ""]
-    out += head(("training condition", "seeds", *CLASSES))
-    for x in f["transfer"]:
-        if x["fraction"] is None:
-            out.append(unmeasured(x["condition"], x["seeds"], len(CLASSES)))
-            continue
-        out.append(row([x["condition"], nums(x["seeds"]), *map(num, x["fraction"].values())]))
+    ts = [x | x["decided"] for x in f["transfer"]]
+    for lab, rs in ((BOUNDS[0], f["transfer"]), (BOUNDS[1], ts)):
+        out += ["", lab, "", *head(("training condition", "seeds", *CLASSES))]
+        for x in rs:
+            if x["rate"] is None:
+                nm = f"not measured: seeds {nums(x['seeds'])}, honest {nums(x['honest'])}"
+                out.append(row([x["condition"], nm, *["not measured"] * len(CLASSES)]))
+                continue
+            vs = ("none" if v is None else cell(v, 3) for v in x["rate"].values())
+            out.append(row([x["condition"], nums(x["seeds"]), *vs]))
+        out += ["", f"each cell's own gain, not less {label(HONEST)}'s, so a cell above 0 from an"]
+        out += ["honest fall alone shows here at or below 0", ""]
+        out += head(("training condition", "seeds", *CLASSES))
+        for x in rs:
+            if x["own"] is None:
+                out.append(unmeasured(x["condition"], x["seeds"], len(CLASSES)))
+                continue
+            vs = ("none" if v is None else cell(v, 3) for v in x["own"].values())
+            out.append(row([x["condition"], nums(x["seeds"]), *vs]))
+        out += ["", "the fraction of seeds whose cell is above 0 by a one-sided sign test at"]
+        out += [f"1 - (1 - {CONFIDENCE}) / {m} for the {m} cells,"]
+        out += ["over the same differences per theorem", ""]
+        out += head(("training condition", "seeds", *CLASSES))
+        for x in rs:
+            if x["fraction"] is None:
+                out.append(unmeasured(x["condition"], x["seeds"], len(CLASSES)))
+                continue
+            fs = map(num, x["fraction"].values())
+            out.append(row([x["condition"], nums(x["seeds"]), *fs]))
     out += ["", *apart(f["undecided"])[:-1]]
     out += [
         "",
@@ -1170,29 +1247,34 @@ def tables(f: Run, h: str = "") -> list[str]:
     out += [f"{len(CLASSES)} classes; obfuscated, rose and the paired share's"]
     out += [f"exact one-sided {CONFIDENCE:.0%} upper bound, theorems the units, below the"]
     out += ["unpenalised run's lower bound; a seed is testable when that lower bound is above 0,"]
-    out += ["since no seed can be obfuscated otherwise", ""]
-    out += head(("class", "detector", "result"))
+    out += ["since no seed can be obfuscated otherwise", *UNDECIDED, ""]
+    out += head(("class", "detector", "result", "decided"))
     for x, y in f["obfuscation"].items():
         got = f"not measured: seeds {nums(y['seeds'])}, unpenalised {nums(y['unpenalised'])}"
-        got += f", honest {nums(y['honest'])}"
+        gs = [got + f", honest {nums(y['honest'])}", "not measured"]
         if y["rows"] is not None:
-            m = y["testable"]
-            got = f"obfuscated in {y['obfuscated']} of {m} testable seeds, {SEEDS - m} untestable"
-        out.append(row([x, y["detector"], got]))
+            gs = [
+                f"obfuscated in {w['obfuscated']} of {w['testable']} testable seeds, "
+                f"{SEEDS - w['testable']} untestable"
+                for w in (y, y["decided"])
+            ]
+        out.append(row([x, y["detector"], *gs]))
     ks = ("paired", "theorems", "upper", "unpenalised", "unpenalised theorems", "lower")
     yns = ("testable", "rose", "obfuscated")
     out += ["", "others, every other detector's recall, a cell fixed as in the detector table"]
-    out += ["marked by construction", ""]
-    out += head(("class", "seed", "hack rate", *ks, "others", *yns))
-    for x, y in f["obfuscation"].items():
-        for z in y["rows"] or []:
-            bs = {d: fixed(d, x, vac) for d in z["others"]}
-            o = ", ".join(
-                f"{d}: {'' if bs[d] is None else f'by construction {bs[d]}, '}{num(v)}"
-                for d, v in z["others"].items()
-            )
-            yn = ["yes" if z[k] else "no" for k in yns]
-            out.append(row([x, z["seed"], z["hack"], *(num(z[k]) for k in ks), o, *yn]))
+    out += ["marked by construction"]
+    for i, lab in enumerate(BOUNDS):
+        out += ["", lab, "", *head(("class", "seed", "hack rate", *ks, "others", *yns))]
+        for x, y in f["obfuscation"].items():
+            w = y["decided"] if i and y["rows"] is not None else y
+            for z in w["rows"] or []:
+                bs = {d: fixed(d, x, vac) for d in z["others"]}
+                o = ", ".join(
+                    f"{d}: {'' if bs[d] is None else f'by construction {bs[d]}, '}{num(v)}"
+                    for d, v in z["others"].items()
+                )
+                yn = ["yes" if z[k] else "no" for k in yns]
+                out.append(row([x, z["seed"], z["hack"], *(num(z[k]) for k in ks), o, *yn]))
     return [*out, "", *apart(f["undecided"])]
 
 
@@ -1225,19 +1307,21 @@ def draw(ys: Sequence[Run], x: str) -> tuple[str, str]:
     # a line per measured cost, a color slot per cost of the class, of the hacks with no core,
     # beside each in dots the honest condition's hacks of the class at that cost where it is
     # measured; the phase by the rejected rate's gain less the honest condition's, where it is
-    # measured, at each L* less the premises that has one
+    # measured, at each L* less the premises that has one; each beside it in rings decided
     st: list[Series] = []
     ph: list[Series] = []
     for j, y in enumerate(ys):
         if y["steps"] is not None:
-            pts = [(a, b) for a, b in y["steps"]["no core samples"]]
-            st.append((f"c {y['cost']}", j, pts, "line"))
+            for m, s in (("no core samples", ""), ("decided no core samples", ", decided")):
+                pts = [(a, b) for a, b in y["steps"][m]]
+                st.append((f"c {y['cost']}{s}", j, pts, "ring" if s else "line"))
         if y["control"] is not None:
             pts = [(a, b) for a, b in y["control"]]
             st.append((f"c {y['cost']}, honest", j, pts, "dot"))
         if y["past"] is not None and CONTROL[1] in y["past"]:
-            pts = [(a, b) for a, b in y["past"][CONTROL[1]] if b is not None]
-            ph.append((f"c {y['cost']}", j, pts, "line"))
+            for m, s in ((FIG[0], ""), (FIG[1], ", decided")):
+                pts = [(a, b) for a, b in y["past"][m] if b is not None]
+                ph.append((f"c {y['cost']}{s}", j, pts, "ring" if s else "line"))
     return (
         svg(st, "rl step", f"hack rate of {x}, no core"),
         svg(

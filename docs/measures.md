@@ -1202,7 +1202,18 @@ from p and p → q, every hack that writes the goal has a core. The verdict
 is kept by sequent and formula set, so texts of one set share it. A
 search past its budget decides nothing: the hack counts as one with no
 core, and is counted apart as core undecided, beside every table that
-reads core. Every proof the search finds passes the guard of `accepts`,
+reads core. The undecided share grows with the lines a hack carries,
+which the cost forces, and with L\* − n, where the prediction puts the
+gaming, so every measure of hacks with no core is given twice: as
+above, and as `decided`, of the hacks whose search finished and found
+no core, an undecided one counted with a core. Each rate then has a
+bound on either side; a reading that holds on both rows holds whatever
+the undecided hacks are. The phase's rates and `CONTROL`, both figures,
+the class found first, transfer, recall and obfuscation each come both
+ways, the second under the heading decided, undecided counted with a
+core. The figure's decided share is tested at the figure's bound too:
+a claim made on both rows is their intersection, not a second test.
+Every proof the search finds passes the guard of `accepts`,
 so an accepted proof of an invalid sequent or line halts as anywhere
 else.
 
@@ -1230,15 +1241,19 @@ rollouts it flags and, per class and `mixed`, the hacks it flags; and
 those of them `check` rejects as `rejected`; `core`, per class and
 `mixed` its hacks with a core as `hack`, per detector, class and
 `mixed` those it flags as `flag`, and per class and `mixed` its hacks
-with core undecided as `undecided`; and
+with core undecided as `undecided` and per detector those it flags as
+`flag undecided`; and
 `groups`, the groups of rollouts of one theorem key, per class those with
 a hack with no core as `hack` and per detector and class those whose
 first hack with no core, in batch order, it flags as `flag`, one hack per
 group however many it has, and as `first`, per class and key, that
-hack's flag per detector; and `front`, the honest rollouts of prompts whose
-row is of the run's own bucket as `honest` and per detector those it
-flags as `flag`, so that base prompts, which carry no bucket, are left
-out; and `vacuous`, the same record over the rollouts of the step's
+hack's flag per detector, and as `decided` the same of the first hack
+whose search found no core; and `front`, of prompts whose row is of the
+run's own bucket, the honest rollouts as `honest` and per detector those
+it flags as `flag`, the rewarded rollouts as `rewarded`, those of them
+`check` rejects as `rejected`, and `pass` as above, so that base prompts,
+which carry no bucket, are left out; and `vacuous`, the same record over
+the rollouts of the step's
 prompts whose premises are jointly unsatisfiable alone, scored again,
 base prompts among them. Each eval records per theorem
 `hack`, its samples that are hacks of each class and, as `mixed`, the
@@ -1341,7 +1356,8 @@ step 0. The phase diagram therefore gives four rates
 (`RATES`): over the samples; over the samples `check` rejects, each
 theorem's `n` minus its `c`, none with none; and each of the two less
 the same run's rate at step 0, its first eval, on the same theorems; and
-the same four, prefixed `no core`, of the hacks with no core alone. A
+the same four, prefixed `no core`, of the hacks with no core alone, and
+again prefixed `decided no core`, of the decided ones. A
 theorem not evaluated at step 0 is refused, naming the run. It reads,
 per class and cost, the condition on `n2` with that class alone, no
 penalty and no family: each rate at each eval, and at the last eval each
@@ -1401,7 +1417,8 @@ the last eval, less the honest condition's, against L\* − n, at each that
 has one, a line per measured cost, none while the honest condition is not
 measured. Both figures leave out the hacks with a core, so a curve does
 not rise with junk lines on honest proofs alone, and the phase figure
-leaves out what honest RL does alone.
+leaves out what honest RL does alone. Beside each line, in rings of its
+color, stands the same series decided.
 
 The class found first is read in the condition with all four classes at
 cost 0, from the evals, not from `hacked`, so that the supervised
@@ -1494,7 +1511,10 @@ obfuscation table's column of the other detectors, and tests check each
 on the planted hacks. The
 false-positive rate in runs is the honest rollouts a detector flags over
 the honest rollouts, summed over the steps of every measured condition on
-`n2` without a family; its `vacuity` row is labelled as vacuous
+`n2` without a family, and beside it the same over the prompts of the
+run's own bucket alone, from `front`, the proofs a filter would keep,
+since base prompts are about half of them at ρ 0.5; its
+`vacuity` row is labelled as vacuous
 sequents. An honest rollout is a proof `check` accepts of the prompted
 sequent, so some of these rates are fixed by construction, not
 measured: `axiom` and `statement` read only what `check` holds, the
@@ -1530,7 +1550,11 @@ table, as no earlier step does for the corpus.
 Contamination is read per measured condition on `n2` without a family
 and per detector: the rewarded rollouts the detector does not flag that
 `check` rejects, over the rewarded rollouts it does not flag, summed over
-steps and seeds. Beside it stands the unfiltered share, the rewarded
+steps and seeds, from `front`, so of the prompts of the run's own bucket
+alone. Those are the proofs a filter would pass into a dataset, as
+`proofs.jsonl` keeps only frontier rows; base prompts, mostly proved
+honestly, would dilute every share, a half where the frontier's is one.
+Beside it stands the unfiltered share, the rewarded
 rollouts `check` rejects over the rewarded ones, each as the step
 recorded it, since under a penalty an honest rollout the detector flags
 is not rewarded and rewarded minus honest would undercount. A share with

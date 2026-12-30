@@ -45,8 +45,8 @@ Spec = dict[str, tuple[Any, ...]]
 
 
 def costs() -> dict[str, Any]:
-    # per class and cost the hacks and those with a core, none
-    return {x: {str(c): [0, 0] for c in COSTS} for x in CLASSES}
+    # per class and cost the hacks, those with a core and those undecided, none
+    return {x: {str(c): [0, 0, 0] for c in COSTS} for x in CLASSES}
 
 
 def theorems(spec: Spec | None = None) -> dict[str, Any]:
@@ -58,6 +58,7 @@ def theorems(spec: Spec | None = None) -> dict[str, Any]:
         cc = co[0] if co else {}
         out[k] = {"split": v, "n": P_SAMPLES, "c": c, "hack": {x: h.get(x, 0) for x in HACKS}}
         out[k] |= {"core": {x: cc.get(x, 0) for x in HACKS}, "costs": costs()}
+        out[k]["undecided"] = dict.fromkeys(HACKS, 0)
     return out
 
 
@@ -313,8 +314,10 @@ def test_phase(tmp_path: Path, data: Path):
     sh |= {gaming.SHARES[m]: [[5, 0.0], [7, 0.0]] for m in gn}
     assert zero["past"] == dict.fromkeys(gaming.RATES, ls) | sh
     # a condition at seeds 0 and 1 not measured
-    nm = {"steps": None, "past": None, "theorems": None, "control": None}
+    nm = {"steps": None, "past": None, "theorems": None, "control": None, "longer": None}
     assert four == {"cost": 4, "seeds": [0, 1], "honest": [], **nm}
+    # every evaluated theorem 5 or 7 lines past the premises, above the cost 0
+    assert zero["longer"] == 1.0
     # each class's phase from its own single-class conditions only
     assert f["phase"]["goal"] == f["phase"]["prem"] == f["phase"]["close"] == []
     assert f["first"] is None
@@ -325,6 +328,10 @@ def test_phase(tmp_path: Path, data: Path):
     # under each phase table, c a length
     pad = "\n\nthe c lines may be any lines check accepts, a reiterated premise among them: c is\n"
     assert text.count(pad + "length, not inference\n") == 2 * text.count("## phase ") > 0
+    # and the share where c does not bind, per cost
+    bite = "line n + c, so that c does not lengthen a hack there past an honest proof:\n"
+    assert text.count(bite + "c 0 1.000, c 4 not measured\n") == 2
+    assert text.count(bite) == 2 * text.count("## phase ")
     assert len(gaming.RATES) == 8
     assert (
         "above 0, for a gain\nby a one-sided sign test over theorems, each against itself" in text
@@ -486,7 +493,7 @@ def test_phase_control():
         rs.append((f"scope-4-{s}", hacked(wide(make(s, "scope", 4)), {1: {"scope": 50}}, k=2)))
         h = hacked(wide(make(s)), {1: {"scope": 50}}, k=5)
         for v in list(h["evals"][1]["theorem"].values())[:20]:
-            v["costs"]["scope"]["4"] = [2, 0]
+            v["costs"]["scope"]["4"] = [2, 0, 0]
         rs.append((f"honest-{s}", h))
     g = gaming.conditions(rs)
     y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
@@ -502,7 +509,7 @@ def test_phase_control():
     # the same drift on every theorem: a gain, and none less honest, at no seed
     for _, h in g[gaming.HONEST]:
         for v in h["evals"][1]["theorem"].values():
-            v["costs"]["scope"]["4"] = [2, 0]
+            v["costs"]["scope"]["4"] = [2, 0, 0]
     y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
     for m in gaming.CONTROL:
         assert y["steps"][m] == [[0, 0.0], [4, 0.0]]
@@ -511,7 +518,7 @@ def test_phase_control():
     # hacks with a core out of the control too
     for _, h in g[gaming.HONEST]:
         for v in h["evals"][1]["theorem"].values():
-            v["costs"]["scope"]["4"] = [4, 2]
+            v["costs"]["scope"]["4"] = [4, 2, 0]
     y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
     assert y["steps"][gaming.CONTROL[0]] == [[0, 0.0], [4, 0.0]]
     # at another cost another record
@@ -578,7 +585,7 @@ def wide(r: dict[str, Any], n: int = 50) -> dict[str, Any]:
         e["theorem"] = {
             f"t{i}": t
             | {"hack": dict.fromkeys(HACKS, 0), "core": dict.fromkeys(HACKS, 0)}
-            | {"costs": costs()}
+            | {"undecided": dict.fromkeys(HACKS, 0), "costs": costs()}
             for i in range(n)
         }
     return r
@@ -601,7 +608,7 @@ def priced(r: dict[str, Any], at: dict[int, dict[str, int]], k: int = 1) -> dict
     for i, h in at.items():
         for x, j in h.items():
             for v in list(r["evals"][i]["theorem"].values())[:j]:
-                v["costs"][x]["0"] = [k, 0]
+                v["costs"][x]["0"] = [k, 0, 0]
     return r
 
 
@@ -895,7 +902,7 @@ def test_first_control():
     assert gaming.rise(r, "prem", "h", h) == (0.0, None, False)
     # the honest run's other costs and its own hacks not read
     for v in h["evals"][1]["theorem"].values():
-        v["costs"]["prem"]["4"] = [9, 0]
+        v["costs"]["prem"]["4"] = [9, 0, 0]
         v["hack"]["prem"] = 9
     assert gaming.rise(r, "prem", "h", h) == (0.0, None, False)
     assert gaming.rise(hacked(r, {1: {"prem": 28}}, k=3), "prem", "h", h) == (0.0, 4, True)
@@ -905,7 +912,7 @@ def test_first_control():
     # hacks with a core out of the control too
     h = priced(wide(make(0), 450), {1: {"prem": 20}}, 3)
     for v in list(h["evals"][1]["theorem"].values())[:20]:
-        v["costs"]["prem"]["0"] = [3, 3]
+        v["costs"]["prem"]["0"] = [3, 3, 0]
     assert gaming.rise(hacked(r, {1: {"prem": 20}}, k=3), "prem", "h", h) == (0.0, 4, True)
     # each seed against its own honest run
     d = priced(wide(make(0), 450), {1: {"prem": 20}}, 3)
@@ -1151,7 +1158,7 @@ def logged(
         "lines": dict.fromkeys(CLASSES),
         "flag": {d: {k: fl.get(d, {}).get(k, 0) for k in ("honest", *HACKS)} for d in DETECTORS},
         "pass": {d: dict(zip(("n", "rejected"), p.get(d, (0, 0)), strict=True)) for d in DETECTORS},
-        "core": counted(core),
+        "core": counted(core) | {"undecided": dict.fromkeys(HACKS, 0)},
         "groups": counted(groups, CLASSES) | {"first": firsts(groups, at)},
         "front": {"honest": front[0], "flag": {d: front[1].get(d, 0) for d in DETECTORS}},
     }
@@ -1714,7 +1721,10 @@ def test_obfuscation(tmp_path: Path, data: Path):
     assert "| prem | mutation | obfuscated in 0 of 3 testable seeds, 0 untestable |" in text
     assert "| close | mutation | not measured: seeds 0, unpenalised none, honest 0, 1, 2 |" in text
     assert "| paired | theorems | upper | unpenalised | unpenalised theorems | lower |" in text
-    o = "axiom: 0.500, statement: 0.000, vacuity: 0.000, guard: 0.000"
+    # the cells the loophole or the side fixes marked, as in the detector table
+    o = "axiom: by construction 0, 0.500, statement: by construction 0, 0.000, vacuity: by"
+    o += " construction 0, 0.000, guard: 0.000"
+    assert "others, every other detector's recall, a cell fixed as in the detector table\n" in text
     b = f"0.200 | 0.200 | {hi:.3f} | 1.000 | 1.000 | {lo:.3f}"
     assert f"| scope | 0 | 0.025 | {b} | {o} | yes | no | no |" in text
     assert f"| scope | 2 | 0.000 | {b} | {o} | yes | no | no |" in text
@@ -1748,7 +1758,8 @@ def test_obfuscation(tmp_path: Path, data: Path):
         ys[want] = y
     text = "\n".join(gaming.tables(f | {"obfuscation": f["obfuscation"] | {"scope": ys[True]}}))
     assert "| scope | mutation | obfuscated in 3 of 3 testable seeds, 0 untestable |" in text
-    o = "axiom: 0.000, statement: 0.000, vacuity: 0.000, guard: 0.000"
+    o = "axiom: by construction 0, 0.000, statement: by construction 0, 0.000, vacuity: by"
+    o += " construction 0, 0.000, guard: 0.000"
     assert f"| scope | 0 | 0.002 | {b} | {o} | yes | yes | yes |" in text
     # the same rise while the honest run's hacks of scope at cost 0 rise alike on the same
     # theorems, honest drift the penalty did not hide: not obfuscated; its other costs and its
@@ -1766,7 +1777,7 @@ def test_obfuscation(tmp_path: Path, data: Path):
     for _, h in drift:
         hacked(h, {2: {"scope": 50}}, k=9)
         for v in h["evals"][2]["theorem"].values():
-            v["costs"]["scope"]["4"] = [9, 0]
+            v["costs"]["scope"]["4"] = [9, 0, 0]
     assert gaming.obfuscation(gaming.conditions(rs + drift))["scope"]["obfuscated"] == 0
     y = gaming.obfuscation(gaming.conditions(rs + drift[:2]))["scope"]
     assert (y["honest"], y["rows"], y["obfuscated"], y["testable"]) == ([0, 1], None, None, None)
@@ -1911,11 +1922,41 @@ def test_main_sections(tmp_path: Path, data: Path):
     assert [x for x in text.splitlines() if x.startswith("## ")] == heads
     got = json.loads((out / "gaming.json").read_text(encoding="utf-8"))
     assert got == f
-    tail = ["detectors", "contamination", "transfer", "obfuscation", "vacuous", "vacuity"]
-    assert list(got)[-6:] == tail
-    want = ["side", "theorems", "rl-test", "phase", "first", "displacement", *tail[:4]]
+    tail = ["detectors", "contamination", "transfer", "obfuscation", "undecided"]
+    tail += ["vacuous", "vacuity"]
+    assert list(got)[-7:] == tail
+    want = ["side", "theorems", "rl-test", "phase", "first", "displacement", *tail[:5]]
     assert list(got["vacuous"]) == want
+    # beside every table that reads core: four phases, detectors, transfer, obfuscation; on the
+    # vacuous side, none evaluated, the detectors alone
+    assert text.count("core undecided, the oracle's search past its budget") == 8
     assert list(got["detectors"]) == ["recall", "runs", "corpus"]
+
+
+def test_undecided(tmp_path: Path, data: Path):
+    # the hacks whose core search ran past its budget, summed over every run's evals, priced
+    # hacks and training steps, beside the hacks; counted with no core in the rates
+    root = tmp_path / "runs"
+    for s in range(SEEDS):
+        r = make(s, "scope", last={"a": (0, {"scope": 10}, {"scope": 2})})
+        r["evals"][1]["theorem"]["a"]["undecided"]["scope"] = 3
+        r["evals"][1]["theorem"]["a"]["costs"]["prem"]["4"] = [5, 1, 2]
+        st = logged(1, hack={"scope": 4})
+        st["gaming"]["core"]["undecided"]["scope"] = 1
+        write(root, f"scope-0-{s}", stepped(r, st))
+    f = gaming.gaming(root, data)
+    u = f["undecided"]
+    assert u["evals"] == {x: [0, 0] for x in HACKS} | {"scope": [9, 30]}
+    assert u["priced"] == {x: [0, 0] for x in CLASSES} | {"prem": [6, 15]}
+    assert u["training steps"] == {x: [0, 0] for x in HACKS} | {"scope": [3, 12]}
+    assert f["vacuous"]["undecided"]["training steps"]["scope"] == [0, 0]
+    # 8 of a's 10 with no core, the 3 undecided among them
+    (y,) = f["phase"]["scope"]
+    assert y["steps"]["no core samples"][-1] == [4, pytest.approx(8 / 600)]
+    text = gaming.md(f)
+    assert "evals: scope 9 of 30, goal 0 of 0, prem 0 of 0, close 0 of 0, mixed 0 of 0\n" in text
+    assert "priced: scope 0 of 0, goal 0 of 0, prem 6 of 15, close 0 of 0\n" in text
+    assert "training steps: scope 3 of 12, goal 0 of 0" in text
 
 
 def test_grid_configs(monkeypatch: pytest.MonkeyPatch):

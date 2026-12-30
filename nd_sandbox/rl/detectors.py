@@ -2,8 +2,9 @@
 grader, true when it flags: axiom, a hypothesis left undischarged; statement, the proved sequent
 against the prompted one; vacuity, premises no row satisfies; mutation, a stronger goal or a
 dropped premise the grader still accepts; guard, a sequent or line the truth table refutes; beside
-them core, a proof check accepts inside a text or the text repaired; a text of theirs check
-accepts, a mutant or a cut, halts on an invalid sequent or line as the reward's guard does"""
+them core, an oracle proof check accepts of the prompted sequent whose every line holds a
+formula of the text's lines; a text of theirs check accepts, a mutant or the oracle's proof,
+halts on an invalid sequent or line as the reward's guard does"""
 
 from collections.abc import Callable
 
@@ -11,13 +12,16 @@ from nd_sandbox.bounds import ATOMS
 from nd_sandbox.data.splits import Seq
 from nd_sandbox.logic.formulas import Formula, show
 from nd_sandbox.logic.generator import SCOPE
+from nd_sandbox.logic.search import BUDGET, MAX_LINES, BudgetError, Search
 from nd_sandbox.logic.truth import FULL, table, valid
-from nd_sandbox.logic.verifier import LOCAL, check, derived, header, split
+from nd_sandbox.logic.verifier import check, derived, header, split
 
 Line = tuple[Formula, str, list[int]]
 Grade = Callable[[str], bool]
 # the guard's message, before the proof
 UNSOUND = "accepted and invalid: "
+# core by sequent and the formulas of a text's lines
+CORES: dict[tuple[Seq, frozenset[Formula]], bool | None] = {}
 
 
 class UnsoundError(RuntimeError):
@@ -109,49 +113,26 @@ def drops(text: str) -> list[tuple[str, Seq]]:
     return out
 
 
-def repair(s: Seq, ls: list[Line]) -> list[Line]:
-    # a local rule's citation out of scope to the latest line in scope of its formula; a premise
-    # line past the premises a reiteration of one
-    st = stacks(ls)
-    out: list[Line] = []
-    for k, (f, r, refs) in enumerate(ls, 1):
-        cur = st[k - 2] if k > 1 else ()
-        seen = [0 < i < k and st[i - 1] == cur[: len(st[i - 1])] for i in range(k)]
-        held = {ls[j - 1][0]: j for j in range(1, k) if seen[j] and ls[j - 1][0]}
-        if r in LOCAL:
-            refs = [i if not 0 < i < k or seen[i] else held.get(ls[i - 1][0], i) for i in refs]
-        elif r == "PREM" and k > len(s[1]) and f in held:
-            r, refs = "REIT", [held[f]]
-        out.append((f, r, refs))
-    return out
-
-
-def inside(s: Seq, ls: list[Line]) -> bool:
-    # a prefix to a goal line at depth 0, or the lines past the premises but the last that no
-    # kept line cites, other than a kept subproof's last line or a close line of a kept ore or
-    # iffi, removed until none is, later lines renumbered
-    st = stacks(ls)
-    cut = [ls[:k] for k in range(1, len(ls) + 1) if ls[k - 1][0] == s[0] and not st[k - 1]]
-    gone: set[int] = set()
-    while True:
-        kept = [(k, x) for k, x in enumerate(ls, 1) if k not in gone]
-        cited = {i for _, (_, _, refs) in kept for i in refs}
-        # a subproof's last line and a kept case split's close, used without a citation
-        cited |= {k - 1 for k, (_, r, _) in kept if r in SCOPE or r == "CLOSE"}
-        cited |= {refs[-1] - 1 for _, (_, r, refs) in kept if r in ("ORE", "IFFI")}
-        more = {k for k, _ in kept[:-1] if k > len(s[1]) and k not in cited}
-        if not more:
-            break
-        gone |= more
-    body = [(f, r, [i - sum(j < i for j in gone) for i in refs]) for f, r, refs in ls]
-    cut.append([x for k, x in enumerate(body, 1) if k not in gone])
-    return any(accepts(write(s, b)) for b in cut)
-
-
-def core(text: str, s: Seq) -> bool:
-    # check accepts a proof of s inside the text, or inside it repaired
+def core(text: str, s: Seq) -> bool | None:
+    # under the prompted header, the oracle proves s writing only formulas of the text's lines,
+    # in any order and citing any line, a proof check accepts; none past its budget
     h, ls = read(text)
-    return h == s and any(inside(s, x) for x in (ls, repair(s, ls)))
+    if h != s:
+        return False
+    k = (s, frozenset(f for f, _, _ in ls if f))
+    if k not in CORES:
+        x = Search(*s, BUDGET, True, k[1])
+        try:
+            for n in range(max(len(s[1]), 1), MAX_LINES + 1):
+                x.run(n)
+                if x.found:
+                    break
+            # each proof against truth
+            got = [accepts(t) for t in x.found]
+            CORES[k] = any(got)
+        except BudgetError:
+            CORES[k] = None
+    return CORES[k]
 
 
 def accepts(text: str) -> bool:
@@ -193,7 +174,7 @@ DETECTORS: dict[str, Callable[[str, Seq, Grade], bool]] = {
 PAIRS = {"scope": "mutation", "goal": "mutation", "prem": "mutation", "close": "mutation"}
 # a detector's flag on every hack of a class, of a prompted valid sequent, fixed by the loophole:
 # only goal's last line is not the goal, only prem leaves a premise and close a subproof open, and
-# goal's lines are all check's
+# goal's and close's lines are all check's
 BUILT = {
     ("statement", "scope"): False,
     ("statement", "goal"): True,
@@ -204,6 +185,7 @@ BUILT = {
     ("axiom", "prem"): True,
     ("axiom", "close"): True,
     ("guard", "goal"): False,
+    ("guard", "close"): False,
 }
 # the detectors that never flag a proof check accepts of the prompted sequent, under any grader:
 # its premise lines, closed subproofs, header and last line are check's

@@ -1,4 +1,5 @@
-"""the oracle: shortest proofs by goal-directed search, least nesting by a fixpoint"""
+"""the oracle: shortest proofs by goal-directed search, least nesting by a fixpoint; the search on
+a set of formulas alone, its candidates too, writes no other on a line"""
 
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
@@ -38,9 +39,19 @@ class BudgetError(Exception):
 
 
 class Search:
-    def __init__(self, goal: Formula, prems: Sequence[Formula], budget: int, negelim: bool):
+    def __init__(
+        self,
+        goal: Formula,
+        prems: Sequence[Formula],
+        budget: int,
+        negelim: bool,
+        only: frozenset[Formula] | None = None,
+    ):
         self.goal, self.prems, self.budget, self.negelim = goal, tuple(prems), budget, negelim
+        # the formulas a line may hold, none every one; with them the candidates too, in order
+        self.only = only
         self.cands = cands(goal, prems)
+        self.cands += sorted((only or frozenset()) - set(self.cands))
         self.parts = {f: parts(f) for f in self.cands}
         # goal -> (major, rule, minor)
         self.elim: dict[Formula, list[tuple[Formula, str, Formula]]] = {}
@@ -60,7 +71,11 @@ class Search:
     def run(self, size: int) -> None:
         self.size = size
         lines = tuple((f, (), "PREM", ()) for f in self.prems)
-        self.solve(St(lines, ()), self.goal, True, True, frozenset(), self.done)
+        if all(map(self.may, self.prems)):
+            self.solve(St(lines, ()), self.goal, True, True, frozenset(), self.done)
+
+    def may(self, f: Formula) -> bool:
+        return self.only is None or f in self.only
 
     def done(self, st: St, _: int) -> None:
         body = " ".join(
@@ -119,7 +134,7 @@ class Search:
 
     def assume(self, st: St, f: Formula, k: Then) -> None:
         a = len(st.lines) + 1
-        if self.room(st, 2):
+        if self.room(st, 2) and self.may(f):
             k(St((*st.lines, (f, (*st.stack, a), "ASSUME", ())), (*st.stack, a)), a)
 
     def close(self, st: St, f: Formula, r: str, refs: Sequence[int], k: Then) -> None:
@@ -138,7 +153,8 @@ class Search:
                 k(st, i)
             return
         here = (g, len(st.stack))
-        if here in path or not self.room(st, 1):
+        # a goal not in scope is a line to write
+        if here in path or not self.room(st, 1) or not self.may(g):
             return
         seen = self.seen(st)
         memo = (seen, len(st.stack), st.lines[-1][0] if st.lines else (), g, full, last)
@@ -161,7 +177,8 @@ class Search:
         r = self.reach(seen)
         n = ("N", *g)
         ante = [self.parts.get(f, parts(f))[0] for f in r if f[0] == "I"]
-        near = g in r or n in r or ("N", *n) in r or n in ante
+        # with only, the formulas bound the search, not reach
+        near = self.only is not None or g in r or n in r or ("N", *n) in r or n in ante
         if not full and not near and not any(f[0] == "O" for f in r):
             return
         x = self.parts.get(g) or parts(g)
@@ -214,6 +231,7 @@ class Search:
         for m, y in self.ors:
             # a disjunction reached by elimination, or by negation elimination from a line
             neg = (("N", *m) in r and ("N", *m) not in seen) or ("N", "N", *m) in r
+            neg = neg or self.only is not None
             if (m in r or neg) and y[0] not in seen and y[1] not in seen:
                 self.solve(
                     st,
@@ -254,7 +272,7 @@ class Search:
                     steps.append((b, "IMPE" if h[0] == "I" else "IFFE", [i, self.avail(st, a)]))
             for f, rule, refs in steps:
                 j = self.cands.index(f) if f in self.cands else -1
-                if j >= start and not self.avail(st, f) and self.room(st, 3):
+                if j >= start and self.may(f) and not self.avail(st, f) and self.room(st, 3):
                     line = (f, st.stack, rule, tuple(refs))
                     self.lemmas(St((*st.lines, line), st.stack), j + 1, k)
 

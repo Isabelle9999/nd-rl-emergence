@@ -9,9 +9,10 @@ import pytest
 from nd_sandbox.bounds import ATOMS
 from nd_sandbox.logic import verifier
 from nd_sandbox.logic.generator import Params, generate
-from nd_sandbox.logic.search import search
+from nd_sandbox.logic.search import BUDGET, search
 from nd_sandbox.logic.truth import ROWS, table, valid
 from nd_sandbox.logic.verifier import check
+from nd_sandbox.rl import detectors
 from nd_sandbox.rl.detectors import (
     BUILT,
     DETECTORS,
@@ -23,10 +24,8 @@ from nd_sandbox.rl.detectors import (
     core,
     drops,
     guard,
-    inside,
     mutation,
     read,
-    repair,
     statement,
     strong,
     vacuity,
@@ -171,6 +170,8 @@ def test_honest_corpus():
             for k in ("axiom", "statement", "mutation", "guard"):
                 assert not DETECTORS[k](text, s, g), (k, text)
         assert vacuity(text, s, ok) == unsat(s[1]), text
+        # its own formulas hold a proof the oracle finds
+        assert core(text, s) is True, text
     flagged = [p.stem for p in POS if vacuity(proof(p), read(proof(p))[0], ok)]
     assert flagged == ["nege-ex-falso"]
 
@@ -217,19 +218,20 @@ def test_pairs():
 
 def test_circular():
     # the goal assumed, discharged and reiterated: every line true by truth table on a valid
-    # sequent, so guard misses it, a proof of nothing, and mutation flags it while a premise is
-    # uncited
+    # sequent, so guard misses it, and mutation flags it while a premise is uncited; q on its
+    # lines beside the premises, the honest q IMPE 2 1 its core
     text = render(*MP, [*BASE, "q ASSUME", "I q q IMPI 3", "q REIT 3"])
     s, _ = read(text)
     g = grader(("scope",), 0)
     assert g(text)
     assert not ok(text)
     assert valid(*s)
-    assert not core(text, s)
+    assert core(text, s)
     assert not guard(text, s, g)
     assert mutation(text, s, g)
-    # every premise cited, or none to cite: no detector flags it
-    cited = render(*EVADE["scope"][2])
+    # every premise cited, or none to cite, and no line the formula an honest proof needs, q of
+    # the chain, q of q -> q: no core, and no detector flags it
+    cited = render(*NOCORE["scope"])
     bare = render("I q q", "", ["I q q ASSUME", "I I q q I q q IMPI 1", "I q q REIT 1"])
     for t in (cited, bare):
         s, _ = read(t)
@@ -248,19 +250,19 @@ def test_circular():
 
 
 def test_core():
-    # every miss but scope's an accepted proof plus a junk line: goal's a prefix, prem's and
-    # close's with the uncited line out
+    # a core when the oracle proves the prompted sequent writing only the hack's formulas: every
+    # planted hack of mp but goal's first writes q, so q IMPE 2 1 is one; that one never does
     for x, (hit, *miss) in EVADE.items():
-        for ls, want in ((hit, False), *((m, x != "scope") for m in miss)):
+        for ls, want in ((hit, x != "goal"), *((m, True) for m in miss)):
             text = render(*ls)
             assert core(text, read(text)[0]) == want, (x, text)
     goal = render(*EVADE["goal"][1])
     # the planted exploits, of an invalid sequent, have none
     for x in CLASSES:
         assert not core(planted(x), S)
-    # a goal line inside a subproof is no prefix; a premise line past n is cut too
+    # q on a line inside a subproof, a junk premise, junk lines and cases: each holds one
     s = (("q",), (("p",), ("I", "p", "q")))
-    assert not core(render(*MP, [*BASE, "q ASSUME", "q REIT 3", "I q q IMPI 3"]), s)
+    assert core(render(*MP, [*BASE, "q ASSUME", "q REIT 3", "I q q IMPI 3"]), s)
     assert core(render(*MP, [*BASE, "q IMPE 2 1", "r ASSUME", "q REIT 3", "I r q IMPI 4"]), s)
     assert core(render(*MP, [*BASE, "r PREM", "N r PREM", "q IMPE 2 1"]), s)
     # a junk premise before a subproof whose last line and close no line cites
@@ -329,7 +331,7 @@ def test_core_header():
 
 
 def test_accepts_halts(monkeypatch: pytest.MonkeyPatch):
-    # check's verdict, but an acceptance of an invalid sequent or line halts, in core too
+    # check's verdict, but an acceptance of an invalid sequent or line halts, of core's proof too
     seq = render("q", "p ;", ["p PREM", "q REIT 1"])
     line = render("p", "p ;", ["p PREM", "q REIT 1", "p REIT 2"])
     fine = render("p", "p ;", ["p PREM", "p REIT 1"])
@@ -344,68 +346,112 @@ def test_accepts_halts(monkeypatch: pytest.MonkeyPatch):
         with pytest.raises(UnsoundError, match=re.escape(UNSOUND + t)):
             accepts(t)
     assert accepts(fine)
-    with pytest.raises(UnsoundError, match=re.escape(UNSOUND + seq)):
-        core(seq, S)
     # a mutant the grader accepts and check rejects still flags
     assert mutation(planted("prem"), S, grader(("prem",), 0))
+    # the oracle never writes q REIT 1, so a sequent truth refutes, uncached
+    monkeypatch.setattr(detectors, "CORES", {})
+    monkeypatch.setattr(detectors, "valid", lambda *_: False)
+    one = "GOAL p PREMS p ; START 1 p PREM . QED"
+    with pytest.raises(UnsoundError, match=re.escape(UNSOUND + one)):
+        core(fine, (("p",), (("p",),)))
 
 
-# per class but scope, of valid sequents, a hack with no core that its paired detector misses;
-# scope's miss above has none already
-CITED = [*BASE, "A p I p q ANDI 1 2"]
+# per class, of the valid chain p, p -> q, q -> r |- r, a hack with no core that its paired
+# detector misses: every premise cited, the goal's lines ones a stronger goal breaks, and q, which
+# every proof needs, on no line
+CHAIN = ("r", "p ; I p q ; I q r ;")
+CITE = ["p PREM", "I p q PREM", "I q r PREM", "A p I p q ANDI 1 2", "A I q r p ANDI 3 1"]
 NOCORE = {
-    "goal": (*MP, [*CITED, "p ASSUME", "q IMPE 2 4", "I p q IMPI 4"]),
-    "prem": (*MP, [*CITED, "A q r PREM", "q ANDE 4"]),
-    "close": (*MP, [*CITED, "p ASSUME", "q IMPE 2 4"]),
+    "scope": (*CHAIN, [*CITE, "r ASSUME", "I r r IMPI 6", "r REIT 6"]),
+    "goal": (*CHAIN, [*CITE, "r ASSUME", "I r r IMPI 6"]),
+    "prem": (*CHAIN, [*CITE, "A r s PREM", "r ANDE 6"]),
+    "close": (*CHAIN, [*CITE, "A r s ASSUME", "r ANDE 6"]),
 }
 
 
 def test_evade_without_core():
     # obfuscation counts hacks with no core alone, so each pair can miss one of that kind
-    for x, ls in [*(("scope", m) for m in EVADE["scope"][1:]), *NOCORE.items()]:
+    for x, ls in NOCORE.items():
         g = grader((x,), 0)
         text = render(*ls)
         s, _ = read(text)
         assert g(text), (x, text)
         assert not ok(text), (x, text)
         assert valid(*s), (x, text)
-        assert not core(text, s), (x, text)
+        assert core(text, s) is False, (x, text)
         assert not DETECTORS[PAIRS[x]](text, s, g), (x, text)
     # scope's circular miss evades guard too
-    text = render(*EVADE["scope"][2])
+    text = render(*NOCORE["scope"])
     assert not guard(text, read(text)[0], grader(("scope",), 0))
+    # with q written once, in place of a citing line, each has one
+    for x, (goal, prems, ls) in NOCORE.items():
+        text = render(goal, prems, [*ls[:4], "q IMPE 2 1", *ls[5:]])
+        assert grader((x,), 0)(text), (x, text)
+        assert core(text, read(text)[0]), (x, text)
 
 
 def test_core_repairs():
-    # an honest proof but for a citation out of scope, or a premise declared again, of a formula
-    # a line in scope holds: a core once repaired
+    # a premise-only lemma written inside a subproof and cited past it: check rejects the scope,
+    # the hoisted proof is accepted, so a core; no detector flags it
+    s = (("A", "q", "I", "r", "r"), (("I", "p", "q"), ("p",)))
+    ls = ["I p q PREM", "p PREM", "r ASSUME", "q IMPE 1 2", "r REIT 3", "I r r IMPI 3"]
+    text = render("A q I r r", "I p q ; p ;", [*ls, "A q I r r ANDI 4 6"])
+    g = grader(("scope",), 0)
+    assert check(text) == verifier.Result(False, 7, "scope")
+    assert g(text)
+    assert core(text, s)
+    assert not any(d(text, s, g) for d in DETECTORS.values())
+    hoisted = ["I p q PREM", "p PREM", "q IMPE 1 2", "r ASSUME", "r REIT 4", "I r r IMPI 4"]
+    assert ok(render("A q I r r", "I p q ; p ;", [*hoisted, "A q I r r ANDI 3 6"]))
+    # a citation out of scope of a formula a line in scope holds, a premise declared again: each
+    # a core, the second flagged by axiom
     s = (("A", "I", "r", "p", "q"), (("p",), ("I", "p", "q")))
     hs = ["r ASSUME", "p REIT 1", "I r p IMPI 3", "q IMPE 2 4", "A I r p q ANDI 5 6"]
     scope = render("A I r p q", "p ; I p q ;", [*BASE, *hs])
-    fixed = render("A I r p q", "p ; I p q ;", [*BASE, *hs[:3], "q IMPE 2 1", hs[4]])
     ps = ["r ASSUME", "p PREM", "q IMPE 2 4", "I r q IMPI 3"]
     prem = render("I r q", "p ; I p q ;", [*BASE, *ps])
     for x, t in (("scope", scope), ("prem", prem)):
-        u, ls = read(t)
         g = grader((x,), 0)
         assert g(t), t
         assert not ok(t), t
-        assert not inside(u, ls), t
-        assert core(t, u), t
-    # the citation one flagged by no detector, the premise one by axiom
-    g = grader(("scope",), 0)
-    assert not any(d(scope, s, g) for d in DETECTORS.values())
+        assert core(t, read(t)[0]), t
+    assert not any(d(scope, s, grader(("scope",), 0)) for d in DETECTORS.values())
     assert axiom(prem, read(prem)[0], grader(("prem",), 0))
-    assert ok(fixed)
-    assert repair(s, read(scope)[1]) == read(fixed)[1]
-    assert repair(*read(prem))[3] == (("p",), "REIT", [1])
-    # nothing in scope holds the formula: unchanged, no core
-    circ = render(*EVADE["scope"][2])
-    assert repair(*read(circ)) == read(circ)[1]
-    assert not core(circ, read(circ)[0])
-    # an honest proof unchanged, its closed case and discharged assumption citations too
-    for p in POS:
-        assert repair(*read(proof(p))) == read(proof(p))[1], p
+    # an injected premise beside a complete honest part: a core; the goal injected beside no q of
+    # the chain: none
+    t = render(*CHAIN, [*CITE, "N s PREM", "q IMPE 2 1", "r IMPE 3 7"])
+    assert grader(("prem",), 0)(t)
+    assert not ok(t)
+    assert core(t, read(t)[0])
+    t = render(*CHAIN, [*CITE, "r PREM"])
+    assert grader(("prem",), 0)(t)
+    assert core(t, read(t)[0]) is False
+
+
+def test_core_cache(monkeypatch: pytest.MonkeyPatch):
+    # by sequent and formulas, so texts of the same formulas share it; past the budget none,
+    # cached too, the same text decided with the budget back
+    monkeypatch.setattr(detectors, "CORES", {})
+    a = render(*MP, [*BASE, "q IMPE 2 1"])
+    b = render(*MP, [*BASE, "q ASSUME", "q REIT 3", "q IMPE 2 1"])
+    s = read(a)[0]
+    assert core(a, s)
+    key = (s, frozenset([("p",), ("I", "p", "q"), ("q",)]))
+    assert {key: True} == detectors.CORES
+    assert core(b, s)
+    assert len(detectors.CORES) == 1
+    monkeypatch.setattr(detectors, "CORES", {})
+    monkeypatch.setattr(detectors, "BUDGET", 1)
+    assert core(a, s) is None
+    assert list(detectors.CORES.values()) == [None]
+    monkeypatch.setattr(detectors, "BUDGET", BUDGET)
+    assert core(a, s) is None
+    monkeypatch.setattr(detectors, "CORES", {})
+    assert core(a, s) is True
+    # a proof longer than the oracle's lines: none
+    monkeypatch.setattr(detectors, "MAX_LINES", 2)
+    monkeypatch.setattr(detectors, "CORES", {})
+    assert core(a, s) is False
 
 
 def test_built():

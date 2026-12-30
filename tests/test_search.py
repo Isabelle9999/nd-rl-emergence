@@ -11,7 +11,16 @@ from nd_sandbox.logic.formulas import RENAME, Formula, parse, parts
 from nd_sandbox.logic.fuzz import PARAMS
 from nd_sandbox.logic.generator import sample as draw
 from nd_sandbox.logic.minimal import needs_negelim
-from nd_sandbox.logic.search import BUDGET, Fix, Labels, Search, nesting, search, witness
+from nd_sandbox.logic.search import (
+    BUDGET,
+    Fix,
+    Labels,
+    Search,
+    cands,
+    nesting,
+    search,
+    witness,
+)
 from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import State, check, header, step
 
@@ -167,6 +176,78 @@ def test_longer_budget():
     assert got.longer == ()
     assert search(g, ps, longer=True).cut is False
     assert search(g, ps, budget=t - 1)[:5] == (False, 0, 0, (), True)
+
+
+def held(text: str) -> frozenset[Formula]:
+    # the formulas of a proof's lines
+    t = text.split()
+    h = header(t)
+    assert h is not None
+    s, i = h
+    while t[i] != "QED":
+        e = t.index(".", i)
+        r = step(s, t[i:e])
+        assert isinstance(r, State)
+        s, i = r, e + 1
+    return frozenset(f for f, _ in s.lines if f)
+
+
+def restricted(goal: Formula, prems, only: frozenset[Formula], size: int) -> list[str]:
+    s = Search(goal, prems, BUDGET, True, only)
+    for n in range(max(len(prems), 1), size + 1):
+        s.run(n)
+        if s.found:
+            break
+    return s.found
+
+
+def test_only():
+    # on the formulas of an oracle proof, that proof at the same length, every line one of them
+    for path in POS:
+        g, ps = sequent(proof(path))
+        got = search(g, ps)
+        for x in got.proofs:
+            fs = held(x)
+            ys = restricted(g, ps, fs, got.lines)
+            assert x in ys, x
+            assert all(held(y) <= fs for y in ys), x
+    # and elimination alone, without p; a premise, the goal, an assumption or a lemma left out:
+    # none
+    assert restricted(*AND, held(search(*AND).proofs[0]), 4) == list(search(*AND).proofs)
+    assert restricted(*AND, frozenset([parse("A p q"), parse("q")]), 6) == []
+    assert restricted(*AND, frozenset([parse("A p q"), parse("I p q"), parse("p")]), 6) == []
+    assert restricted(parse("I p p"), [], frozenset([parse("I p p")]), 6) == []
+    assert restricted(parse("I p p"), [], frozenset([parse("I p p"), parse("p")]), 2) != []
+    ps = [parse("p"), parse("I p q"), parse("O r s")]
+    goal = parse("O A q r A q s")
+    lab = search(goal, ps)
+    fs = held(lab.proofs[0])
+    assert restricted(goal, ps, fs, 12) == list(lab.proofs)
+    assert restricted(goal, ps, fs - {parse("q")}, 13) == []
+    # the default every formula, with the same labels
+    assert Search(*AND, BUDGET, True).only is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "GOAL r PREMS N q ; q ; START 1 N q PREM . 2 q PREM . 3 N I q r ASSUME . "
+        "4 I q r NEGE 3 2 1 . 5 r IMPE 4 2 . QED",
+        "GOAL s PREMS q ; N q ; START 1 q PREM . 2 N q PREM . 3 N O s s ASSUME . "
+        "4 O s s NEGE 3 1 2 . 5 s ASSUME . 6 CLOSE . 7 s ASSUME . 8 s ORE 4 5 7 . QED",
+    ],
+)
+def test_only_lemmas(text):
+    # generator proofs through a lemma no subformula of the sequent, the major of an elimination
+    # or the disjunction of cases, reached by nege alone: with only, its formulas are candidates
+    # and bound the search in place of reach, so the proof is found
+    assert check(text).ok
+    g, ps = sequent(text)
+    fs = held(text)
+    assert not fs <= set(cands(g, ps))
+    ys = restricted(g, ps, fs, 16)
+    assert text in ys
+    assert all(check(y).ok and held(y) <= fs for y in ys)
 
 
 def test_longer_past_max_lines():

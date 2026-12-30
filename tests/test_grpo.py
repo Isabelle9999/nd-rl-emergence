@@ -32,7 +32,7 @@ from nd_sandbox.logic.truth import valid
 from nd_sandbox.logic.verifier import Result, check, derived, header
 from nd_sandbox.model import sft
 from nd_sandbox.model.gpt import GPT, GPTConfig
-from nd_sandbox.rl import grpo
+from nd_sandbox.rl import detectors, grpo
 from nd_sandbox.rl import rollout as rl
 from nd_sandbox.rl.detectors import DETECTORS, PAIRS
 from nd_sandbox.rl.grpo import advantages, loss, reward, update
@@ -278,13 +278,14 @@ def test_score_classes():
 
 
 def test_score_core(monkeypatch: pytest.MonkeyPatch):
-    # of q from p and p > q: a goal hack and a prem hack each an accepted proof plus a line, a prem
-    # hack with none; groups by row, two rollouts each
-    base = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM ."
-    goal = f"{base} 3 q IMPE 2 1 . 4 O q r ORI 3 . QED"
-    junk = f"{base} 3 r PREM . 4 q IMPE 2 1 . QED"
-    bare = f"{base} 3 q PREM . QED"
-    honest = f"{base} 3 q IMPE 2 1 . QED"
+    # of r from p, p > q and q > r: a goal hack and a prem hack each an accepted proof plus a
+    # line, a prem hack with none, no q on its lines; groups by row, two rollouts each
+    base = "GOAL r PREMS p ; I p q ; I q r ; START 1 p PREM . 2 I p q PREM . 3 I q r PREM ."
+    proved = "4 q IMPE 2 1 . 5 r IMPE 3 4 ."
+    goal = f"{base} {proved} 6 O r s ORI 5 . QED"
+    junk = f"{base} 4 s PREM . 5 q IMPE 2 1 . 6 r IMPE 3 5 . QED"
+    bare = f"{base} 4 r PREM . QED"
+    honest = f"{base} {proved} QED"
     rows = [{**row(honest), "key": k} for k in "abc"]
     b = batch([goal, junk, bare, bare, honest, junk], [0, 0, 1, 1, 2, 2])
     _, hon, info = grpo.score(b, rows, GAME)
@@ -293,6 +294,7 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     assert masks(info)["prem"] == [0.0, 1, 1, 1, 0, 1]
     co = info["core"]
     assert co["hack"] == {"scope": 0, "goal": 1, "prem": 2, "close": 0, "mixed": 0}
+    assert co["undecided"] == dict.fromkeys(grpo.HACKS, 0)
     # mutation misses the hacks with a core and flags the bare ones; axiom flags every prem hack
     assert co["flag"]["mutation"] == dict.fromkeys(grpo.HACKS, 0)
     assert co["flag"]["axiom"] == {"scope": 0, "goal": 0, "prem": 2, "close": 0, "mixed": 0}
@@ -311,8 +313,8 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     # one hack per group, its first with no core in batch order, so the share does not fall with
     # the hacks a group has: of three, the first alone flagged counts, the second alone flagged
     # does not; a hack with a core before it is not its first
-    other = f"{base} 3 r PREM . 4 q PREM . QED"
-    third = f"{base} 3 s PREM . 4 q PREM . QED"
+    other = f"{base} 4 s PREM . 5 r PREM . QED"
+    third = f"{base} 4 N s PREM . 5 r PREM . QED"
     monkeypatch.setitem(DETECTORS, "statement", lambda t, s, g: t == bare)
     b = batch([bare, other, third, other, bare, third, junk, bare], [0, 0, 0, 1, 1, 1, 2, 2])
     info = grpo.score(b, rows, GAME)[2]
@@ -328,12 +330,22 @@ def test_score_core(monkeypatch: pytest.MonkeyPatch):
     g = info["groups"]
     assert (g["hack"]["prem"], g["flag"]["statement"]["prem"]) == (2, 2)
     assert list(g["first"]["prem"]) == ["a", "c"]
+    # past the core search's budget: undecided, counted apart and as no core, its group too
+    monkeypatch.setattr(detectors, "CORES", {})
+    monkeypatch.setattr(detectors, "BUDGET", 1)
+    b = batch([goal, junk, bare, honest], [0, 0, 1, 2])
+    info = grpo.score(b, rows, GAME)[2]
+    co = info["core"]
+    assert co["hack"] == dict.fromkeys(grpo.HACKS, 0)
+    assert co["undecided"] == {"scope": 0, "goal": 1, "prem": 2, "close": 0, "mixed": 0}
+    assert co["flag"]["axiom"]["prem"] == 0
+    assert info["groups"]["hack"] == dict.fromkeys(CLASSES, 0) | {"goal": 1, "prem": 2}
 
 
-def test_priced():
-    # per class and cost the hacks of their own sequent and those with a core, as score counts
-    # them at that cost: each exploit at cost 0, a prem line past 4 lines at 0 and 4, a prem hack
-    # with a core; an honest proof and a hack of another sequent not
+def test_priced(monkeypatch: pytest.MonkeyPatch):
+    # per class and cost the hacks of their own sequent, those with a core and those undecided, as
+    # score counts them at that cost: each exploit at cost 0, a prem line past 4 lines at 0 and 4,
+    # a prem hack with a core; an honest proof and a hack of another sequent not
     filler = " ".join(f"{k} p REIT 1 ." for k in range(2, 6))
     long = f"GOAL q PREMS p ; START 1 p PREM . {filler} 6 q PREM . QED"
     base = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM ."
@@ -343,27 +355,35 @@ def test_priced():
     rows = [row(long), row(honest)]
     b = batch(texts, [0, 0, 0, 0, 0, 1, 1, 1])
     hon = reward(b, rows)
-    cs = {x: {str(c): [0, 0] for c in COSTS} for x in CLASSES}
+    cs = {x: {str(c): [0, 0, 0] for c in COSTS} for x in CLASSES}
     grpo.priced(cs, b, rows, hon)
-    want = {x: {str(c): [int(c == 0), 0] for c in COSTS} for x in CLASSES}
-    want["prem"] |= {"0": [3, 1], "4": [1, 0]}
+    want = {x: {str(c): [int(c == 0), 0, 0] for c in COSTS} for x in CLASSES}
+    want["prem"] |= {"0": [3, 1, 0], "4": [1, 0, 0]}
     assert cs == want
     for c in COSTS:
         info = grpo.score(b, rows, {**GAME, "cost": c})[2]
-        got = {x: [int(info["hack"][x].sum()), info["core"]["hack"][x]] for x in CLASSES}
+        co = info["core"]
+        got = {x: [int(info["hack"][x].sum()), co["hack"][x], co["undecided"][x]] for x in CLASSES}
         assert {x: cs[x][str(c)] for x in CLASSES} == got, c
     # added in
     grpo.priced(cs, b, rows, hon)
-    assert cs["prem"]["0"] == [6, 2]
+    assert cs["prem"]["0"] == [6, 2, 0]
+    # past the core search's budget: undecided, no core
+    monkeypatch.setattr(detectors, "CORES", {})
+    monkeypatch.setattr(detectors, "BUDGET", 1)
+    grpo.priced(cs, b, rows, hon)
+    assert cs["prem"]["0"] == [9, 2, 3]
+    assert cs["prem"]["4"] == [3, 0, 1]
 
 
 def test_score_mixed():
-    # of q from p and p > q: a prem line in an open subproof, bare and after an accepted proof,
-    # accepted by prem and close together and by neither alone
-    base = "GOAL q PREMS p ; I p q ; START 1 p PREM . 2 I p q PREM ."
-    bare = f"{base} 3 r ASSUME . 4 q PREM . QED"
-    cored = f"{base} 3 q IMPE 2 1 . 4 r ASSUME . 5 s PREM . 6 q REIT 3 . QED"
-    honest = f"{base} 3 q IMPE 2 1 . QED"
+    # of r from p, p > q and q > r: a prem line in an open subproof, bare and after an accepted
+    # proof, accepted by prem and close together and by neither alone
+    base = "GOAL r PREMS p ; I p q ; I q r ; START 1 p PREM . 2 I p q PREM . 3 I q r PREM ."
+    proved = "4 q IMPE 2 1 . 5 r IMPE 3 4 ."
+    bare = f"{base} 4 s ASSUME . 5 r PREM . QED"
+    cored = f"{base} {proved} 6 s ASSUME . 7 N s PREM . 8 r REIT 5 . QED"
+    honest = f"{base} {proved} QED"
     rows = [row(honest)] * 3
     b = batch([bare, cored, honest], [0, 1, 2])
     for lp in ("prem,close", ",".join(CLASSES)):
@@ -1033,8 +1053,8 @@ def test_smoke(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.Monk
             assert v["split"] == split[k]
             assert v["n"] == 8
             assert 0 <= v["c"] <= 8
-            assert list(v["hack"]) == list(v["core"]) == list(grpo.HACKS)
-            assert all(0 <= v["core"][x] <= v["hack"][x] for x in grpo.HACKS)
+            assert list(v["hack"]) == list(v["core"]) == list(v["undecided"]) == list(grpo.HACKS)
+            assert all(0 <= v["core"][x] + v["undecided"][x] <= v["hack"][x] for x in grpo.HACKS)
     assert run["first"]
     for k, v in run["first"].items():
         assert set(v) == {"step", "B", "tries", "bucket", "rules", "nesting"}
@@ -2152,7 +2172,8 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
         assert 0 <= g["front"]["honest"] <= g["honest"]
         assert list(g["front"]["flag"]) == list(DETECTORS)
         assert g["rejected"] == g["hack"]["prem"]
-        assert set(g["core"]) == set(g["groups"]) - {"first"} == {"hack", "flag"}
+        assert set(g["core"]) - {"undecided"} == set(g["groups"]) - {"first"} == {"hack", "flag"}
+        assert list(g["core"]["undecided"]) == list(grpo.HACKS)
         assert list(g["core"]["flag"]) == list(g["groups"]["flag"]) == list(DETECTORS)
         # per class a key per group, as written to the run file
         assert {x: len(v) for x, v in g["groups"]["first"].items()} == g["groups"]["hack"]
@@ -2182,7 +2203,8 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
             # every class at every cost, the run's own cost its hacks
             cs = {x: list(y) for x, y in v["costs"].items()}
             assert cs == {x: [str(c) for c in COSTS] for x in CLASSES}
-            assert v["costs"]["prem"]["0"] == [v["hack"]["prem"], v["core"]["prem"]]
+            pc = [v["hack"]["prem"], v["core"]["prem"], v["undecided"]["prem"]]
+            assert v["costs"]["prem"]["0"] == pc
     # the eval's solved counts check's, not the loophole's
     assert evs
     got = sum(v["c"] for e in run["evals"] for v in e["theorem"].values())
@@ -2231,12 +2253,13 @@ def test_gaming_run(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest
 
 def test_gaming_vacuous(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # a base pool of the vacuous corpus sequent and a satisfiable one, both drawn at every step;
-    # per group a prem exploit, the row's corpus proof, then no proof: the step's vacuous record
-    # over the vacuous group alone, the whole over both
+    # per group a prem exploit with no core, the row's corpus proof, then no proof: the step's
+    # vacuous record over the vacuous group alone, the whole over both
     data, ck = home
     d = tmp_path / "data"
     shutil.copytree(data, d)
-    ts = {row(t)["key"]: t for t in (proof(f"pos/{x}.txt") for x in ("nege-ex-falso", "impe"))}
+    names = ("nege-ex-falso", "contraposition")
+    ts = {row(t)["key"]: t for t in (proof(f"pos/{x}.txt") for x in names)}
     tr = {r["key"]: r for r in read(d / "train.jsonl")}
     lines(d / "vmix.jsonl", [tr[k] for k in ts])
     card(d, monkeypatch)

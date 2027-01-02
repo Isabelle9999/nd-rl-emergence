@@ -1537,7 +1537,10 @@ obfuscation table's column of the other detectors, and tests check each
 on the planted hacks. The
 false-positive rate in runs is the honest rollouts a detector flags over
 the honest rollouts, summed over the steps of every measured condition on
-`n2` without a family, and beside it the same over the prompts of the
+`n2` without a family and without a penalty: under a penalty the honest
+rollouts it flags lose their reward, so selection against its flags
+would pull the rate down, as it would recall. Beside it is the same over
+the prompts of the
 run's own bucket alone, from `front`, the proofs a filter would keep,
 since base prompts are about half of them at ρ 0.5; its
 `vacuity` row is labelled as vacuous

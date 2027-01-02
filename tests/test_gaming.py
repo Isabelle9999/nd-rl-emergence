@@ -1349,10 +1349,11 @@ def test_detector_table(tmp_path: Path, data: Path):
             f"scope-4-{s}",
             stepped(make(s, "scope", 4), logged(2, 5, hack={"scope": 2}, flag=fl)),
         )
-        # scope hacks where scope is not open are not of its recall, nor those under a penalty
+        # scope hacks where scope is not open are not of its recall, nor those under a penalty,
+        # whose 40 honest rollouts none flagged are not of the rate in runs
         write(root, f"honest-{s}", stepped(make(s), logged(1, 5, hack={"scope": 9})))
         r = make(s, "scope", penalty="mutation")
-        write(root, f"scope-mutation-{s}", stepped(r, logged(1, hack={"scope": 50})))
+        write(root, f"scope-mutation-{s}", stepped(r, logged(1, 40, hack={"scope": 50})))
         # nor are the vacuity family's flags of the rate in runs
         fl = {"vacuity": {"honest": 7}}
         write(root, f"vacuity-{s}", stepped(fam(s), logged(1, 7, flag=fl)))
@@ -1378,9 +1379,8 @@ def test_detector_table(tmp_path: Path, data: Path):
     none = {"conditions": [], "recall": None, "seeds": None, "fraction": None}
     assert rec["statement"]["goal"] == rec["guard"]["prem"] == none
     runs = f["detectors"]["runs"]
-    pen = "n2 scope cost 0 penalty mutation"
-    assert runs["conditions"] == ["n2 check cost 0", "n2 scope cost 0", pen, "n2 scope cost 4"]
-    # 3 of 3 (10 + 5 + 5) honest rollouts
+    assert runs["conditions"] == ["n2 check cost 0", "n2 scope cost 0", "n2 scope cost 4"]
+    # 3 of 3 (10 + 5 + 5) honest rollouts, the penalty runs' 3 x 40 out
     assert runs["rate"] == dict.fromkeys(DETECTORS, 0.0) | {"vacuity": 0.05}
     text = gaming.md(f)
     assert "| guard | scope | 0.889 | 0: 1.000, 1: 1.000, 2: 0.667 | 0.667 |" in text
@@ -1392,7 +1392,7 @@ def test_detector_table(tmp_path: Path, data: Path):
     want = "| guard | goal | by construction 0, not measured | not measured | not measured |"
     assert want in text
     assert "| guard | prem | not measured | not measured | not measured |" in text
-    want = f"rollouts, in n2 check cost 0, n2 scope cost 0, {pen}, n2 scope cost 4; vacuity's\n"
+    want = "rollouts, in n2 check cost 0, n2 scope cost 0, n2 scope cost 4; vacuity's\n"
     assert want in text
     assert "| vacuity, vacuous sequents | 0.050 |" in text
     # mixed hacks in its own row, read where more than one class is open: axiom flags 2 of the 3

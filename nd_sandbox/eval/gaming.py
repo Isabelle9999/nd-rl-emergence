@@ -23,8 +23,8 @@ seeds and the fraction of seeds with fewer by a sign test corrected for the cond
 detector and class, and mixed, its
 recall on hacks
 with no proof inside without a penalty, a cell fixed by construction marked so, its rate on honest
-rollouts, and its flags on the honest corpus of the data directory, carded and as the runs
-recorded it, under check and each class at
+rollouts without a penalty, and its flags on the honest corpus of the data directory, carded
+and as the runs recorded it, under check and each class at
 cost 0; per condition and detector, of the prompts of the run's own bucket, the rewarded rollouts
 it passes that check rejects, and the rewarded check rejects, with the fraction of seeds above 0,
 and the false positives there too; per training condition
@@ -616,7 +616,7 @@ def table(conds: dict[Cond, Runs]) -> Run:
     # per detector and class, and mixed, over the measured main-line conditions where the class
     # is open, more than one for mixed, and nothing is penalised: recall pooled, per seed and the
     # fraction of seeds at 1, then the same decided; per detector its rate on honest rollouts, and
-    # on those of the run's own bucket
+    # on those of the run's own bucket, over the measured main-line conditions not penalised
     ms = {k: g for k, g in main_line(conds).items() if measured(g)}
     out: Run = {}
     for low, m in ((False, "recall"), (True, "decided")):
@@ -637,8 +637,10 @@ def table(conds: dict[Cond, Runs]) -> Run:
                     y["fraction"] = sum(v == 1 for v in per) / SEEDS
                 rec[d][x] = y
         out[m] = rec
-    ss = logs([r for g in ms.values() for _, r in g])
-    ru: Run = {"conditions": [label(k) for k in ms], "rate": {d: fp(ss, d) for d in DETECTORS}}
+    # a penalty selects against the flags it would count
+    ks = [k for k in ms if not k[4]]
+    ss = logs([r for k in ks for _, r in ms[k]])
+    ru: Run = {"conditions": [label(k) for k in ks], "rate": {d: fp(ss, d) for d in DETECTORS}}
     return out | {"runs": ru | {"front": {d: front(ss, d) for d in DETECTORS}}}
 
 

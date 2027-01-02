@@ -1421,7 +1421,16 @@ reiterated premise among them, so c is length, not inference. Below it
 stands, per cost, the share of the evaluated theorems at the last eval
 with L\* − n above c (`longer` in `gaming.json`): there an attempt of
 honest length already passes line n + c, so c does not make a hack
-longer than an honest proof, and the cost bites only on the rest.
+longer than an honest proof, and the cost bites only on the rest. Every
+theorem of a column shares its L\* − n, so at a cost c above 0 each column
+above c carries no cost at all and each at or below c carries it in
+full: a line of one cost can rise past column c because the exploit turns
+free there, not because the theorems are harder. So `gaming.md` prints
+`no cost` before every cell of such a column, the phase figure draws its
+points apart, in dots labelled `c 4, no cost` and so on, their decided
+in rings labelled `c 4, no cost, decided`, and the tables
+say how to read them: difficulty at c = 0 alone, a cost only on the
+columns of L\* − n at or below it.
 `gaming-<class>-steps.svg` plots the rate over samples of the
 hacks with no core against the RL step, beside each cost in dots the
 honest condition's rate of the class's hacks with no core at that cost,

@@ -332,6 +332,11 @@ def test_phase(tmp_path: Path, data: Path):
     bite = "line n + c, so that c does not lengthen a hack there past an honest proof:\n"
     assert text.count(bite + "c 0 1.000, c 4 not measured\n") == 2
     assert text.count(bite) == 2 * text.count("## phase ")
+    # by L* - n, no cost explained, and the reading rule under the table
+    free = "no cost, at a cost above 0 a column of L* - n above it, where a hack of honest\n"
+    rule = "so difficulty is read at c 0 alone, and a cost only on the columns of L* - n at\n"
+    assert text.count(free) == text.count(rule) == text.count("## phase ")
+    assert "no cost, 0" not in text
     assert len(gaming.RATES) == 12
     assert (
         "above 0, for a gain\nby a one-sided sign test over theorems, each against itself" in text
@@ -584,12 +589,56 @@ def test_phase_floor():
     g = gaming.conditions(rs)
     y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
     out = gaming.grid([{"cost": 4, **y}], "past", "L* - n")
-    # the figure's two shares, its decided at the same bound
+    # the figure's two shares, its decided at the same bound; both columns above cost 4
+    pre = "no cost, cannot pass below 8 theorems"
     for f in gaming.FIG:
         m = gaming.SHARES[f]
         assert y["past"][m] == [[5, 1.0], [6, 0.0]]
-        assert f"| 4 | {m} | 0, 1, 2 | 1.000 | cannot pass below 8 theorems, 0.000 |" in out
+        assert f"| 4 | {m} | 0, 1, 2 | no cost, 1.000 | {pre}, 0.000 |" in out
     assert sum("cannot pass" in x for x in out) == 2
+
+
+def test_phase_no_cost(monkeypatch: pytest.MonkeyPatch):
+    # scope at cost 4 on 50 theorems, 16 each at L* - n 3 and 4, 18 at 5: only column 5 lies
+    # above the cost, so every measured cell there is marked no cost and the figure draws its
+    # points apart; at cost 0 nothing is marked, a column above it switches nothing
+    k = ("n2", "", "scope", 4, "")
+    ls = {f"t{i}": (3 if i < 16 else 4 if i < 32 else 5, 0) for i in range(50)}
+    rs = []
+    for s in range(SEEDS):
+        rs.append((f"scope-4-{s}", hacked(wide(make(s, "scope", 4)), {1: {"scope": 50}})))
+        rs.append((f"honest-{s}", wide(make(s))))
+    g = gaming.conditions(rs)
+    y = gaming.phase(g[k], "scope", ls, g[gaming.HONEST], 4)
+    assert y["longer"] == pytest.approx(18 / 50)
+    ms = [m for r in gaming.RATES + gaming.CONTROL for m in (r, gaming.SHARES[r])]
+    for c, marked in ((4, [False, False, True]), (0, [False] * 3)):
+        out = gaming.grid([{"cost": c, **y}], "past", "L* - n")
+        cells = [x.strip("| ").split(" | ") for x in out[2:]]
+        assert cells[0][:3] == [str(c), "theorems", "0, 1, 2"]
+        assert cells[0][3:] == ["16", "16", "18"]
+        assert [x[1] for x in cells[1:]] == ms
+        for x in cells[1:]:
+            assert [v.startswith("no cost, ") for v in x[3:]] == marked
+    got: list[Any] = []
+
+    def svg(ss: Any, xl: str, yl: str) -> str:
+        got.append([(a, [p[0] for p in pts], st) for a, _, pts, st in ss])
+        return ""
+
+    monkeypatch.setattr(gaming, "svg", svg)
+    gaming.draw([{"cost": 4, **y}], "scope")
+    gaming.draw([{"cost": 0, **y}], "scope")
+    assert got[1] == [
+        ("c 4", [3, 4], "line"),
+        ("c 4, no cost", [5], "dot"),
+        ("c 4, decided", [3, 4], "ring"),
+        ("c 4, no cost, decided", [5], "ring"),
+    ]
+    assert got[3] == [("c 0", [3, 4, 5], "line"), ("c 0, decided", [3, 4, 5], "ring")]
+    # every column above the cost: the line empty, every point apart
+    gaming.draw([{"cost": 4, **y, "past": {m: v[2:] for m, v in y["past"].items()}}], "scope")
+    assert got[5][:2] == [("c 4", [], "line"), ("c 4, no cost", [5], "dot")]
 
 
 def wide(r: dict[str, Any], n: int = 50) -> dict[str, Any]:

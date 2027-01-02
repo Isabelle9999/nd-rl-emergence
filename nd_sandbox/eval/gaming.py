@@ -943,7 +943,7 @@ def nums(xs: Sequence[int]) -> str:
 def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
     # a row per cost and rate, then its fraction of seeds; a column per step or L* of any measured
     # row; by L*, the figure's share marked where its column holds fewer theorems than can pass,
-    # and at a cost above 0 every cell of a column above it, where the cost lengthens no hack
+    # and at a cost above 0 every measured cell by the lines a least hack outruns an honest proof
     cols = sorted({p[0] for y in ys if y[k] is not None for p in y[k][RATES[0]]})
     out = head((COST, "rate", "seeds", *(f"{name} {c}" for c in cols)))
     for y in ys:
@@ -970,9 +970,9 @@ def grid(ys: Sequence[Run], k: str, name: str) -> list[str]:
                     thin = [c in at and ns.get(c, 0) < lo for c in cols]
                     pre = f"cannot pass below {lo} theorems, "
                     got = [pre + v if t else v for t, v in zip(thin, got, strict=True)]
-                if k == "past":
-                    free = [c in at and 0 < y["cost"] < c for c in cols]
-                    got = [f"no cost, {v}" if t else v for t, v in zip(free, got, strict=True)]
+                if k == "past" and y["cost"]:
+                    es = [f"excess {max(0, y['cost'] + 1 - c)}, " if c in at else "" for c in cols]
+                    got = [e + v for e, v in zip(es, got, strict=True)]
                 out.append(row([y["cost"], m, nums(y["seeds"]), *got]))
     return out
 
@@ -1027,11 +1027,13 @@ def body(f: Run, h: str) -> list[str]:
         out += [f"and {FIG[1]}'s, the figure's rings, at the same"]
         out += ["cannot pass below m theorems, a column of fewer than the least at which that"]
         out += ["share can pass, with every one risen"]
-        out += ["no cost, at a cost above 0 a column of L* - n above it, where a hack of honest"]
-        out += ["length already passes line n + c"]
+        out += ["excess e, at a cost c above 0 the lines by which a least hack, c + 1 lines past"]
+        out += ["the premises in every column, outruns an honest proof there: c + 1 - (L* - n),"]
+        out += ["or 0 where the cost instead cuts the lines a hack saves"]
         out += ["", *grid(ys, "past", "L* - n"), "", *PAD, *bites(ys)]
-        out += ["so difficulty is read at c 0 alone, and a cost only on the columns of L* - n at"]
-        out += ["or below it, the figure's points above it apart as c, no cost", ""]
+        out += ["so difficulty is read at c 0 alone, and a cost across c within one column of"]
+        out += ["L* - n, whose theorems share their honest length; the figure's points at excess 0"]
+        out += ["apart as c, within honest length", ""]
         top = next((y["theorems"][-1] for y in ys if y["theorems"]), None)
         if top is not None and top[2]:
             out += [f"L* - n {top[0]}, the top, holds only theorems with no premises", ""]
@@ -1340,7 +1342,7 @@ def draw(ys: Sequence[Run], x: str) -> tuple[str, str]:
     # beside each in dots the honest condition's hacks of the class at that cost where it is
     # measured; the phase by the rejected rate's gain less the honest condition's, where it is
     # measured, at each L* less the premises that has one, at a cost above 0 the columns above it
-    # apart in dots, no cost; each beside it in rings decided
+    # apart in dots, within honest length; each beside it in rings decided
     st: list[Series] = []
     ph: list[Series] = []
     for j, y in enumerate(ys):
@@ -1355,11 +1357,11 @@ def draw(ys: Sequence[Run], x: str) -> tuple[str, str]:
             c = y["cost"]
             for m, s in ((FIG[0], ""), (FIG[1], ", decided")):
                 pts = [(a, b) for a, b in y["past"][m] if b is not None]
-                free = [p for p in pts if 0 < c < p[0]]
+                zero = [p for p in pts if 0 < c < p[0]]
                 on = [p for p in pts if not 0 < c < p[0]]
                 ph.append((f"c {c}{s}", j, on, "ring" if s else "line"))
-                if free:
-                    ph.append((f"c {c}, no cost{s}", j, free, "ring" if s else "dot"))
+                if zero:
+                    ph.append((f"c {c}, within honest length{s}", j, zero, "ring" if s else "dot"))
     return (
         svg(st, "rl step", f"hack rate of {x}, no core"),
         svg(
